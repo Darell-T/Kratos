@@ -1,19 +1,26 @@
-//! The composer that starts a new thread: frosted glass holding the message and one row of controls, with a tray
-//! tucked under it that holds where the thread will run.
+//! The composers, both frosted glass: the one that starts a new thread (the message and one row of controls, with a
+//! tray tucked under it that holds where the thread will run), and the capsule that replies inside a thread.
+
+use std::rc::Rc;
 
 use gpui::{
-    BoxShadow, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Rgba, Styled,
-    div, point, px, rgba,
+    App, BoxShadow, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Rgba,
+    StatefulInteractiveElement, Styled, Window, div, point, px, rgba,
 };
 use gpui_base::{
     Textarea,
     input::{InputEditorStyle, TextareaState},
 };
 
-use crate::{assets::Icon, frost::frosted, theme};
+use crate::{assets::Icon, context_ring::context_ring, frost::frosted, theme};
 
-/// Message lines at rest and at most.
+/// Message lines at rest and at most, in the new-thread composer and in the reply capsule.
 pub(crate) const ROWS: (usize, usize) = (2, 8);
+pub(crate) const REPLY_ROWS: (usize, usize) = (1, 6);
+const CAPSULE: f32 = 60.;
+const SETTING: f32 = 26.;
+/// How much of the model's context the thread has used, until the engine reports it.
+const SAMPLE_CONTEXT_USED: f32 = 0.34;
 const RADIUS: f32 = 18.;
 const PADDING: f32 = 16.;
 const MESSAGE_SIZE: f32 = 15.;
@@ -44,6 +51,9 @@ fn warning() -> Rgba {
     rgba(0xF0A23CFF)
 }
 
+/// What sending does: the shell's handler, shared by the send button and the Enter key.
+pub(crate) type SendAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// What the composer shows that depends on the message and focus.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct State {
@@ -63,16 +73,20 @@ pub(crate) fn editor_style() -> InputEditorStyle {
     }
 }
 
-pub(crate) fn composer(message: &Entity<TextareaState>, state: State) -> impl IntoElement {
+pub(crate) fn composer(
+    message: &Entity<TextareaState>,
+    state: State,
+    send: SendAction,
+) -> impl IntoElement {
     // Reversed so the tray is drawn first and its top can slide under the surface.
     div()
         .flex()
         .flex_col_reverse()
         .child(div().px(px(TRAY_INSET)).mt(px(-TRAY_RADIUS)).child(tray()))
-        .child(surface(message, state))
+        .child(surface(message, state, send))
 }
 
-fn surface(message: &Entity<TextareaState>, state: State) -> impl IntoElement {
+fn surface(message: &Entity<TextareaState>, state: State, send: SendAction) -> impl IntoElement {
     frosted(
         RADIUS,
         BLUR,
@@ -85,13 +99,7 @@ fn surface(message: &Entity<TextareaState>, state: State) -> impl IntoElement {
             .border_1()
             .border_color(rim(state.focused))
             .bg(theme::glass())
-            .shadow(vec![BoxShadow {
-                color: Hsla::black().opacity(0.35),
-                offset: point(px(0.), px(16.)),
-                blur_radius: px(40.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
+            .shadow(vec![shadow()])
             .child(
                 div()
                     .min_h(px(ROWS.0 as f32 * LINE_HEIGHT))
@@ -99,12 +107,12 @@ fn surface(message: &Entity<TextareaState>, state: State) -> impl IntoElement {
                     .line_height(px(LINE_HEIGHT))
                     .child(Textarea::new(message)),
             )
-            .child(toolbar(state)),
+            .child(toolbar(state, send)),
     )
 }
 
 /// Add and access on the left; the model, the mic and send on the right.
-fn toolbar(state: State) -> impl IntoElement {
+fn toolbar(state: State, send: SendAction) -> impl IntoElement {
     div()
         .h(px(CONTROL))
         .flex()
@@ -124,11 +132,11 @@ fn toolbar(state: State) -> impl IntoElement {
             control()
                 .gap(px(6.))
                 .child(Icon::CLAUDE.render(14., theme::claude_brand()))
-                .child("Claude Opus 5.5")
+                .child("Opus 5.5")
                 .child(div().text_color(theme::text_muted()).child("High")),
         )
         .child(icon_button(Icon::MIC))
-        .child(send(state.has_text))
+        .child(send_button(CONTROL, state.has_text, send))
 }
 
 /// A text control on the glass: transparent until the pointer is over it.
@@ -154,21 +162,124 @@ fn icon_button(icon: Icon) -> impl IntoElement {
 }
 
 /// Send is dimmed until there is a message to send.
-fn send(has_text: bool) -> impl IntoElement {
+fn send_button(size: f32, has_text: bool, send: SendAction) -> impl IntoElement {
     let (fill, arrow) = if has_text {
         (theme::amber(), rgba(0x1A1206FF))
     } else {
         (rgba(0xFFFFFF14), theme::text_faint())
     };
     div()
-        .size(px(CONTROL))
+        .id("send")
+        .size(px(size))
         .ml(px(4.))
+        .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
         .bg(fill)
+        .on_click(move |_, window, cx| send(window, cx))
         .child(Icon::ARROW_UP.render(16., arrow))
+}
+
+fn shadow() -> BoxShadow {
+    BoxShadow {
+        color: Hsla::black().opacity(0.35),
+        offset: point(px(0.), px(16.)),
+        blur_radius: px(40.),
+        spread_radius: px(0.),
+        inset: false,
+    }
+}
+
+/// The reply inside a thread: a one-line capsule of the same glass, with attach at its start, and a quiet line of
+/// settings under its right end: the model picker, the thread's access, and how much context is used.
+pub(crate) fn reply_composer(
+    reply: &Entity<TextareaState>,
+    state: State,
+    send: SendAction,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap(px(6.))
+        .child(capsule(reply, state, send))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .pr(px(14.))
+                .text_size(px(12.))
+                .text_color(theme::text_soft())
+                .child(
+                    setting()
+                        .gap(px(6.))
+                        .child(Icon::CLAUDE.render(12., theme::claude_brand()))
+                        .child("Opus 5.5")
+                        .child(div().text_color(theme::text_muted()).child("High")),
+                )
+                .child(setting().text_color(warning()).child("Full access"))
+                .child(
+                    div()
+                        .ml(px(4.))
+                        .flex()
+                        .child(context_ring(SAMPLE_CONTEXT_USED)),
+                ),
+        )
+}
+
+fn capsule(reply: &Entity<TextareaState>, state: State, send: SendAction) -> impl IntoElement {
+    frosted(
+        CAPSULE / 2.,
+        BLUR,
+        div()
+            .w_full()
+            .min_h(px(CAPSULE))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .p(px(10.))
+            .rounded(px(CAPSULE / 2.))
+            .border_1()
+            .border_color(rim(state.focused))
+            .bg(theme::glass())
+            .shadow(vec![shadow()])
+            .child(
+                div()
+                    .size(px(40.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme::on_glass())
+                    .hover(|style| style.bg(theme::hover()))
+                    .child(Icon::PLUS.render(18., theme::text_soft())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(MESSAGE_SIZE))
+                    .line_height(px(22.))
+                    .child(Textarea::new(reply)),
+            )
+            .child(icon_button(Icon::MIC))
+            .child(send_button(40., state.has_text, send)),
+    )
+}
+
+/// A setting under the reply capsule: plain text until the pointer is over it.
+fn setting() -> Div {
+    div()
+        .h(px(SETTING))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .hover(|style| style.bg(theme::hover()))
 }
 
 /// Where the thread will run (the folder, the machine and the worktree), in a tray tucked under the surface. Its top

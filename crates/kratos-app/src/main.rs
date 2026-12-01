@@ -5,11 +5,13 @@
 
 mod assets;
 mod composer;
+mod context_ring;
 mod frost;
 mod home;
 mod shell;
 mod sidebar;
 mod theme;
+mod thread;
 mod title_bar;
 mod usage;
 mod wallpaper;

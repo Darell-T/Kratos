@@ -1,19 +1,21 @@
 //! The window: a frame (title bar, sidebar, margins) of tinted glass over the system's blur of whatever is behind the
 //! window, and the rounded main panel, which is solid and shows the wallpaper.
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use gpui::{
-    AppContext, Bounds, Context, Entity, Focusable, ImageSource, IntoElement, ParentElement,
-    Pixels, Render, RenderImage, Size, Styled, Window, div, img, point, px, size,
+    AnyElement, AppContext, Bounds, Context, Entity, Focusable, ImageSource, IntoElement,
+    ParentElement, Pixels, Render, RenderImage, SharedString, Size, Styled, Window, div, img,
+    point, px, rgba, size,
 };
 use gpui_base::input::{InputEvent, TextareaState};
 
 use crate::{
-    composer::{self, State},
+    composer::{self, SendAction, State},
     home::{home, wallpaper_focus},
     sidebar::{self, sidebar},
     theme,
+    thread::{thread, title_from},
     title_bar::{self, title_bar},
     usage::UsageStack,
     wallpaper::Wallpaper,
@@ -23,9 +25,23 @@ use crate::{
 const PANEL_MARGIN: f32 = 8.;
 const PANEL_RADIUS: f32 = 12.;
 
+/// What the main panel shows.
+enum Screen {
+    /// The composer that starts a new thread.
+    Home,
+    /// A thread started from it.
+    Thread {
+        title: SharedString,
+        messages: Vec<SharedString>,
+    },
+}
+
 pub(crate) struct Shell {
     wallpaper: Option<Wallpaper>,
+    screen: Screen,
+    /// The new-thread composer's message, and the reply capsule's.
     message: Entity<TextareaState>,
+    reply: Entity<TextareaState>,
     usage: Entity<UsageStack>,
 }
 
@@ -41,30 +57,69 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let message = cx.new(|cx| {
-            let (rest, most) = composer::ROWS;
-            let mut state = TextareaState::new(window, cx)
-                .auto_grow(rest, most)
-                .placeholder("Ask anything, @ to mention a file or agent");
-            state.set_editor_style(composer::editor_style());
-            state.focus(window, cx);
-            state
-        });
-        // Send lights up with a message and the edge brightens with focus, so those changes redraw the window.
-        cx.subscribe(&message, |_, _, event: &InputEvent, cx| {
-            if matches!(
-                event,
-                InputEvent::Change | InputEvent::Focus | InputEvent::Blur
-            ) {
-                cx.notify();
-            }
-        })
-        .detach();
+        let message = input(
+            composer::ROWS,
+            "Ask anything, @ to mention a file or agent",
+            window,
+            cx,
+        );
+        let reply = input(
+            composer::REPLY_ROWS,
+            "Reply, or steer the agent while it works",
+            window,
+            cx,
+        );
+        message.update(cx, |state, cx| state.focus(window, cx));
         Self {
             wallpaper,
+            screen: Screen::Home,
             message,
+            reply,
             usage: cx.new(|_| UsageStack::default()),
         }
+    }
+
+    /// The input on screen: the new-thread composer's at home, the reply capsule's in a thread.
+    fn input(&self) -> &Entity<TextareaState> {
+        match self.screen {
+            Screen::Home => &self.message,
+            Screen::Thread { .. } => &self.reply,
+        }
+    }
+
+    /// Sends what the input on screen holds. From home it starts a thread; in a thread it adds to it.
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input().clone();
+        let text: SharedString = input.read(cx).value().trim().to_owned().into();
+        if text.is_empty() {
+            return;
+        }
+        input.update(cx, |state, cx| state.clean(window, cx));
+        match &mut self.screen {
+            Screen::Home => {
+                self.screen = Screen::Thread {
+                    title: title_from(&text),
+                    messages: vec![text],
+                };
+                self.reply.update(cx, |state, cx| state.focus(window, cx));
+            }
+            Screen::Thread { messages, .. } => messages.push(text),
+        }
+        cx.notify();
+    }
+
+    fn new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen = Screen::Home;
+        self.message.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    /// The send handler both composers' buttons call.
+    fn send_action(cx: &Context<Self>) -> SendAction {
+        let shell = cx.weak_entity();
+        Rc::new(move |window, cx| {
+            shell.update(cx, |shell, cx| shell.send(window, cx)).ok();
+        })
     }
 
     /// Places the wallpaper in the main panel, with its subject looking out above the composer.
@@ -98,9 +153,26 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let picture = self.picture(window);
+        let input = self.input();
         let state = State {
-            has_text: !self.message.read(cx).value().trim().is_empty(),
-            focused: self.message.focus_handle(cx).is_focused(window),
+            has_text: !input.read(cx).value().trim().is_empty(),
+            focused: input.focus_handle(cx).is_focused(window),
+        };
+        let send = Self::send_action(cx);
+        let (title, content) = match &self.screen {
+            Screen::Home => (
+                SharedString::from("New thread"),
+                home(&self.message, state, send).into_any_element(),
+            ),
+            Screen::Thread { title, messages } => (
+                title.clone(),
+                div()
+                    .size_full()
+                    // Dims the wallpaper so the conversation reads over it.
+                    .bg(rgba(0x0B0B0AB8))
+                    .child(thread(messages, &self.reply, state, send))
+                    .into_any_element(),
+            ),
         };
         div()
             .size_full()
@@ -110,16 +182,48 @@ impl Render for Shell {
             .text_color(theme::text())
             .font_family(theme::UI_FONT)
             .text_size(px(14.))
-            .child(title_bar("New thread", self.usage.clone()))
+            .child(title_bar(title, self.usage.clone()))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(sidebar())
-                    .child(main_panel(picture, &self.message, state)),
+                    .child(sidebar(cx.listener(|shell, _, window, cx| {
+                        shell.new_thread(window, cx);
+                    })))
+                    .child(main_panel(picture, content)),
             )
     }
+}
+
+/// A message input: its rows, its placeholder, the composers' colors, and Enter to send (Shift+Enter starts a new
+/// line). Its changes, focus and Enter reach the shell.
+fn input(
+    rows: (usize, usize),
+    placeholder: &'static str,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Entity<TextareaState> {
+    let input = cx.new(|cx| {
+        let mut state = TextareaState::new(window, cx)
+            .auto_grow(rows.0, rows.1)
+            .placeholder(placeholder)
+            .submit_on_enter(true);
+        state.set_editor_style(composer::editor_style());
+        state
+    });
+    // Send lights up with a message and the edge brightens with focus, so those changes redraw the window.
+    cx.subscribe_in(
+        &input,
+        window,
+        |shell, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { shift: false, .. } => shell.send(window, cx),
+            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            InputEvent::PressEnter { .. } => {}
+        },
+    )
+    .detach();
+    input
 }
 
 impl Picture {
@@ -133,11 +237,7 @@ impl Picture {
     }
 }
 
-fn main_panel(
-    picture: Option<Picture>,
-    message: &Entity<TextareaState>,
-    state: State,
-) -> impl IntoElement {
+fn main_panel(picture: Option<Picture>, content: AnyElement) -> impl IntoElement {
     div()
         .relative()
         .flex_1()
@@ -150,7 +250,7 @@ fn main_panel(
         .bg(theme::window())
         .overflow_hidden()
         .children(picture.map(Picture::element))
-        .child(home(message, state))
+        .child(div().absolute().size_full().child(content))
 }
 
 /// The main panel's inside size, from the window's: what the title bar, the sidebar, the margins and the 1px border

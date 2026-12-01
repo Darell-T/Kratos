@@ -1,6 +1,9 @@
 //! The sidebar: navigation, the thread list, and the machine the threads run on.
 
-use gpui::{FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba, Styled, div, px};
+use gpui::{
+    App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
 
 use crate::{assets::Icon, theme};
 
@@ -62,17 +65,19 @@ const SAMPLE_THREADS: [SampleThread; 5] = [
 ];
 
 /// The sidebar is a card of the composer's glass, set on the window's see-through frame.
-pub(crate) fn sidebar() -> impl IntoElement {
+pub(crate) fn sidebar(
+    on_new_thread: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     div()
         .w(px(WIDTH))
         .flex_none()
         .flex()
         .px(px(8.))
         .pb(px(8.))
-        .child(card())
+        .child(card(on_new_thread))
 }
 
-fn card() -> impl IntoElement {
+fn card(on_new_thread: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
     div()
         .flex_1()
         // Without this a long thread name widens the card past its column instead of being cut short.
@@ -87,7 +92,9 @@ fn card() -> impl IntoElement {
         .child(
             nav_item(Icon::PEN, "New thread", hint("Ctrl N"))
                 .bg(theme::hover())
-                .text_color(theme::text()),
+                .text_color(theme::text())
+                .id("new-thread")
+                .on_click(on_new_thread),
         )
         .child(nav_item(Icon::SEARCH, "Search", hint("Ctrl K")))
         .child(nav_item(Icon::PULL_REQUEST, "Pull requests", div()))

@@ -2,7 +2,7 @@
 
 use gpui::{
     Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Rgba,
-    StatefulInteractiveElement, Styled, WindowControlArea, div, px,
+    SharedString, StatefulInteractiveElement, Styled, WindowControlArea, div, px,
 };
 
 use crate::{assets::Icon, theme, usage::UsageStack};
@@ -11,7 +11,7 @@ pub(crate) const HEIGHT: f32 = 40.;
 /// Room for the macOS traffic lights, which the system draws over the title bar.
 const TRAFFIC_LIGHTS_WIDTH: f32 = 72.;
 
-pub(crate) fn title_bar(tab_title: &'static str, usage: Entity<UsageStack>) -> impl IntoElement {
+pub(crate) fn title_bar(tab_title: SharedString, usage: Entity<UsageStack>) -> impl IntoElement {
     let leading = if cfg!(target_os = "macos") {
         px(TRAFFIC_LIGHTS_WIDTH)
     } else {
@@ -72,7 +72,7 @@ fn icon_button(icon: Icon, color: Rgba) -> impl IntoElement {
         .child(icon.render(16., color))
 }
 
-fn tab(title: &'static str) -> impl IntoElement {
+fn tab(title: SharedString) -> impl IntoElement {
     div()
         .ml(px(120.))
         .h(px(30.))

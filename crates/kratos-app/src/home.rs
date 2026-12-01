@@ -3,7 +3,7 @@
 use gpui::{Entity, IntoElement, ParentElement, Pixels, Point, Size, Styled, div, point, px};
 use gpui_base::input::TextareaState;
 
-use crate::composer::{State, composer};
+use crate::composer::{SendAction, State, composer};
 
 const COMPOSER_WIDTH: f32 = 700.;
 /// How far above the panel's middle the wallpaper's subject looks out: where the eyes sat when the composer was
@@ -18,7 +18,11 @@ pub(crate) fn wallpaper_focus(panel: Size<Pixels>) -> Point<Pixels> {
     point(panel.width / 2., panel.height / 2. - px(EYES_ABOVE_MIDDLE))
 }
 
-pub(crate) fn home(message: &Entity<TextareaState>, state: State) -> impl IntoElement {
+pub(crate) fn home(
+    message: &Entity<TextareaState>,
+    state: State,
+    send: SendAction,
+) -> impl IntoElement {
     div()
         .relative()
         .size_full()
@@ -26,6 +30,10 @@ pub(crate) fn home(message: &Entity<TextareaState>, state: State) -> impl IntoEl
         .flex_col()
         .items_center()
         .child(div().flex_grow(SPACE_ABOVE))
-        .child(div().w(px(COMPOSER_WIDTH)).child(composer(message, state)))
+        .child(
+            div()
+                .w(px(COMPOSER_WIDTH))
+                .child(composer(message, state, send)),
+        )
         .child(div().flex_grow(SPACE_BELOW))
 }
