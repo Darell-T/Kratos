@@ -15,6 +15,7 @@ use crate::{
     sidebar::{self, sidebar},
     theme,
     title_bar::{self, title_bar},
+    usage::UsageStack,
     wallpaper::Wallpaper,
 };
 
@@ -25,6 +26,7 @@ const PANEL_RADIUS: f32 = 12.;
 pub(crate) struct Shell {
     wallpaper: Option<Wallpaper>,
     message: Entity<TextareaState>,
+    usage: Entity<UsageStack>,
 }
 
 /// The wallpaper dithered for this frame, and where it sits in the main panel.
@@ -58,7 +60,11 @@ impl Shell {
             }
         })
         .detach();
-        Self { wallpaper, message }
+        Self {
+            wallpaper,
+            message,
+            usage: cx.new(|_| UsageStack::default()),
+        }
     }
 
     /// Places the wallpaper in the main panel, with its subject looking out above the composer.
@@ -104,7 +110,7 @@ impl Render for Shell {
             .text_color(theme::text())
             .font_family(theme::UI_FONT)
             .text_size(px(14.))
-            .child(title_bar("New thread"))
+            .child(title_bar("New thread", self.usage.clone()))
             .child(
                 div()
                     .flex()

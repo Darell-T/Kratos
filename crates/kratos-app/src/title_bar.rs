@@ -1,17 +1,17 @@
 //! The title bar: the mark, navigation, the open tab, usage, and the window buttons.
 
 use gpui::{
-    FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Rgba,
+    Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Rgba,
     StatefulInteractiveElement, Styled, WindowControlArea, div, px,
 };
 
-use crate::{assets::Icon, theme};
+use crate::{assets::Icon, theme, usage::UsageStack};
 
 pub(crate) const HEIGHT: f32 = 40.;
 /// Room for the macOS traffic lights, which the system draws over the title bar.
 const TRAFFIC_LIGHTS_WIDTH: f32 = 72.;
 
-pub(crate) fn title_bar(tab_title: &'static str) -> impl IntoElement {
+pub(crate) fn title_bar(tab_title: &'static str, usage: Entity<UsageStack>) -> impl IntoElement {
     let leading = if cfg!(target_os = "macos") {
         px(TRAFFIC_LIGHTS_WIDTH)
     } else {
@@ -48,7 +48,7 @@ pub(crate) fn title_bar(tab_title: &'static str) -> impl IntoElement {
                 .child("+"),
         )
         .child(div().flex_1())
-        .child(usage());
+        .child(usage);
     let bar = if cfg!(target_os = "windows") {
         bar.window_control_area(WindowControlArea::Drag)
     } else {
@@ -87,19 +87,6 @@ fn tab(title: &'static str) -> impl IntoElement {
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .child(title)
-}
-
-/// The usage line. Placeholder numbers until the engine reports real limits.
-fn usage() -> impl IntoElement {
-    div()
-        .mr(px(12.))
-        .flex()
-        .font_family(theme::MONO_FONT)
-        .text_size(px(11.))
-        .text_color(theme::text_muted())
-        .child("claude ")
-        .child(div().text_color(theme::amber()).child("82%"))
-        .child(" · resets 41m")
 }
 
 /// The minimize, maximize and close buttons drawn on Windows and Linux.

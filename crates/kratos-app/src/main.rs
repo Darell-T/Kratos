@@ -11,6 +11,7 @@ mod shell;
 mod sidebar;
 mod theme;
 mod title_bar;
+mod usage;
 mod wallpaper;
 
 use std::{env, ffi::OsString, path::PathBuf};
