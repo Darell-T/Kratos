@@ -1,17 +1,19 @@
 //! A thread: your messages and the agent's turns so far, and the reply capsule at the bottom.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Entity, InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
+    AnyElement, InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, div, px, rgba,
 };
-use gpui_base::input::TextareaState;
 
 use crate::{
-    agent::{OpenFile, Turn, turn},
-    composer::{SendAction, State, reply_composer},
+    agent::{self, Act},
+    assets::Icon,
+    file_icon::FileIcon,
     frost::frosted,
-    picker::ModelPicker,
+    markdown::Scope,
     theme,
+    threads::Entry,
 };
 
 const WIDTH: f32 = 720.;
@@ -31,21 +33,15 @@ pub(crate) fn title_from(message: &str) -> SharedString {
     format!("{}…", words.trim_end()).into()
 }
 
-/// One entry of a thread's transcript.
-pub(crate) enum Entry {
-    You(SharedString),
-    Agent(Turn),
-}
-
 pub(crate) fn thread(
     entries: &[Entry],
     transcript: &ScrollHandle,
-    reply: &Entity<TextareaState>,
-    state: State,
-    send: SendAction,
-    picker: Entity<ModelPicker>,
-    open: &OpenFile,
+    scope: &Scope,
+    composer: AnyElement,
 ) -> impl IntoElement {
+    let last_turn = entries
+        .iter()
+        .rposition(|entry| matches!(entry, Entry::Agent(_)));
     div()
         .relative()
         .size_full()
@@ -71,17 +67,17 @@ pub(crate) fn thread(
                         .flex()
                         .flex_col()
                         .gap(px(18.))
-                        .children(
-                            entries
-                                .iter()
-                                .enumerate()
-                                .map(|(index, entry)| match entry {
-                                    Entry::You(text) => bubble(text.clone()).into_any_element(),
-                                    Entry::Agent(agent) => {
-                                        turn(agent, index, open).into_any_element()
-                                    }
-                                }),
-                        ),
+                        .children(entries.iter().enumerate().map(|(index, entry)| {
+                            match entry {
+                                Entry::You { text, files } => {
+                                    bubble(text.clone(), files, index, scope).into_any_element()
+                                }
+                                Entry::Agent(turn) => {
+                                    agent::turn(turn, index, last_turn == Some(index), scope)
+                                        .into_any_element()
+                                }
+                            }
+                        })),
                 ),
         )
         .child(
@@ -91,32 +87,66 @@ pub(crate) fn thread(
                 .pt(px(12.))
                 .pb(px(20.))
                 .px(px(24.))
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(WIDTH))
-                        .child(reply_composer(reply, state, send, picker)),
-                ),
+                .child(div().w_full().max_w(px(WIDTH)).child(composer)),
         )
 }
 
-/// One of your messages, in a glass bubble on the right.
-fn bubble(text: SharedString) -> impl IntoElement {
-    div().flex().justify_end().child(frosted(
-        BUBBLE_RADIUS,
-        24.,
-        div()
-            .max_w(px(BUBBLE_WIDTH))
-            .px(px(14.))
-            .py(px(10.))
-            .rounded(px(BUBBLE_RADIUS))
-            .border_1()
-            .border_color(rgba(0xFFFFFF1A))
-            .bg(theme::glass())
-            .text_size(px(14.))
-            .line_height(px(21.))
-            .child(text),
-    ))
+/// One of your messages, in a glass bubble on the right, with the files sent along with it above it, and copy and
+/// edit under it while the pointer is over it.
+fn bubble(
+    text: SharedString,
+    files: &[SharedString],
+    entry: usize,
+    scope: &Scope,
+) -> impl IntoElement {
+    let group: SharedString = format!("you-{entry}").into();
+    div()
+        .id(("you", entry))
+        .group(group.clone())
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap(px(6.))
+        .when(!files.is_empty(), |bubble| {
+            bubble.child(div().flex().flex_wrap().justify_end().gap(px(6.)).children(
+                files.iter().map(|name| {
+                    div()
+                        .h(px(26.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(8.))
+                        .bg(theme::on_glass())
+                        .text_size(px(12.))
+                        .text_color(theme::text_soft())
+                        .child(FileIcon::file(name).render(13.))
+                        .child(name.clone())
+                }),
+            ))
+        })
+        .child(frosted(
+            BUBBLE_RADIUS,
+            24.,
+            div()
+                .max_w(px(BUBBLE_WIDTH))
+                .px(px(14.))
+                .py(px(10.))
+                .rounded(px(BUBBLE_RADIUS))
+                .border_1()
+                .border_color(rgba(0xFFFFFF1A))
+                .bg(theme::glass())
+                .text_size(px(14.))
+                .line_height(px(21.))
+                .child(text),
+        ))
+        .child(agent::actions(
+            entry,
+            &[(Icon::COPY, Act::Copy), (Icon::PEN, Act::Edit)],
+            false,
+            group,
+            scope,
+        ))
 }
 
 #[cfg(test)]

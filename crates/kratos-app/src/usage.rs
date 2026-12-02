@@ -3,12 +3,12 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnchoredPositionMode, Context, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, Rgba, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
-    rgb, rgba,
+    Anchor, AnchoredPositionMode, AnimationExt as _, Context, Div, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, anchored,
+    deferred, div, point, px, rgb, rgba,
 };
 
-use crate::{assets::Icon, frost::frosted, theme};
+use crate::{frost::frosted, motion, provider::Provider, theme};
 
 const CARD: f32 = 22.;
 /// How far each card slides out from under the one on top of it, at rest and while the pointer is over the hand.
@@ -37,29 +37,24 @@ impl Period {
 }
 
 /// One usage limit of a subscription: how much of it is used, from 0 to 1, and how long until it resets.
-struct Limit {
+pub(crate) struct Limit {
     period: Period,
     used: f32,
     resets_in: &'static str,
 }
 
-struct Subscription {
-    provider: &'static str,
-    plan: &'static str,
-    logo: Icon,
-    /// The logo's own color: Claude keeps its brand orange, the others are drawn in the text color.
-    tint: Option<u32>,
+pub(crate) struct Subscription {
+    pub(crate) provider: Provider,
+    pub(crate) plan: &'static str,
     /// Shortest period first. A plan has only the limits it really has.
-    limits: &'static [Limit],
+    pub(crate) limits: &'static [Limit],
 }
 
 /// Sample subscriptions until the engine reports the real ones. The one in use comes first and sits on top.
 const SAMPLE: [Subscription; 4] = [
     Subscription {
-        provider: "Claude",
+        provider: Provider::Claude,
         plan: "Max",
-        logo: Icon::CLAUDE,
-        tint: Some(0xD97757),
         limits: &[
             Limit {
                 period: Period::FiveHours,
@@ -74,10 +69,8 @@ const SAMPLE: [Subscription; 4] = [
         ],
     },
     Subscription {
-        provider: "ChatGPT",
+        provider: Provider::OpenAi,
         plan: "Pro",
-        logo: Icon::OPENAI,
-        tint: None,
         limits: &[
             Limit {
                 period: Period::FiveHours,
@@ -92,10 +85,8 @@ const SAMPLE: [Subscription; 4] = [
         ],
     },
     Subscription {
-        provider: "Cursor",
+        provider: Provider::Cursor,
         plan: "Pro",
-        logo: Icon::CURSOR,
-        tint: None,
         limits: &[Limit {
             period: Period::Month,
             used: 0.58,
@@ -103,10 +94,8 @@ const SAMPLE: [Subscription; 4] = [
         }],
     },
     Subscription {
-        provider: "Grok",
+        provider: Provider::Grok,
         plan: "SuperGrok",
-        logo: Icon::GROK,
-        tint: None,
         limits: &[
             Limit {
                 period: Period::FiveHours,
@@ -122,10 +111,9 @@ const SAMPLE: [Subscription; 4] = [
     },
 ];
 
-impl Subscription {
-    fn logo_color(&self) -> Rgba {
-        self.tint.map_or(theme::text(), rgb)
-    }
+/// A provider's subscription, if the user has one.
+pub(crate) fn subscription(provider: Provider) -> Option<&'static Subscription> {
+    SAMPLE.iter().find(|each| each.provider == provider)
 }
 
 #[derive(Default)]
@@ -183,7 +171,12 @@ impl Render for UsageStack {
                                         cx.notify();
                                     }
                                 }))
-                                .child(panel()),
+                                .child(panel())
+                                .with_animation(
+                                    "appear",
+                                    motion::appear(motion::QUICK),
+                                    |panel, shown| panel.opacity(shown).mt(px(-4. * (1. - shown))),
+                                ),
                         ),
                 ))
             });
@@ -207,11 +200,17 @@ impl Render for UsageStack {
 /// One card of the hand: a small tile with a provider's logo, `left` from the hand's start, casting a shadow on the
 /// card it overlaps so the edge between them shows.
 fn card(left: f32, subscription: &Subscription) -> impl IntoElement {
-    div()
+    card_face(CARD, subscription.provider, 13.)
         .absolute()
         .top_0()
         .left(px(left))
-        .size(px(CARD))
+        .shadow(vec![card_shadow(point(px(3.), px(0.)))])
+}
+
+/// A subscription's card, `size` pixels square with its logo in the middle.
+fn card_face(size: f32, provider: Provider, logo: f32) -> Div {
+    div()
+        .size(px(size))
         .flex()
         .items_center()
         .justify_center()
@@ -219,19 +218,23 @@ fn card(left: f32, subscription: &Subscription) -> impl IntoElement {
         .border_1()
         .border_color(rgba(0xFFFFFF2E))
         .bg(rgb(0x1E1D1A))
-        .shadow(vec![gpui::BoxShadow {
-            color: gpui::Hsla::black().opacity(0.6),
-            offset: point(px(3.), px(0.)),
-            blur_radius: px(5.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
-        .child(subscription.logo.render(13., subscription.logo_color()))
+        .child(provider.mark().render(logo, provider.tint()))
+}
+
+/// The shadow a card casts on the one under it, toward `offset`.
+fn card_shadow(offset: gpui::Point<gpui::Pixels>) -> gpui::BoxShadow {
+    gpui::BoxShadow {
+        color: gpui::Hsla::black().opacity(0.6),
+        offset,
+        blur_radius: px(5.),
+        spread_radius: px(0.),
+        inset: false,
+    }
 }
 
 /// The fill of a usage bar: soft green with plenty left, through yellow, to red at the limit. The hue moves smoothly
 /// with `used` (0 to 1) at one saturation and lightness, so no step jumps out.
-fn usage_color(used: f32) -> Hsla {
+pub(crate) fn usage_color(used: f32) -> Hsla {
     const GREEN_HUE: f32 = 130. / 360.;
     gpui::hsla(GREEN_HUE * (1. - used.clamp(0., 1.)), 0.55, 0.6, 1.)
 }
@@ -287,7 +290,12 @@ fn row(subscription: &Subscription) -> impl IntoElement {
                 .justify_center()
                 .rounded(px(7.))
                 .bg(theme::on_glass())
-                .child(subscription.logo.render(15., subscription.logo_color())),
+                .child(
+                    subscription
+                        .provider
+                        .mark()
+                        .render(15., subscription.provider.tint()),
+                ),
         )
         .child(
             div()
@@ -301,7 +309,7 @@ fn row(subscription: &Subscription) -> impl IntoElement {
                         .items_center()
                         .gap(px(6.))
                         .text_size(px(13.))
-                        .child(subscription.provider)
+                        .child(subscription.provider.name())
                         .child(
                             div()
                                 .text_color(theme::text_muted())
@@ -313,7 +321,7 @@ fn row(subscription: &Subscription) -> impl IntoElement {
 }
 
 /// One limit on one line: its period, a bar colored by how much is used, the percentage, and the time to its reset.
-fn limit_line(limit: &Limit) -> impl IntoElement {
+pub(crate) fn limit_line(limit: &Limit) -> impl IntoElement {
     div()
         .flex()
         .items_center()

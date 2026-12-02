@@ -1,17 +1,18 @@
-//! An agent's turn in a thread: its thinking, its tool calls, and its reply, shown as they arrive. Until the engine
-//! streams real turns, a sample turn plays back on a timer, one tick at a time.
+//! An agent's turn in a thread: its thinking, its tool calls, the commands it asks to run, and its reply, shown as
+//! they arrive. Until the engine streams real turns, a sample turn plays back on a timer, one tick at a time.
 
 use std::{rc::Rc, time::Duration};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px, rgba,
 };
 
 use crate::{
     assets::Icon,
     diff::{self, Diff},
+    markdown::{self, Scope},
     orb::orb,
     ring::spinner,
     theme,
@@ -21,6 +22,8 @@ use crate::{
 pub(crate) const TICK: Duration = Duration::from_millis(40);
 /// How many characters of a reply arrive each tick.
 const CHARS_PER_TICK: usize = 4;
+/// The tallest a tool's output shows before it scrolls.
+const OUTPUT_HEIGHT: f32 = 220.;
 
 /// A tool an agent calls, with what it reports once done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,19 +65,76 @@ pub(crate) enum Step {
         tool: Tool,
         target: &'static str,
         ticks: u32,
+        /// What the tool gave back, shown when its row is opened.
+        output: &'static str,
+    },
+    /// The agent asks to run a command and waits for the answer.
+    Ask {
+        command: &'static str,
+        reason: &'static str,
     },
     Say(&'static str),
 }
 
 impl Step {
-    /// How many ticks the step takes to play.
+    /// How many ticks the step takes to play. Asking takes none: it waits for an answer instead.
     fn ticks(&self) -> u32 {
         match self {
             Self::Think { ticks } | Self::Call { ticks, .. } => *ticks,
+            Self::Ask { .. } => 0,
             Self::Say(text) => text.chars().count().div_ceil(CHARS_PER_TICK) as u32,
         }
     }
+
+    /// The step as it shows once it has played `played` ticks. Step `index` of its turn names a call's output.
+    fn shown(&self, index: usize, played: u32) -> Shown {
+        let done = played == self.ticks();
+        match *self {
+            Self::Think { .. } => Shown::Thinking {
+                seconds: seconds(played),
+                done,
+            },
+            Self::Call {
+                tool,
+                target,
+                output,
+                ..
+            } => Shown::Call {
+                step: index,
+                tool,
+                target,
+                done,
+                output,
+            },
+            Self::Say(text) => Shown::Text(prefix(text, played as usize * CHARS_PER_TICK)),
+            Self::Ask { command, reason } => Shown::Ask {
+                command,
+                reason,
+                answer: None,
+            },
+        }
+    }
 }
+
+const TEST_OUTPUT: &str = "   Compiling kratos-app v0.1.0
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.42s
+     Running unittests src/main.rs
+
+running 12 tests
+test thread::tests::a_short_first_line_is_the_title ... ok
+test thread::tests::a_long_first_line_is_cut_at_a_word ... ok
+test sidebar::tests::a_long_name_is_cut_short ... ok
+test agent::tests::a_new_turn_is_thinking ... ok
+test agent::tests::a_call_runs_once_thinking_is_done ... ok
+test agent::tests::the_reply_arrives_a_few_characters_a_tick ... ok
+test tree::tests::hidden_and_build_folders_are_skipped ... ok
+test search::tests::a_match_is_found_without_regard_to_case ... ok
+test zed::tests::colors_read_with_and_without_alpha ... ok
+test diff::tests::counts_add_up ... ok
+test main::tests::a_flag_gives_the_argument_after_it ... ok
+test assets::tests::every_icon_loads_by_its_own_path ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s";
 
 /// A sample turn until the engine streams real ones.
 pub(crate) const SAMPLE: &[Step] = &[
@@ -83,16 +143,20 @@ pub(crate) const SAMPLE: &[Step] = &[
         tool: Tool::Search,
         target: "sidebar width",
         ticks: 14,
+        output: "crates/kratos-app/src/sidebar.rs:12  pub(crate) const WIDTH: f32 = 248.;\n\
+                 crates/kratos-app/src/shell.rs:786  sidebar::WIDTH",
     },
     Step::Call {
         tool: Tool::Read,
         target: "crates/kratos-app/src/sidebar.rs",
         ticks: 10,
+        output: "",
     },
     Step::Call {
         tool: Tool::Read,
         target: "crates/kratos-app/src/shell.rs",
         ticks: 10,
+        output: "",
     },
     Step::Say(
         "The sidebar's card has no minimum width, so on a narrow window its contents push past the column \
@@ -102,17 +166,85 @@ pub(crate) const SAMPLE: &[Step] = &[
         tool: Tool::Edit(&diff::SAMPLE),
         target: "crates/kratos-app/src/sidebar.rs",
         ticks: 18,
+        output: "",
+    },
+    Step::Ask {
+        command: "cargo test -p kratos-app",
+        reason: "Run the app's tests to check the change.",
     },
     Step::Call {
         tool: Tool::Run,
         target: "cargo test -p kratos-app",
         ticks: 60,
+        output: TEST_OUTPUT,
     },
     Step::Say(
-        "Done. The sidebar now shrinks with the window, and long titles end in an ellipsis instead of \
-         running past it. All 12 tests pass.",
+        "Done. The sidebar now shrinks with the window:\n\n\
+         - The card gets `min_w_0()`, so its row can make it narrower than its contents.\n\
+         - Long titles end in an ellipsis instead of running past the edge.\n\n\
+         ```rust\ndiv()\n    .flex_1()\n    .min_w_0()\n    .truncate()\n    .child(thread.name)\n```\n\n\
+         All **12 tests** pass.",
     ),
 ];
+
+/// A short finished exchange, for the sample threads in the sidebar.
+pub(crate) const SHORT: &[Step] = &[
+    Step::Think { ticks: 20 },
+    Step::Call {
+        tool: Tool::Search,
+        target: "acp session",
+        ticks: 10,
+        output: "crates/kratos-engine/src/providers/grok/acp.rs:41  session/new",
+    },
+    Step::Say(
+        "I checked the ACP handshake. `grok agent stdio` answers `initialize` and opens a session.",
+    ),
+];
+
+/// A sample turn that waits on you: it asks before pushing.
+pub(crate) const ASKING: &[Step] = &[
+    Step::Think { ticks: 20 },
+    Step::Say("The branch is ready. I'd like to push it so CI runs on all three systems."),
+    Step::Ask {
+        command: "git push -u origin grok-acp-check",
+        reason: "Push the branch so CI runs.",
+    },
+    Step::Say("Pushed. CI is running."),
+];
+
+/// A long sample turn that keeps a thread working for a while.
+pub(crate) const LONG: &[Step] = &[
+    Step::Think { ticks: 40 },
+    Step::Call {
+        tool: Tool::Run,
+        target: "cargo build --workspace",
+        ticks: 3000,
+        output: "",
+    },
+    Step::Say("The workspace builds."),
+];
+
+/// How a request to run a command was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Allow,
+    /// Allow, and don't ask again for this command in this thread.
+    AlwaysAllow,
+    Deny,
+}
+
+/// Where a turn stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Status {
+    Working,
+    /// Waiting for an answer to a command it asked to run.
+    Waiting,
+    Done,
+    /// You stopped it.
+    Stopped,
+    /// You denied a command, which ended it.
+    Denied,
+}
 
 /// A step as it shows at one moment of the turn.
 #[derive(Debug, PartialEq, Eq)]
@@ -122,30 +254,110 @@ enum Shown {
         done: bool,
     },
     Call {
+        step: usize,
         tool: Tool,
         target: &'static str,
         done: bool,
+        output: &'static str,
+    },
+    Ask {
+        command: &'static str,
+        reason: &'static str,
+        answer: Option<Answer>,
     },
     Text(&'static str),
 }
 
-/// An agent's turn: its steps and how far it has played.
+/// An agent's turn: its steps, how far it has played, and what you did to it.
 pub(crate) struct Turn {
     steps: &'static [Step],
     tick: u32,
+    stopped: bool,
+    /// The answers to the commands it asked to run, in order.
+    answers: Vec<Answer>,
+    /// Commands the thread runs without asking: all of them under Full access, or the ones always allowed.
+    pub(crate) allow_all: bool,
+    pub(crate) allowed: Vec<&'static str>,
+    /// The tool calls whose output is open.
+    open: Vec<usize>,
 }
 
 impl Turn {
     pub(crate) fn new(steps: &'static [Step]) -> Self {
-        Self { steps, tick: 0 }
+        Self {
+            steps,
+            tick: 0,
+            stopped: false,
+            answers: Vec::new(),
+            allow_all: false,
+            allowed: Vec::new(),
+            open: Vec::new(),
+        }
     }
 
-    fn length(&self) -> u32 {
-        self.steps.iter().map(Step::ticks).sum()
+    /// A turn that has played to its end, with every command it asks to run allowed.
+    pub(crate) fn finished(steps: &'static [Step]) -> Self {
+        let mut turn = Self::new(steps);
+        turn.allow_all = true;
+        while turn.advance() {}
+        turn
+    }
+
+    /// Whether a command runs without a card.
+    fn skips(&self, command: &str) -> bool {
+        self.allow_all || self.allowed.contains(&command)
+    }
+
+    /// Where the turn stands when it rests on a step that has not finished: stopped, if you stopped it.
+    fn resting(&self, status: Status) -> Status {
+        if self.stopped {
+            Status::Stopped
+        } else {
+            status
+        }
+    }
+
+    /// The steps that have started, each as far as it has got, and where the turn stands.
+    fn progress(&self) -> (Vec<Shown>, Status) {
+        let mut left = self.tick;
+        let mut asked = 0;
+        let mut shown = Vec::new();
+        for (index, step) in self.steps.iter().enumerate() {
+            if let Step::Ask { command, reason } = *step {
+                // A command answered already keeps its answer, even once it would no longer ask.
+                let answer = self.answers.get(asked).copied();
+                if answer.is_none() && self.skips(command) {
+                    continue;
+                }
+                asked += 1;
+                shown.push(Shown::Ask {
+                    command,
+                    reason,
+                    answer,
+                });
+                match answer {
+                    None => return (shown, self.resting(Status::Waiting)),
+                    Some(Answer::Deny) => return (shown, Status::Denied),
+                    Some(_) => continue,
+                }
+            }
+            let length = step.ticks();
+            let played = left.min(length);
+            left -= played;
+            shown.push(step.shown(index, played));
+            if played < length {
+                return (shown, self.resting(Status::Working));
+            }
+        }
+        (shown, Status::Done)
+    }
+
+    pub(crate) fn status(&self) -> Status {
+        self.progress().1
     }
 
     pub(crate) fn is_working(&self) -> bool {
-        self.tick < self.length()
+        self.status() == Status::Working
     }
 
     /// Moves the turn on one tick. Says whether it is still working.
@@ -156,40 +368,63 @@ impl Turn {
         self.is_working()
     }
 
-    /// The diff of each edit that has finished, in order.
-    pub(crate) fn edits(&self) -> impl Iterator<Item = &'static Diff> {
-        self.shown().into_iter().filter_map(|shown| match shown {
-            Shown::Call {
-                tool: Tool::Edit(diff),
-                done: true,
-                ..
-            } => Some(diff),
-            _ => None,
-        })
+    /// Stops the turn where it is. A turn waiting on an answer stops too.
+    pub(crate) fn stop(&mut self) {
+        if matches!(self.status(), Status::Working | Status::Waiting) {
+            self.stopped = true;
+        }
     }
 
-    /// The steps that have started, each as far as it has got.
-    fn shown(&self) -> Vec<Shown> {
-        let mut start = 0;
-        let mut shown = Vec::new();
-        for step in self.steps {
-            if start > self.tick {
-                break;
-            }
-            let length = step.ticks();
-            let played = (self.tick - start).min(length);
-            let done = played == length;
-            shown.push(match *step {
-                Step::Think { .. } => Shown::Thinking {
-                    seconds: seconds(played),
-                    done,
-                },
-                Step::Call { tool, target, .. } => Shown::Call { tool, target, done },
-                Step::Say(text) => Shown::Text(prefix(text, played as usize * CHARS_PER_TICK)),
-            });
-            start += length;
+    /// Answers the command the turn is waiting on.
+    pub(crate) fn answer(&mut self, answer: Answer) {
+        if self.status() != Status::Waiting {
+            return;
         }
-        shown
+        if answer == Answer::AlwaysAllow
+            && let Some(Shown::Ask { command, .. }) = self.progress().0.pop()
+        {
+            self.allowed.push(command);
+        }
+        self.answers.push(answer);
+    }
+
+    /// Opens or closes a tool call's output.
+    pub(crate) fn toggle(&mut self, step: usize) {
+        match self.open.iter().position(|&open| open == step) {
+            Some(at) => {
+                self.open.remove(at);
+            }
+            None => self.open.push(step),
+        }
+    }
+
+    /// The diff of each edit that has finished, in order.
+    pub(crate) fn edits(&self) -> impl Iterator<Item = &'static Diff> {
+        self.progress()
+            .0
+            .into_iter()
+            .filter_map(|shown| match shown {
+                Shown::Call {
+                    tool: Tool::Edit(diff),
+                    done: true,
+                    ..
+                } => Some(diff),
+                _ => None,
+            })
+    }
+
+    /// Everything the agent said, as one piece of text to copy.
+    pub(crate) fn text(&self) -> String {
+        let said: Vec<&str> = self
+            .progress()
+            .0
+            .into_iter()
+            .filter_map(|shown| match shown {
+                Shown::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        said.join("\n\n")
     }
 }
 
@@ -208,28 +443,146 @@ fn prefix(text: &'static str, chars: usize) -> &'static str {
 /// What clicking a file in a turn does: the shell opens it in the side panel.
 pub(crate) type OpenFile = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
-/// The turn as it stands: thinking, tool calls and text in order. `id` tells this turn's clickable parts from other
-/// turns'.
-pub(crate) fn turn(turn: &Turn, id: usize, open: &OpenFile) -> impl IntoElement {
+/// What you can do to an entry of a thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Act {
+    /// Open a file in the code sheet.
+    Open(SharedString),
+    /// Open or close a tool call's output.
+    Toggle(usize),
+    Answer(Answer),
+    /// Copy an entry's text.
+    Copy,
+    /// Copy some text, such as a code block's, under `key`, which shows a check for a moment.
+    CopyText {
+        key: SharedString,
+        text: SharedString,
+    },
+    Retry,
+    Edit,
+}
+
+/// The key a copied entry shows its check under.
+pub(crate) fn copy_key(entry: usize) -> SharedString {
+    format!("entry-{entry}").into()
+}
+
+/// The shell's handler for an act on the entry at an index.
+pub(crate) type OnAct = Rc<dyn Fn(usize, Act, &mut Window, &mut App)>;
+
+/// The turn as it stands: thinking, tool calls, requests and text in order, then what can be done with it once it is
+/// over. `entry` is the turn's place in the thread; `last` says whether it is the newest turn, whose actions always
+/// show.
+pub(crate) fn turn(turn: &Turn, entry: usize, last: bool, scope: &Scope) -> impl IntoElement {
+    let act = scope.act;
+    let (shown, status) = turn.progress();
+    // A stopped turn's unfinished step stays where it stopped, without a spinner.
+    let moving = status == Status::Working;
+    let group: SharedString = format!("turn-{entry}").into();
+    let parts: Vec<AnyElement> = shown
+        .into_iter()
+        .enumerate()
+        .map(|(index, shown)| match shown {
+            Shown::Thinking { seconds, done } => {
+                thinking(seconds, done || !moving).into_any_element()
+            }
+            Shown::Call {
+                step,
+                tool,
+                target,
+                done,
+                output,
+            } => call(
+                Call {
+                    tool,
+                    target,
+                    done,
+                    moving,
+                    output,
+                    open: turn.open.contains(&step),
+                },
+                (entry, step),
+                act,
+            )
+            .into_any_element(),
+            Shown::Ask {
+                command,
+                reason,
+                answer,
+            } => ask(command, reason, answer, (entry, index), act),
+            Shown::Text(text) => div()
+                .py(px(4.))
+                .child(markdown::render(text, (entry, index), scope))
+                .into_any_element(),
+        })
+        .collect();
+    let over = matches!(status, Status::Done | Status::Stopped | Status::Denied);
     div()
-        .id(("turn", id))
+        .id(("turn", entry))
+        .group(group.clone())
         .flex()
         .flex_col()
         .gap(px(6.))
-        .children(turn.shown().into_iter().enumerate().map(|(index, shown)| {
-            match shown {
-                Shown::Thinking { seconds, done } => thinking(seconds, done).into_any_element(),
-                Shown::Call { tool, target, done } => {
-                    call(tool, target, done, index, open).into_any_element()
-                }
-                Shown::Text(text) => div()
-                    .py(px(6.))
-                    .text_size(px(14.5))
-                    .line_height(px(23.))
-                    .child(text)
-                    .into_any_element(),
-            }
-        }))
+        .children(parts)
+        .when(status == Status::Stopped, |turn| {
+            turn.child(
+                status_row(Icon::STOP.render(11., theme::text_faint()))
+                    .text_color(theme::text_faint())
+                    .child("Stopped"),
+            )
+        })
+        .when(over, |turn| {
+            turn.child(actions(
+                entry,
+                &[(Icon::COPY, Act::Copy), (Icon::RETRY, Act::Retry)],
+                last,
+                group,
+                scope,
+            ))
+        })
+}
+
+/// A row of small buttons under an entry: always shown when `pinned`, and otherwise while the pointer is over
+/// `group`. A copy button shows a check for a moment after it is pressed.
+pub(crate) fn actions(
+    entry: usize,
+    buttons: &[(Icon, Act)],
+    pinned: bool,
+    group: SharedString,
+    scope: &Scope,
+) -> Div {
+    let copied = scope.copied == Some(&copy_key(entry));
+    div()
+        .flex()
+        .gap(px(2.))
+        .when(!pinned && !copied, |row| {
+            row.invisible().group_hover(group, |style| style.visible())
+        })
+        .children(
+            buttons
+                .iter()
+                .cloned()
+                .enumerate()
+                .map(|(index, (icon, what))| {
+                    let act = scope.act.clone();
+                    let icon = if copied && what == Act::Copy {
+                        Icon::CHECK
+                    } else {
+                        icon
+                    };
+                    div()
+                        .id((SharedString::from(format!("action-{entry}")), index))
+                        .size(px(26.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::hover()))
+                        .on_click(move |_, window, cx| act(entry, what.clone(), window, cx))
+                        .child(icon.render(13., theme::text_muted()))
+                }),
+        )
 }
 
 /// A row of the turn's quieter parts: an icon or spinner, then words.
@@ -255,41 +608,212 @@ fn thinking(seconds: u32, done: bool) -> impl IntoElement {
     }
 }
 
-/// A tool call: what it does to what. A file it read or edited opens in the side panel when clicked, as its diff if the
-/// thread changed it, and a finished edit shows its counts.
-fn call(
+/// A tool call as it shows.
+struct Call {
     tool: Tool,
     target: &'static str,
     done: bool,
-    index: usize,
-    open: &OpenFile,
-) -> impl IntoElement {
+    /// Whether the turn is still working, so an unfinished call is running rather than stopped.
+    moving: bool,
+    output: &'static str,
+    open: bool,
+}
+
+/// A tool call: what it does to what. A file it read or edited opens in the side panel when clicked, as its diff if the
+/// thread changed it, and a finished edit shows its counts. A finished call with output opens to show it.
+fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElement {
+    let Call {
+        tool,
+        target,
+        done,
+        moving,
+        output,
+        open,
+    } = call;
     let (running, finished) = tool.verbs();
-    let row = if done {
-        status_row(tool.icon().render(13., theme::text_muted())).child(finished)
-    } else {
-        status_row(spinner()).child(running)
+    let icon = tool.icon().render(13., theme::text_muted());
+    let row = match (done, moving) {
+        (true, _) => status_row(icon).child(finished),
+        (false, true) => status_row(spinner()).child(running),
+        (false, false) => status_row(icon).child(running),
     };
     let is_file = matches!(tool, Tool::Read | Tool::Edit(_));
     let name = div()
-        .id(("target", index))
+        .id((SharedString::from(format!("target-{entry}")), step))
         .font_family(theme::MONO_FONT)
         .text_size(px(12.5))
         .text_color(theme::text_soft())
         .child(target)
         .when(is_file, |name| {
-            let open = open.clone();
+            let act = act.clone();
             name.cursor_pointer()
                 .hover(|style| style.text_color(theme::text()).underline())
-                .on_click(move |_, window, cx| open(target.into(), window, cx))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    act(entry, Act::Open(target.into()), window, cx);
+                })
         });
     let edit = match tool {
         Tool::Edit(diff) if done => Some(diff),
         _ => None,
     };
-    row.text_color(theme::text_muted())
-        .child(name)
-        .children(edit.map(diff::counts))
+    let opens = done && !output.is_empty();
+    let toggle = act.clone();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            row.id((SharedString::from(format!("call-{entry}")), step))
+                .text_color(theme::text_muted())
+                .child(name)
+                .children(edit.map(diff::counts))
+                .when(opens, |row| {
+                    row.cursor_pointer()
+                        .hover(|style| style.text_color(theme::text_soft()))
+                        .on_click(move |_, window, cx| toggle(entry, Act::Toggle(step), window, cx))
+                        .child(
+                            if open {
+                                Icon::CHEVRON_DOWN
+                            } else {
+                                Icon::CHEVRON_RIGHT
+                            }
+                            .render(11., theme::text_faint()),
+                        )
+                }),
+        )
+        .when(opens && open, |call| {
+            call.child(output_block(output, (entry, step)))
+        })
+}
+
+/// What a tool gave back, in a quiet scrolling block under its row.
+fn output_block(output: &'static str, (entry, step): (usize, usize)) -> impl IntoElement {
+    div().pl(px(22.)).child(
+        div()
+            .id((SharedString::from(format!("output-{entry}")), step))
+            .max_h(px(OUTPUT_HEIGHT))
+            .overflow_y_scroll()
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgba(0xFFFFFF0D))
+            .bg(rgba(0x00000040))
+            .font_family(theme::MONO_FONT)
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .text_color(theme::text_soft())
+            .children(
+                output
+                    .lines()
+                    .map(|line| div().whitespace_nowrap().child(line)),
+            ),
+    )
+}
+
+/// A command the agent asks to run: a card with the command and the choices while it waits, then a quiet row saying
+/// what you chose.
+fn ask(
+    command: &'static str,
+    reason: &'static str,
+    answer: Option<Answer>,
+    (entry, index): (usize, usize),
+    act: &OnAct,
+) -> AnyElement {
+    if let Some(answer) = answer {
+        let (icon, said) = match answer {
+            Answer::Allow => (Icon::CHECK, "Allowed"),
+            Answer::AlwaysAllow => (Icon::CHECK, "Always allowed"),
+            Answer::Deny => (Icon::X, "Denied"),
+        };
+        return status_row(icon.render(12., theme::text_muted()))
+            .text_color(theme::text_muted())
+            .child(said)
+            .child(
+                div()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(12.5))
+                    .text_color(theme::text_soft())
+                    .child(command),
+            )
+            .into_any_element();
+    }
+    let button = |label: &'static str, answer: Answer, primary: bool| {
+        let act = act.clone();
+        div()
+            .id((
+                SharedString::from(format!("answer-{entry}-{index}")),
+                answer as usize,
+            ))
+            .h(px(30.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .text_size(px(12.5))
+            .map(|button| {
+                if primary {
+                    button
+                        .bg(theme::text())
+                        .text_color(rgba(0x14130FFF))
+                        .hover(|style| style.bg(theme::text_soft()))
+                } else {
+                    button
+                        .bg(theme::on_glass())
+                        .text_color(theme::text_soft())
+                        .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
+                }
+            })
+            .on_click(move |_, window, cx| act(entry, Act::Answer(answer), window, cx))
+            .child(label)
+    };
+    div()
+        .my(px(4.))
+        .p(px(14.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .rounded(px(12.))
+        .border_1()
+        .border_color(rgba(0xFFFFFF1F))
+        .bg(rgba(0x1A1917CC))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(13.))
+                .child(Icon::SHIELD.render(14., theme::text_soft()))
+                .child(div().text_color(theme::text()).child("Run this command?"))
+                .child(div().text_color(theme::text_muted()).child(reason)),
+        )
+        .child(
+            div()
+                .px(px(12.))
+                .py(px(9.))
+                .rounded(px(8.))
+                .bg(rgba(0x00000052))
+                .font_family(theme::MONO_FONT)
+                .text_size(px(12.5))
+                .text_color(theme::text())
+                .child(format!("$ {command}")),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(6.))
+                .child(button("Allow", Answer::Allow, true))
+                .child(button(
+                    "Always allow in this thread",
+                    Answer::AlwaysAllow,
+                    false,
+                ))
+                .child(div().flex_1())
+                .child(button("Deny", Answer::Deny, false)),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -302,8 +826,17 @@ mod tests {
             tool: Tool::Run,
             target: "cargo test",
             ticks: 10,
+            output: "ok",
         },
         Step::Say("Tests pass."),
+    ];
+
+    const ASKS: &[Step] = &[
+        Step::Ask {
+            command: "rm -rf target",
+            reason: "Clear the build.",
+        },
+        Step::Say("Cleared."),
     ];
 
     fn at(tick: u32) -> Vec<Shown> {
@@ -311,7 +844,7 @@ mod tests {
         for _ in 0..tick {
             turn.advance();
         }
-        turn.shown()
+        turn.progress().0
     }
 
     #[test]
@@ -335,9 +868,11 @@ mod tests {
                     done: true
                 },
                 Shown::Call {
+                    step: 1,
                     tool: Tool::Run,
                     target: "cargo test",
-                    done: false
+                    done: false,
+                    output: "ok",
                 },
             ]
         );
@@ -352,8 +887,64 @@ mod tests {
     fn a_finished_turn_shows_everything_and_stops() {
         let mut turn = Turn::new(STEPS);
         while turn.advance() {}
-        assert!(!turn.is_working());
-        assert_eq!(turn.shown()[2], Shown::Text("Tests pass."));
+        assert_eq!(turn.status(), Status::Done);
+        assert_eq!(turn.progress().0[2], Shown::Text("Tests pass."));
         assert!(!turn.advance(), "a finished turn stays finished");
+    }
+
+    #[test]
+    fn a_stopped_turn_goes_no_further() {
+        let mut turn = Turn::new(STEPS);
+        for _ in 0..10 {
+            turn.advance();
+        }
+        turn.stop();
+        assert_eq!(turn.status(), Status::Stopped);
+        assert!(!turn.advance());
+        assert_eq!(
+            turn.progress().0.len(),
+            1,
+            "nothing after the thinking appears"
+        );
+    }
+
+    #[test]
+    fn a_turn_waits_for_an_answer_and_goes_on_once_allowed() {
+        let mut turn = Turn::new(ASKS);
+        assert_eq!(turn.status(), Status::Waiting);
+        assert!(!turn.advance(), "waiting does not move the turn on");
+        turn.answer(Answer::Allow);
+        while turn.advance() {}
+        assert_eq!(turn.status(), Status::Done);
+        assert_eq!(turn.text(), "Cleared.");
+    }
+
+    #[test]
+    fn denying_ends_the_turn_before_the_command() {
+        let mut turn = Turn::new(ASKS);
+        turn.answer(Answer::Deny);
+        assert_eq!(turn.status(), Status::Denied);
+        assert_eq!(turn.text(), "");
+    }
+
+    #[test]
+    fn always_allowing_skips_the_card_for_that_command() {
+        let mut turn = Turn::new(ASKS);
+        turn.answer(Answer::AlwaysAllow);
+        assert_eq!(turn.allowed, ["rm -rf target"]);
+        let mut next = Turn::new(ASKS);
+        next.allowed = turn.allowed.clone();
+        assert_eq!(
+            next.status(),
+            Status::Working,
+            "the same command does not ask again"
+        );
+    }
+
+    #[test]
+    fn full_access_runs_commands_without_asking() {
+        let turn = Turn::finished(ASKS);
+        assert_eq!(turn.status(), Status::Done);
+        assert_eq!(turn.text(), "Cleared.");
     }
 }

@@ -1,0 +1,317 @@
+//! What Kratos remembers between launches: what a new thread starts with, the effort meter's colors, the favorite
+//! models, the wallpaper, the terminal's default shell, and the window's layout. It lives in `app-settings.json` in
+//! Kratos's data folder, the engine's `KRATOS_HOME` (`.kratos` in the user's home folder unless set).
+//!
+//! The file names things by name ("Opus 5.5", "Extra high", "#61AFEF") so a person can read and edit it. A value
+//! Kratos no longer knows, or a file it cannot read, falls back to the default rather than stopping the window.
+
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
+
+use kratos_protocol::{HOME_VAR, engine_home};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    access::Access,
+    effort::{self, Colors, Effort},
+    provider::{Model, Provider},
+    session, sheet, terminal_panel,
+};
+
+const FILE_NAME: &str = "app-settings.json";
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Saved {
+    pub(crate) model: Model,
+    pub(crate) effort: Effort,
+    pub(crate) access: Access,
+    pub(crate) plan: bool,
+    pub(crate) colors: Colors,
+    pub(crate) favorites: Vec<Model>,
+    pub(crate) wallpaper: Option<PathBuf>,
+    /// The default shell's name, since which shells exist differs from one machine to the next.
+    pub(crate) shell: Option<String>,
+    pub(crate) layout: Layout,
+}
+
+/// The window's panes as the user last left them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Layout {
+    pub(crate) sidebar_open: bool,
+    pub(crate) card_width: f32,
+    pub(crate) column_width: f32,
+    pub(crate) terminal_width: f32,
+    pub(crate) terminal_height: f32,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            sidebar_open: true,
+            card_width: session::WIDTH,
+            column_width: sheet::WIDTH,
+            terminal_width: terminal_panel::WIDTH,
+            terminal_height: terminal_panel::HEIGHT,
+        }
+    }
+}
+
+/// Where the settings file is, or `None` when there is no home folder to put it in.
+pub(crate) fn path() -> Option<PathBuf> {
+    engine_home(env::var_os(HOME_VAR), env::home_dir().as_deref()).map(|home| home.join(FILE_NAME))
+}
+
+/// The settings in the file at `path`. A missing file is a first launch; a broken one is reported and set aside.
+pub(crate) fn load(path: &Path) -> Saved {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Saved::default(),
+        Err(error) => {
+            eprintln!("kratos: settings not read from {}: {error}", path.display());
+            return Saved::default();
+        }
+    };
+    match serde_json::from_str::<File>(&text) {
+        Ok(file) => file.into_saved(),
+        Err(error) => {
+            eprintln!(
+                "kratos: settings in {} not understood: {error}",
+                path.display()
+            );
+            Saved::default()
+        }
+    }
+}
+
+/// Writes `saved` to `path` whole: to a file beside it first, then into place, so a crash mid-write never leaves half
+/// a file.
+pub(crate) fn store(path: &Path, saved: &Saved) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let text = serde_json::to_string_pretty(&File::from_saved(saved)).map_err(io::Error::other)?;
+    let next = path.with_extension("json.next");
+    fs::write(&next, text)?;
+    fs::rename(next, path)
+}
+
+/// The file as written. Every field is optional, so a file from an older Kratos still reads.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct File {
+    model: Option<ModelName>,
+    effort: Option<String>,
+    access: Option<String>,
+    plan: bool,
+    effort_colors: Option<FileColors>,
+    favorites: Vec<ModelName>,
+    wallpaper: Option<PathBuf>,
+    shell: Option<String>,
+    sidebar_open: Option<bool>,
+    card_width: Option<f32>,
+    column_width: Option<f32>,
+    terminal_width: Option<f32>,
+    terminal_height: Option<f32>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ModelName {
+    subscription: String,
+    name: String,
+}
+
+/// The meter's colors as hex, the levels from Low and the lobes from Frontal.
+#[derive(Debug, Serialize, Deserialize)]
+struct FileColors {
+    levels: Vec<String>,
+    lobes: Vec<String>,
+    spark: String,
+}
+
+impl File {
+    fn from_saved(saved: &Saved) -> Self {
+        let hex = |color: u32| format!("#{color:06X}");
+        Self {
+            model: Some(ModelName::of(saved.model)),
+            effort: Some(saved.effort.name().to_owned()),
+            access: Some(saved.access.name().to_owned()),
+            plan: saved.plan,
+            effort_colors: Some(FileColors {
+                levels: saved.colors.levels.map(hex).to_vec(),
+                lobes: saved.colors.lobes.map(hex).to_vec(),
+                spark: hex(saved.colors.spark),
+            }),
+            favorites: saved.favorites.iter().copied().map(ModelName::of).collect(),
+            wallpaper: saved.wallpaper.clone(),
+            shell: saved.shell.clone(),
+            sidebar_open: Some(saved.layout.sidebar_open),
+            card_width: Some(saved.layout.card_width),
+            column_width: Some(saved.layout.column_width),
+            terminal_width: Some(saved.layout.terminal_width),
+            terminal_height: Some(saved.layout.terminal_height),
+        }
+    }
+
+    fn into_saved(self) -> Saved {
+        let layout = Layout::default();
+        let model = self.model.and_then(|name| name.find()).unwrap_or_default();
+        let effort = self
+            .effort
+            .and_then(|name| named(&Effort::ALL, &name, Effort::name))
+            .unwrap_or_default();
+        Saved {
+            model,
+            effort: effort.within(model),
+            access: self
+                .access
+                .and_then(|name| named(&Access::ALL, &name, Access::name))
+                .unwrap_or_default(),
+            plan: self.plan,
+            colors: self
+                .effort_colors
+                .and_then(FileColors::parse)
+                .unwrap_or_default(),
+            favorites: self
+                .favorites
+                .into_iter()
+                .filter_map(ModelName::find)
+                .collect(),
+            wallpaper: self.wallpaper,
+            shell: self.shell,
+            layout: Layout {
+                sidebar_open: self.sidebar_open.unwrap_or(layout.sidebar_open),
+                card_width: self.card_width.unwrap_or(layout.card_width),
+                column_width: self.column_width.unwrap_or(layout.column_width),
+                terminal_width: self.terminal_width.unwrap_or(layout.terminal_width),
+                terminal_height: self.terminal_height.unwrap_or(layout.terminal_height),
+            },
+        }
+    }
+}
+
+impl ModelName {
+    fn of(model: Model) -> Self {
+        Self {
+            subscription: model.subscription.name().to_owned(),
+            name: model.name.to_owned(),
+        }
+    }
+
+    /// The model this names, if its subscription still offers it.
+    fn find(self) -> Option<Model> {
+        let subscription = named(&Provider::ALL, &self.subscription, Provider::name)?;
+        subscription
+            .models()
+            .iter()
+            .find(|model| model.name == self.name)
+            .copied()
+    }
+}
+
+impl FileColors {
+    /// The colors, if every one of them is there and is a hex color.
+    fn parse(self) -> Option<Colors> {
+        let all = |list: &[String]| -> Option<Vec<u32>> {
+            list.iter().map(|text| effort::parse_hex(text)).collect()
+        };
+        Some(Colors {
+            levels: all(&self.levels)?.try_into().ok()?,
+            lobes: all(&self.lobes)?.try_into().ok()?,
+            spark: effort::parse_hex(&self.spark)?,
+        })
+    }
+}
+
+/// The one of `all` called `name`.
+fn named<T: Copy>(all: &[T], name: &str, name_of: fn(T) -> &'static str) -> Option<T> {
+    all.iter().copied().find(|each| name_of(*each) == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn changed() -> Saved {
+        let mut colors = Colors::default();
+        colors.lobes[2] = 0x123456;
+        Saved {
+            model: Provider::OpenAi.models()[1],
+            effort: Effort::Ultracode,
+            access: Access::Full,
+            plan: true,
+            colors,
+            favorites: vec![Provider::Cursor.models()[1], Provider::Grok.models()[0]],
+            wallpaper: Some(PathBuf::from("pictures/wall.jpg")),
+            shell: Some("PowerShell".to_owned()),
+            layout: Layout {
+                sidebar_open: false,
+                card_width: 333.,
+                column_width: 777.,
+                terminal_width: 444.,
+                terminal_height: 222.,
+            },
+        }
+    }
+
+    #[test]
+    fn what_is_stored_comes_back_the_same() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("nested").join(FILE_NAME);
+        store(&path, &changed()).unwrap();
+        assert_eq!(load(&path), changed());
+        store(&path, &Saved::default()).unwrap();
+        assert_eq!(
+            load(&path),
+            Saved::default(),
+            "a second save replaces the first"
+        );
+        assert!(!path.with_extension("json.next").exists());
+    }
+
+    #[test]
+    fn a_missing_or_broken_file_gives_the_defaults() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(FILE_NAME);
+        assert_eq!(load(&path), Saved::default());
+        fs::write(&path, "{ not json").unwrap();
+        assert_eq!(load(&path), Saved::default());
+    }
+
+    #[test]
+    fn unknown_names_fall_back_one_field_at_a_time() {
+        let file: File = serde_json::from_str(
+            r##"{
+                "model": { "subscription": "Grok", "name": "Grok 9" },
+                "effort": "Ultrathink",
+                "access": "Full access",
+                "effortColors": { "levels": ["#000000"], "lobes": [], "spark": "#FFFFFF" },
+                "favorites": [{ "subscription": "Claude", "name": "Opus 5.5" }, { "subscription": "Gone", "name": "X" }],
+                "cardWidth": 300
+            }"##,
+        )
+        .unwrap();
+        let saved = file.into_saved();
+        assert_eq!(saved.model, Model::default(), "a model no longer offered");
+        assert_eq!(
+            saved.effort,
+            Effort::Ultrathink,
+            "the default model offers it"
+        );
+        assert_eq!(saved.access, Access::Full);
+        assert_eq!(saved.colors, Colors::default(), "too few colors");
+        assert_eq!(saved.favorites, [Provider::Claude.models()[0]]);
+        assert_eq!(saved.layout.card_width, 300.);
+        assert_eq!(saved.layout.terminal_height, terminal_panel::HEIGHT);
+    }
+
+    #[test]
+    fn an_ultra_effort_on_a_model_without_it_comes_back_as_max() {
+        let file: File = serde_json::from_str(
+            r#"{ "model": { "subscription": "Grok", "name": "Grok 5" }, "effort": "Ultracode" }"#,
+        )
+        .unwrap();
+        assert_eq!(file.into_saved().effort, Effort::Max);
+    }
+}

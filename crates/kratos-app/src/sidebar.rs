@@ -1,137 +1,151 @@
-//! The sidebar: navigation, the thread list, and the machine the threads run on.
+//! The sidebar: navigation, the pinned threads and the rest, and the machine the threads run on. A thread opens when
+//! clicked; its menu pins, renames or deletes it.
 
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    Anchor, AnyElement, App, Div, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point,
+    px,
 };
+use gpui_base::{Textarea, input::TextareaState};
 
-use crate::{assets::Icon, theme};
+use crate::{assets::Icon, keys, menu, orb::orb, theme, threads::ThreadId};
 
 pub(crate) const WIDTH: f32 = 248.;
 const CARD_RADIUS: f32 = 12.;
 
-#[derive(Clone, Copy)]
-enum Status {
-    Running,
-    Waiting,
-    Idle,
-    Done,
+/// A thread as the sidebar lists it.
+pub(crate) struct Row {
+    pub(crate) id: ThreadId,
+    pub(crate) title: SharedString,
+    pub(crate) when: &'static str,
+    pub(crate) working: bool,
+    pub(crate) needs_you: bool,
+    pub(crate) pinned: bool,
+    /// Whether it is the thread on screen.
+    pub(crate) current: bool,
 }
 
-impl Status {
-    fn color(self) -> Rgba {
-        match self {
-            Self::Running => theme::amber(),
-            Self::Waiting => theme::coral(),
-            Self::Idle => theme::text_faint(),
-            Self::Done => theme::green(),
-        }
-    }
+/// What the sidebar was asked to do.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SideAct {
+    NewThread,
+    Search,
+    Settings,
+    Open(ThreadId),
+    /// Open or close a thread's menu.
+    Menu(ThreadId),
+    CloseMenu,
+    Pin(ThreadId),
+    Rename(ThreadId),
+    Delete(ThreadId),
 }
 
-struct SampleThread {
-    name: &'static str,
-    status: Status,
-    when: &'static str,
-}
+pub(crate) type OnSide = Rc<dyn Fn(SideAct, &mut Window, &mut App)>;
 
-/// The A2 mockup's threads, shown until the list loads from the engine.
-const SAMPLE_THREADS: [SampleThread; 5] = [
-    SampleThread {
-        name: "GPUI window demo",
-        status: Status::Waiting,
-        when: "now",
-    },
-    SampleThread {
-        name: "R5 thread folders",
-        status: Status::Running,
-        when: "4m",
-    },
-    SampleThread {
-        name: "Grok ACP check",
-        status: Status::Idle,
-        when: "2h",
-    },
-    SampleThread {
-        name: "Wallpaper under the window",
-        status: Status::Idle,
-        when: "1d",
-    },
-    SampleThread {
-        name: "LSP code view spike",
-        status: Status::Done,
-        when: "3d",
-    },
-];
+/// What the sidebar shows.
+pub(crate) struct Contents<'a> {
+    pub(crate) rows: Vec<Row>,
+    /// The thread whose menu is open, and the one being renamed with its name box.
+    pub(crate) menu: Option<ThreadId>,
+    pub(crate) renaming: Option<(ThreadId, &'a Entity<TextareaState>)>,
+    pub(crate) project: SharedString,
+}
 
 /// The sidebar is a card of the composer's glass, set on the window's see-through frame.
-pub(crate) fn sidebar(
-    on_new_thread: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+pub(crate) fn sidebar(contents: Contents, act: OnSide) -> impl IntoElement {
+    let (pinned, rest): (Vec<&Row>, Vec<&Row>) = contents.rows.iter().partition(|row| row.pinned);
+    let list = |rows: Vec<&Row>| -> Vec<AnyElement> {
+        rows.into_iter()
+            .map(|row| thread_row(row, &contents, &act))
+            .collect()
+    };
+    let nav = |icon, label, hint_text: &'static str, what: SideAct| {
+        let act = act.clone();
+        nav_item(icon, label, hint(hint_text))
+            .id(label)
+            .on_click(move |_, window, cx| act(what, window, cx))
+    };
     div()
         .w(px(WIDTH))
         .flex_none()
         .flex()
         .px(px(8.))
         .pb(px(8.))
-        .child(card(on_new_thread))
-}
-
-fn card(on_new_thread: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
-    div()
-        .flex_1()
-        // Without this a long thread name widens the card past its column instead of being cut short.
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .p(px(6.))
-        .rounded(px(CARD_RADIUS))
-        .border_1()
-        .border_color(theme::glass_rim())
-        .bg(theme::glass())
-        .child(
-            nav_item(Icon::PEN, "New thread", hint("Ctrl N"))
-                .bg(theme::hover())
-                .text_color(theme::text())
-                .id("new-thread")
-                .on_click(on_new_thread),
-        )
-        .child(nav_item(Icon::SEARCH, "Search", hint("Ctrl K")))
-        .child(nav_item(Icon::PULL_REQUEST, "Pull requests", div()))
-        .child(nav_item(
-            Icon::USERS,
-            "Teams",
-            hint("1 running").text_color(theme::amber()),
-        ))
         .child(
             div()
+                .flex_1()
+                // Without this a long thread name widens the card past its column instead of being cut short.
+                .min_w_0()
                 .flex()
-                .items_center()
-                .justify_between()
-                .pt(px(22.))
-                .pb(px(6.))
-                .px(px(10.))
+                .flex_col()
+                .p(px(6.))
+                .rounded(px(CARD_RADIUS))
+                .border_1()
+                .border_color(theme::glass_rim())
+                .bg(theme::glass())
+                .child(nav(
+                    Icon::PEN,
+                    "New thread",
+                    keys::label("New thread"),
+                    SideAct::NewThread,
+                ))
+                .child(nav(
+                    Icon::SEARCH,
+                    "Search",
+                    keys::label("Search threads, files and actions"),
+                    SideAct::Search,
+                ))
+                .child(nav_item(Icon::PULL_REQUEST, "Pull requests", div()))
+                .child(nav_item(Icon::USERS, "Teams", hint("Soon")))
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::text_muted())
-                        .child("Threads"),
+                        .id("threads")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .when(!pinned.is_empty(), |threads| {
+                            threads
+                                .child(heading("Pinned", None))
+                                .children(list(pinned))
+                        })
+                        .child(heading("Threads", Some(contents.project.clone())))
+                        .children(list(rest)),
                 )
-                .child(
-                    div()
-                        .font_family(theme::MONO_FONT)
-                        .text_size(px(11.))
-                        .text_color(theme::text_faint())
-                        .child("dev-tool"),
-                ),
+                .child(machine_footer(act.clone())),
         )
-        .children(SAMPLE_THREADS.iter().map(thread_row))
-        .child(div().flex_1())
-        .child(machine_footer())
 }
 
-fn row() -> gpui::Div {
+fn heading(text: &'static str, trailing: Option<SharedString>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .pt(px(20.))
+        .pb(px(6.))
+        .px(px(10.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::text_muted())
+                .child(text),
+        )
+        .children(trailing.map(|trailing| {
+            div()
+                .min_w_0()
+                .truncate()
+                .font_family(theme::MONO_FONT)
+                .text_size(px(11.))
+                .text_color(theme::text_faint())
+                .child(trailing)
+        }))
+}
+
+fn row() -> Div {
     div()
         .h(px(34.))
         .flex()
@@ -143,34 +157,143 @@ fn row() -> gpui::Div {
         .hover(|style| style.bg(theme::hover()))
 }
 
-fn nav_item(icon: Icon, label: &'static str, trailing: gpui::Div) -> gpui::Div {
+fn nav_item(icon: Icon, label: &'static str, trailing: Div) -> Div {
     row()
         .child(icon.render(16., theme::text_soft()))
         .child(div().flex_1().child(label))
         .child(trailing)
 }
 
-fn hint(text: &'static str) -> gpui::Div {
+fn hint(text: &'static str) -> Div {
     div()
         .text_size(px(11.))
         .text_color(theme::text_muted())
         .child(text)
 }
 
-fn thread_row(thread: &SampleThread) -> impl IntoElement {
-    row()
+/// A thread: its name, then the thinking animation while an agent works in it, "Needs you" while it waits on you,
+/// or how long ago it was active. Its menu button shows under the pointer.
+fn thread_row(thread: &Row, contents: &Contents, act: &OnSide) -> AnyElement {
+    let id = thread.id;
+    if let Some((_, input)) = contents.renaming.filter(|(renaming, _)| *renaming == id) {
+        return row()
+            .bg(theme::hover())
+            .child(div().flex_1().min_w_0().child(Textarea::new(input)))
+            .into_any_element();
+    }
+    let group: SharedString = format!("thread-{id}").into();
+    let menu_open = contents.menu == Some(id);
+    let open = act.clone();
+    let status = if thread.working {
+        orb().into_any_element()
+    } else if thread.needs_you {
+        div()
+            .text_size(px(11.))
+            .text_color(theme::text())
+            .child("Needs you")
+            .into_any_element()
+    } else {
+        hint(thread.when).into_any_element()
+    };
+    div()
+        .relative()
         .child(
-            div()
-                .size(px(7.))
-                .flex_none()
-                .rounded_full()
-                .bg(thread.status.color()),
+            row()
+                .id(("thread", id as usize))
+                .group(group.clone())
+                .cursor_pointer()
+                .when(thread.current || menu_open, |row| row.bg(theme::hover()))
+                .when(thread.current || thread.needs_you, |row| {
+                    row.text_color(theme::text())
+                })
+                .on_click(move |_, window, cx| open(SideAct::Open(id), window, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(thread.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .when(!menu_open, |status| {
+                            status.group_hover(group.clone(), |style| style.invisible())
+                        })
+                        .when(menu_open, |status| status.invisible())
+                        .child(status),
+                )
+                .child(more_button(id, menu_open, group, act)),
         )
-        .child(div().flex_1().min_w_0().truncate().child(thread.name))
-        .child(hint(thread.when))
+        .when(menu_open, |wrap| wrap.child(thread_menu(thread, act)))
+        .into_any_element()
 }
 
-fn machine_footer() -> impl IntoElement {
+/// The button that opens a thread's menu, laid over the end of its row.
+fn more_button(id: ThreadId, menu_open: bool, group: SharedString, act: &OnSide) -> Stateful<Div> {
+    let act = act.clone();
+    div()
+        .id(("thread-more", id as usize))
+        .absolute()
+        .right(px(4.))
+        .size(px(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        // See-through rather than hidden, so a click that lands before the hover draws still opens the menu.
+        .when(!menu_open, |button| {
+            button
+                .opacity(0.)
+                .group_hover(group, |style| style.opacity(1.))
+        })
+        .hover(|style| style.bg(theme::hover()))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            act(SideAct::Menu(id), window, cx);
+        })
+        .child(Icon::MORE.render(14., theme::text_soft()))
+}
+
+fn thread_menu(thread: &Row, act: &OnSide) -> impl IntoElement {
+    let id = thread.id;
+    let item = |name: &'static str, icon: Icon, what: SideAct| {
+        let act = act.clone();
+        menu::item(name)
+            .on_click(move |_, window, cx| act(what, window, cx))
+            .child(icon.render(14., theme::text_muted()))
+            .child(name)
+            .into_any_element()
+    };
+    let dismiss = act.clone();
+    div().absolute().top_0().right_0().child(menu::popover(
+        "thread-menu",
+        Anchor::TopRight,
+        point(px(-4.), px(32.)),
+        180.,
+        move |_, window, cx| dismiss(SideAct::CloseMenu, window, cx),
+        [
+            item(
+                if thread.pinned { "Unpin" } else { "Pin" },
+                Icon::PIN,
+                SideAct::Pin(id),
+            ),
+            item("Rename", Icon::PEN, SideAct::Rename(id)),
+            menu::separator().into_any_element(),
+            {
+                let act = act.clone();
+                menu::item("Delete")
+                    .text_color(theme::coral())
+                    .on_click(move |_, window, cx| act(SideAct::Delete(id), window, cx))
+                    .child(Icon::TRASH.render(14., theme::coral()))
+                    .child("Delete")
+                    .into_any_element()
+            },
+        ],
+    ))
+}
+
+fn machine_footer(act: OnSide) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -208,11 +331,15 @@ fn machine_footer() -> impl IntoElement {
         )
         .child(
             div()
+                .id("settings")
                 .size(px(32.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(theme::text_muted())
+                .rounded(px(7.))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme::hover()))
+                .on_click(move |_, window, cx| act(SideAct::Settings, window, cx))
                 .child(Icon::SETTINGS.render(16., theme::text_muted())),
         )
 }

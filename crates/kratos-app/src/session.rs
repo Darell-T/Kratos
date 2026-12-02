@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    App, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, point, px, rgba,
 };
 
@@ -14,6 +14,7 @@ use crate::{
     agent::OpenFile,
     assets::Icon,
     diff::{self, Diff},
+    environment::Environment,
     file_icon::FileIcon,
     frost::frosted,
     ring::context_ring,
@@ -62,6 +63,7 @@ pub(crate) struct Contents<'a> {
     pub(crate) changes: &'a [&'static Diff],
     pub(crate) context_used: f32,
     pub(crate) hidden: &'a [Section],
+    pub(crate) environment: Entity<Environment>,
 }
 
 pub(crate) fn card(contents: &Contents, actions: &Actions) -> impl IntoElement {
@@ -107,7 +109,7 @@ pub(crate) fn card(contents: &Contents, actions: &Actions) -> impl IntoElement {
                 actions,
             ))
             .when(shown(Section::Environment), |card| {
-                card.child(environment())
+                card.child(contents.environment.clone())
             }),
     )
 }
@@ -200,28 +202,6 @@ fn changed(changes: &[&'static Diff], actions: &Actions) -> Div {
                 .on_click(move |_, window, cx| view_code(window, cx))
                 .child(Icon::TERMINAL.render(13., theme::text_muted()))
                 .child("View code"),
-        )
-}
-
-fn environment() -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            row()
-                .child(Icon::FOLDER.render(13., theme::text_muted()))
-                .child("dev-tool"),
-        )
-        .child(
-            row()
-                .child(Icon::MONITOR.render(13., theme::text_muted()))
-                .child("This machine")
-                .child(div().size(px(6.)).rounded_full().bg(theme::green())),
-        )
-        .child(
-            row()
-                .child(Icon::BRANCH.render(13., theme::text_muted()))
-                .child("New worktree"),
         )
 }
 

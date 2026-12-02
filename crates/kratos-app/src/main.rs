@@ -3,34 +3,50 @@
 // A release build opened from a shortcut gets no console window beside it.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod access;
 mod agent;
 mod assets;
 mod code;
 mod composer;
 mod diff;
 mod editors;
+mod effort;
+mod environment;
 mod file_icon;
 mod frost;
 mod home;
+mod keys;
+mod markdown;
+mod menu;
 mod motion;
 mod orb;
+mod palette;
 mod picker;
 mod provider;
 mod ring;
+mod saved;
 mod search;
 mod session;
+mod settings_page;
 mod sheet;
 mod shell;
 mod sidebar;
+mod terminal;
+mod terminal_panel;
 mod theme;
 mod thread;
+mod threads;
 mod title_bar;
 mod tree;
 mod usage;
 mod wallpaper;
 mod zed;
 
-use std::{env, ffi::OsString, path::PathBuf};
+use std::{
+    env,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use gpui::{
     App, AppContext, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
@@ -44,6 +60,7 @@ fn main() {
         .with_assets(Assets)
         .run(|cx: &mut App| {
             gpui_base::init(cx);
+            keys::bind(cx);
             assets::load_fonts(cx);
             // GPUI keeps running with no windows open; Kratos has one window, so closing it ends the app.
             cx.on_window_closed(|cx, _| {
@@ -71,10 +88,12 @@ fn main() {
                 ..Default::default()
             };
             let args: Vec<OsString> = env::args_os().skip(1).collect();
-            let wallpaper = load_wallpaper(&args);
+            let settings = saved::path();
+            let saved = settings.as_deref().map(saved::load).unwrap_or_default();
+            let wallpaper = load_wallpaper(&args, saved.wallpaper.as_deref());
             let project = project(&args);
             cx.open_window(options, |window, cx| {
-                cx.new(|cx| Shell::new(wallpaper, project, window, cx))
+                cx.new(|cx| Shell::new(wallpaper, project, (saved, settings), window, cx))
             })
             .expect("open the Kratos window");
             cx.activate(true);
@@ -91,20 +110,23 @@ fn project(args: &[OsString]) -> PathBuf {
         .unwrap_or_default()
 }
 
-/// The panel's wallpaper, from the picture `--wallpaper <path>` or else `KRATOS_WALLPAPER` names. A picture that cannot
-/// be read leaves the panel plain: the wallpaper never stops the app from opening.
-fn load_wallpaper(args: &[OsString]) -> Option<Wallpaper> {
+/// The panel's wallpaper, from the picture `--wallpaper <path>` or else `KRATOS_WALLPAPER` names, or else the one picked
+/// in Settings last time. A picture that cannot be read leaves the panel plain: the wallpaper never stops the app from
+/// opening.
+fn load_wallpaper(args: &[OsString], saved: Option<&Path>) -> Option<(Wallpaper, PathBuf)> {
     let path = flag(args, "--wallpaper")
         .or_else(|| env::var_os("KRATOS_WALLPAPER"))
-        .map(PathBuf::from)?;
-    wallpaper::load(&path)
+        .map(PathBuf::from)
+        .or_else(|| saved.map(Path::to_path_buf))?;
+    let picture = wallpaper::load(&path)
         .inspect_err(|error| {
             eprintln!(
                 "kratos: no wallpaper, {} could not be read: {error}",
                 path.display()
             )
         })
-        .ok()
+        .ok()?;
+    Some((picture, path))
 }
 
 /// The value after `name` in the arguments, which a shortcut can pass.
