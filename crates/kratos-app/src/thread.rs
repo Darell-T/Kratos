@@ -1,14 +1,16 @@
-//! A thread: the messages sent so far, and the reply capsule at the bottom. Agents' replies arrive with the engine.
+//! A thread: your messages and the agent's turns so far, and the reply capsule at the bottom.
 
 use gpui::{
-    Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Entity, InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, div, px, rgba,
 };
 use gpui_base::input::TextareaState;
 
 use crate::{
+    agent::{OpenFile, Turn, turn},
     composer::{SendAction, State, reply_composer},
     frost::frosted,
+    picker::ModelPicker,
     theme,
 };
 
@@ -29,11 +31,20 @@ pub(crate) fn title_from(message: &str) -> SharedString {
     format!("{}…", words.trim_end()).into()
 }
 
+/// One entry of a thread's transcript.
+pub(crate) enum Entry {
+    You(SharedString),
+    Agent(Turn),
+}
+
 pub(crate) fn thread(
-    messages: &[SharedString],
+    entries: &[Entry],
+    transcript: &ScrollHandle,
     reply: &Entity<TextareaState>,
     state: State,
     send: SendAction,
+    picker: Entity<ModelPicker>,
+    open: &OpenFile,
 ) -> impl IntoElement {
     div()
         .relative()
@@ -43,6 +54,7 @@ pub(crate) fn thread(
         .child(
             div()
                 .id("transcript")
+                .track_scroll(transcript)
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -50,13 +62,26 @@ pub(crate) fn thread(
                 .flex_col()
                 .items_center()
                 .pt(px(28.))
+                .pb(px(12.))
+                .px(px(24.))
                 .child(
                     div()
-                        .w(px(WIDTH))
+                        .w_full()
+                        .max_w(px(WIDTH))
                         .flex()
                         .flex_col()
-                        .gap(px(14.))
-                        .children(messages.iter().cloned().map(bubble)),
+                        .gap(px(18.))
+                        .children(
+                            entries
+                                .iter()
+                                .enumerate()
+                                .map(|(index, entry)| match entry {
+                                    Entry::You(text) => bubble(text.clone()).into_any_element(),
+                                    Entry::Agent(agent) => {
+                                        turn(agent, index, open).into_any_element()
+                                    }
+                                }),
+                        ),
                 ),
         )
         .child(
@@ -65,7 +90,13 @@ pub(crate) fn thread(
                 .justify_center()
                 .pt(px(12.))
                 .pb(px(20.))
-                .child(div().w(px(WIDTH)).child(reply_composer(reply, state, send))),
+                .px(px(24.))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(WIDTH))
+                        .child(reply_composer(reply, state, send, picker)),
+                ),
         )
 }
 

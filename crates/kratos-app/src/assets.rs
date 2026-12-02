@@ -4,6 +4,8 @@ use std::borrow::Cow;
 
 use gpui::{App, AssetSource, Result, Rgba, SharedString, Styled, Svg, px, svg};
 
+use crate::file_icon::FileIcon;
+
 const FONTS: [&[u8]; 4] = [
     include_bytes!("../assets/fonts/Inter-Regular.otf"),
     include_bytes!("../assets/fonts/Inter-SemiBold.otf"),
@@ -35,6 +37,10 @@ impl Icon {
         path: "icons/branch.svg",
         bytes: include_bytes!("../assets/icons/branch.svg"),
     };
+    pub(crate) const CHEVRON_DOWN: Self = Self {
+        path: "icons/chevron-down.svg",
+        bytes: include_bytes!("../assets/icons/chevron-down.svg"),
+    };
     pub(crate) const CHEVRON_LEFT: Self = Self {
         path: "icons/chevron-left.svg",
         bytes: include_bytes!("../assets/icons/chevron-left.svg"),
@@ -42,6 +48,10 @@ impl Icon {
     pub(crate) const CHEVRON_RIGHT: Self = Self {
         path: "icons/chevron-right.svg",
         bytes: include_bytes!("../assets/icons/chevron-right.svg"),
+    };
+    pub(crate) const FILE: Self = Self {
+        path: "icons/file.svg",
+        bytes: include_bytes!("../assets/icons/file.svg"),
     };
     pub(crate) const FOLDER: Self = Self {
         path: "icons/folder.svg",
@@ -63,6 +73,10 @@ impl Icon {
         path: "icons/panel-left.svg",
         bytes: include_bytes!("../assets/icons/panel-left.svg"),
     };
+    pub(crate) const DETAILS: Self = Self {
+        path: "icons/details.svg",
+        bytes: include_bytes!("../assets/icons/details.svg"),
+    };
     pub(crate) const PEN: Self = Self {
         path: "icons/pen.svg",
         bytes: include_bytes!("../assets/icons/pen.svg"),
@@ -83,6 +97,14 @@ impl Icon {
         path: "icons/plus.svg",
         bytes: include_bytes!("../assets/icons/plus.svg"),
     };
+    pub(crate) const TERMINAL: Self = Self {
+        path: "icons/terminal.svg",
+        bytes: include_bytes!("../assets/icons/terminal.svg"),
+    };
+    pub(crate) const X: Self = Self {
+        path: "icons/x.svg",
+        bytes: include_bytes!("../assets/icons/x.svg"),
+    };
     pub(crate) const USERS: Self = Self {
         path: "icons/users.svg",
         bytes: include_bytes!("../assets/icons/users.svg"),
@@ -101,31 +123,51 @@ impl Icon {
         path: "icons/providers/grok.svg",
         bytes: include_bytes!("../assets/icons/providers/grok.svg"),
     };
+    pub(crate) const VSCODE: Self = Self {
+        path: "icons/editors/vscode.svg",
+        bytes: include_bytes!("../assets/icons/editors/vscode.svg"),
+    };
+    pub(crate) const ZED: Self = Self {
+        path: "icons/editors/zed.svg",
+        bytes: include_bytes!("../assets/icons/editors/zed.svg"),
+    };
+    pub(crate) const WINDSURF: Self = Self {
+        path: "icons/editors/windsurf.svg",
+        bytes: include_bytes!("../assets/icons/editors/windsurf.svg"),
+    };
     pub(crate) const OPENAI: Self = Self {
         path: "icons/providers/openai.svg",
         bytes: include_bytes!("../assets/icons/providers/openai.svg"),
     };
 
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 27] = [
         Self::ARROW_UP,
         Self::BRANCH,
+        Self::CHEVRON_DOWN,
         Self::CHEVRON_LEFT,
         Self::CHEVRON_RIGHT,
+        Self::FILE,
         Self::FOLDER,
         Self::LOCK,
         Self::MIC,
         Self::MONITOR,
         Self::PANEL_LEFT,
+        Self::DETAILS,
         Self::PEN,
         Self::PULL_REQUEST,
         Self::SEARCH,
         Self::SETTINGS,
         Self::PLUS,
+        Self::TERMINAL,
         Self::USERS,
+        Self::X,
         Self::CLAUDE,
         Self::CURSOR,
         Self::GROK,
         Self::OPENAI,
+        Self::VSCODE,
+        Self::ZED,
+        Self::WINDSURF,
     ];
 
     /// The icon as an element `size` pixels square. GPUI paints an SVG in the SVG element's own text color, which it
@@ -144,16 +186,21 @@ pub(crate) struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        Ok(Icon::ALL
+        let icons = Icon::ALL.into_iter().map(|icon| (icon.path, icon.bytes));
+        let files = FileIcon::ALL
             .into_iter()
-            .find(|icon| icon.path == path)
-            .map(|icon| Cow::Borrowed(icon.bytes)))
+            .map(|icon| (icon.path, icon.bytes));
+        Ok(icons
+            .chain(files)
+            .find(|&(each, _)| each == path)
+            .map(|(_, bytes)| Cow::Borrowed(bytes)))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         Ok(Icon::ALL
             .into_iter()
             .map(|icon| icon.path)
+            .chain(FileIcon::ALL.into_iter().map(|icon| icon.path))
             .filter(|icon| icon.starts_with(path))
             .map(SharedString::from)
             .collect())
@@ -168,6 +215,13 @@ mod tests {
     fn every_icon_loads_by_its_own_path() {
         for icon in Icon::ALL {
             let bytes = Assets.load(icon.path).unwrap().expect("icon is served");
+            assert!(bytes.starts_with(b"<svg"), "{icon:?} is not an SVG");
+        }
+        for icon in FileIcon::ALL {
+            let bytes = Assets
+                .load(icon.path)
+                .unwrap()
+                .expect("file icon is served");
             assert!(bytes.starts_with(b"<svg"), "{icon:?} is not an SVG");
         }
         assert!(Assets.load("icons/missing.svg").unwrap().is_none());

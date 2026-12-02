@@ -3,18 +3,32 @@
 // A release build opened from a shortcut gets no console window beside it.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod assets;
+mod code;
 mod composer;
-mod context_ring;
+mod diff;
+mod editors;
+mod file_icon;
 mod frost;
 mod home;
+mod motion;
+mod orb;
+mod picker;
+mod provider;
+mod ring;
+mod search;
+mod session;
+mod sheet;
 mod shell;
 mod sidebar;
 mod theme;
 mod thread;
 mod title_bar;
+mod tree;
 mod usage;
 mod wallpaper;
+mod zed;
 
 use std::{env, ffi::OsString, path::PathBuf};
 
@@ -58,12 +72,23 @@ fn main() {
             };
             let args: Vec<OsString> = env::args_os().skip(1).collect();
             let wallpaper = load_wallpaper(&args);
+            let project = project(&args);
             cx.open_window(options, |window, cx| {
-                cx.new(|cx| Shell::new(wallpaper, window, cx))
+                cx.new(|cx| Shell::new(wallpaper, project, window, cx))
             })
             .expect("open the Kratos window");
             cx.activate(true);
         });
+}
+
+/// The folder the threads work in, which file paths in a thread are relative to: `--project <path>`, else
+/// `KRATOS_PROJECT`, else the folder Kratos was started in.
+fn project(args: &[OsString]) -> PathBuf {
+    flag(args, "--project")
+        .or_else(|| env::var_os("KRATOS_PROJECT"))
+        .map(PathBuf::from)
+        .or_else(|| env::current_dir().ok())
+        .unwrap_or_default()
 }
 
 /// The panel's wallpaper, from the picture `--wallpaper <path>` or else `KRATOS_WALLPAPER` names. A picture that cannot

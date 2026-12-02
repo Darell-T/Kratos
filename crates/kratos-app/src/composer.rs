@@ -12,7 +12,7 @@ use gpui_base::{
     input::{InputEditorStyle, TextareaState},
 };
 
-use crate::{assets::Icon, context_ring::context_ring, frost::frosted, theme};
+use crate::{assets::Icon, frost::frosted, picker::ModelPicker, ring::context_ring, theme};
 
 /// Message lines at rest and at most, in the new-thread composer and in the reply capsule.
 pub(crate) const ROWS: (usize, usize) = (2, 8);
@@ -20,7 +20,7 @@ pub(crate) const REPLY_ROWS: (usize, usize) = (1, 6);
 const CAPSULE: f32 = 60.;
 const SETTING: f32 = 26.;
 /// How much of the model's context the thread has used, until the engine reports it.
-const SAMPLE_CONTEXT_USED: f32 = 0.34;
+pub(crate) const SAMPLE_CONTEXT_USED: f32 = 0.34;
 const RADIUS: f32 = 18.;
 const PADDING: f32 = 16.;
 const MESSAGE_SIZE: f32 = 15.;
@@ -77,16 +77,22 @@ pub(crate) fn composer(
     message: &Entity<TextareaState>,
     state: State,
     send: SendAction,
+    picker: Entity<ModelPicker>,
 ) -> impl IntoElement {
     // Reversed so the tray is drawn first and its top can slide under the surface.
     div()
         .flex()
         .flex_col_reverse()
         .child(div().px(px(TRAY_INSET)).mt(px(-TRAY_RADIUS)).child(tray()))
-        .child(surface(message, state, send))
+        .child(surface(message, state, send, picker))
 }
 
-fn surface(message: &Entity<TextareaState>, state: State, send: SendAction) -> impl IntoElement {
+fn surface(
+    message: &Entity<TextareaState>,
+    state: State,
+    send: SendAction,
+    picker: Entity<ModelPicker>,
+) -> impl IntoElement {
     frosted(
         RADIUS,
         BLUR,
@@ -107,12 +113,12 @@ fn surface(message: &Entity<TextareaState>, state: State, send: SendAction) -> i
                     .line_height(px(LINE_HEIGHT))
                     .child(Textarea::new(message)),
             )
-            .child(toolbar(state, send)),
+            .child(toolbar(state, send, picker)),
     )
 }
 
 /// Add and access on the left; the model, the mic and send on the right.
-fn toolbar(state: State, send: SendAction) -> impl IntoElement {
+fn toolbar(state: State, send: SendAction, picker: Entity<ModelPicker>) -> impl IntoElement {
     div()
         .h(px(CONTROL))
         .flex()
@@ -128,13 +134,7 @@ fn toolbar(state: State, send: SendAction) -> impl IntoElement {
                 .child("Full access"),
         )
         .child(div().flex_1())
-        .child(
-            control()
-                .gap(px(6.))
-                .child(Icon::CLAUDE.render(14., theme::claude_brand()))
-                .child("Opus 5.5")
-                .child(div().text_color(theme::text_muted()).child("High")),
-        )
+        .child(picker)
         .child(icon_button(Icon::MIC))
         .child(send_button(CONTROL, state.has_text, send))
 }
@@ -198,6 +198,7 @@ pub(crate) fn reply_composer(
     reply: &Entity<TextareaState>,
     state: State,
     send: SendAction,
+    picker: Entity<ModelPicker>,
 ) -> impl IntoElement {
     div()
         .flex()
@@ -213,13 +214,7 @@ pub(crate) fn reply_composer(
                 .pr(px(14.))
                 .text_size(px(12.))
                 .text_color(theme::text_soft())
-                .child(
-                    setting()
-                        .gap(px(6.))
-                        .child(Icon::CLAUDE.render(12., theme::claude_brand()))
-                        .child("Opus 5.5")
-                        .child(div().text_color(theme::text_muted()).child("High")),
-                )
+                .child(picker)
                 .child(setting().text_color(warning()).child("Full access"))
                 .child(
                     div()
