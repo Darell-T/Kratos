@@ -174,7 +174,7 @@ fn skipped(columns: Columns, lines: u32, style: &CodeStyle) -> Columns {
             .my(px(6.))
             .flex()
             .items_center()
-            .bg(rgba(0xFFFFFF06))
+            .bg(theme::ink(0.02))
             .font_family(theme::UI_FONT)
             .text_size(px(11.5))
             .text_color(style.line_number)

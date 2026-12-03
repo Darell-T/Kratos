@@ -71,7 +71,7 @@ pub(crate) fn editor_style() -> InputEditorStyle {
         foreground: theme::text().into(),
         muted_foreground: theme::text_muted().into(),
         caret: theme::text().into(),
-        selection: rgba(0xFFFFFF33).into(),
+        selection: theme::ink(0.2).into(),
         ..InputEditorStyle::default()
     }
 }
@@ -203,7 +203,7 @@ fn send_button(size: f32, state: State, send: SendAction, stop: SendAction) -> i
         // A plain square with nothing behind it, until the pointer comes over it.
         return button
             .cursor_pointer()
-            .hover(|button| button.bg(rgba(0xFFFFFF14)))
+            .hover(|button| button.bg(theme::ink(0.08)))
             .on_click(move |_, window, cx| stop(window, cx))
             .child(
                 div()
@@ -213,9 +213,9 @@ fn send_button(size: f32, state: State, send: SendAction, stop: SendAction) -> i
             );
     }
     let (fill, mark): (Rgba, Rgba) = if state.has_text {
-        (theme::text(), rgba(0x14130FFF))
+        (theme::text(), theme::window())
     } else {
-        (rgba(0xFFFFFF14), theme::text_faint())
+        (theme::ink(0.08), theme::text_faint())
     };
     button
         .bg(fill)
@@ -330,7 +330,7 @@ pub(crate) fn attachment(name: SharedString, index: usize, remove: SendAction) -
         .gap(px(6.))
         .rounded(px(8.))
         .border_1()
-        .border_color(rgba(0xFFFFFF14))
+        .border_color(theme::ink(0.08))
         .bg(theme::on_glass())
         .text_size(px(12.))
         .text_color(theme::text_soft())

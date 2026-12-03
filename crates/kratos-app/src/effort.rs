@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use gpui::{Bounds, Hsla, Pixels, Point, Rgba, Window, fill, point, px, rgb, rgba, size};
+use gpui::{Bounds, Hsla, Pixels, Point, Rgba, Window, fill, point, px, rgb, size};
 
 use crate::{
     provider::{Model, Provider},
@@ -614,7 +614,7 @@ fn paint_brain(
         fill(tile, rgb(BACKING))
             .corner_radii(px(5.))
             .border_widths(px(1.))
-            .border_color(rgba(0xFFFFFF2E)),
+            .border_color(theme::ink(0.18)),
     );
     for (column, row, color) in brain_dots(colors, stage, time) {
         let at = origin + point(px(column as f32 * CELL), px(row as f32 * CELL));

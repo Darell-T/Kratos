@@ -3,7 +3,7 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use gpui::{
-    Bounds, IntoElement, PathBuilder, Pixels, Point, Rgba, Styled, Window, canvas, point, px, rgba,
+    Bounds, IntoElement, PathBuilder, Pixels, Point, Rgba, Styled, Window, canvas, point, px,
 };
 
 use crate::theme;
@@ -12,7 +12,7 @@ const SIZE: f32 = 12.;
 const STROKE: f32 = 1.75;
 
 fn track() -> Rgba {
-    rgba(0xFFFFFF29)
+    theme::ink(0.16)
 }
 
 /// A ring that fills clockwise from the top as `used` (0 to 1) grows, over a faint full track.

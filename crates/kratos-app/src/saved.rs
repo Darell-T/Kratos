@@ -19,6 +19,8 @@ use crate::{
     effort::{self, Colors, Effort},
     provider::{AgentColors, Model, Provider},
     session, sheet, terminal_panel,
+    theme::Glass,
+    themes::{Mode, ThemeChoice},
 };
 
 const FILE_NAME: &str = "app-settings.json";
@@ -36,6 +38,7 @@ pub(crate) struct Saved {
     /// The default shell's name, since which shells exist differs from one machine to the next.
     pub(crate) shell: Option<String>,
     pub(crate) layout: Layout,
+    pub(crate) theme: ThemeChoice,
 }
 
 /// The window's panes as the user last left them.
@@ -118,6 +121,10 @@ struct File {
     column_width: Option<f32>,
     terminal_width: Option<f32>,
     terminal_height: Option<f32>,
+    theme_mode: Option<String>,
+    light_theme: Option<String>,
+    dark_theme: Option<String>,
+    window_glass: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -162,11 +169,16 @@ impl File {
             column_width: Some(saved.layout.column_width),
             terminal_width: Some(saved.layout.terminal_width),
             terminal_height: Some(saved.layout.terminal_height),
+            theme_mode: Some(saved.theme.mode.name().to_owned()),
+            light_theme: Some(saved.theme.light.to_string()),
+            dark_theme: Some(saved.theme.dark.to_string()),
+            window_glass: Some(saved.theme.glass.name().to_owned()),
         }
     }
 
     fn into_saved(self) -> Saved {
         let layout = Layout::default();
+        let theme = self.theme_choice();
         let model = self.model.and_then(|name| name.find()).unwrap_or_default();
         let effort = self
             .effort
@@ -199,6 +211,27 @@ impl File {
                 terminal_width: self.terminal_width.unwrap_or(layout.terminal_width),
                 terminal_height: self.terminal_height.unwrap_or(layout.terminal_height),
             },
+            theme,
+        }
+    }
+}
+
+impl File {
+    fn theme_choice(&self) -> ThemeChoice {
+        let default = ThemeChoice::default();
+        ThemeChoice {
+            mode: self
+                .theme_mode
+                .as_deref()
+                .and_then(|name| named(&Mode::ALL, name, Mode::name))
+                .unwrap_or(default.mode),
+            light: self.light_theme.clone().map_or(default.light, Into::into),
+            dark: self.dark_theme.clone().map_or(default.dark, Into::into),
+            glass: self
+                .window_glass
+                .as_deref()
+                .and_then(|name| named(&Glass::ALL, name, Glass::name))
+                .unwrap_or(default.glass),
         }
     }
 }
@@ -268,7 +301,7 @@ mod tests {
         Saved {
             model: Provider::OpenAi.models()[1],
             effort: Effort::Ultracode,
-            access: Access::Full,
+            access: Access::Yolo,
             plan: true,
             colors,
             agent_colors,
@@ -281,6 +314,12 @@ mod tests {
                 column_width: 777.,
                 terminal_width: 444.,
                 terminal_height: 222.,
+            },
+            theme: ThemeChoice {
+                mode: Mode::System,
+                light: "GitHub Light".into(),
+                dark: "Tokyo Night".into(),
+                glass: Glass::Solid,
             },
         }
     }
@@ -315,7 +354,7 @@ mod tests {
             r##"{
                 "model": { "subscription": "Grok", "name": "Grok 9" },
                 "effort": "Ultrathink",
-                "access": "Full access",
+                "access": "Yolo",
                 "effortColors": { "levels": ["#000000"], "lobes": [], "spark": "#FFFFFF" },
                 "agentColors": { "Claude": "orange", "Grok": "#00ff00", "Gone": "#123456" },
                 "favorites": [{ "subscription": "Claude", "name": "Opus 5.5" }, { "subscription": "Gone", "name": "X" }],
@@ -330,7 +369,7 @@ mod tests {
             Effort::Ultrathink,
             "the default model offers it"
         );
-        assert_eq!(saved.access, Access::Full);
+        assert_eq!(saved.access, Access::Yolo);
         assert_eq!(saved.colors, Colors::default(), "too few colors");
         assert_eq!(
             saved.agent_colors.get(Provider::Claude),

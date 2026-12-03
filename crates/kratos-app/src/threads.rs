@@ -98,7 +98,7 @@ impl Thread {
     /// A new turn for this thread, which asks to run commands as its access says.
     pub(crate) fn turn(&self, steps: &'static [agent::Step]) -> Turn {
         let mut turn = Turn::new(steps);
-        turn.allow_all = self.access == Access::Full;
+        turn.allow_all = self.access == Access::Yolo;
         turn.allowed = self.allowed.clone();
         turn
     }

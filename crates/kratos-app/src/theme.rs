@@ -1,74 +1,230 @@
-﻿//! The Phosphor palette: amber on near-black, with glass over the wallpaper.
+﻿//! The colors the window is drawn in, taken from the theme the user picked. Every view reads them through these
+//! functions, so changing the theme recolors the whole window on its next frame.
 
-use gpui::{Rgba, rgb, rgba};
+use std::cell::Cell;
+
+use gpui::{Rgba, rgb};
 
 pub(crate) const UI_FONT: &str = "Inter";
 pub(crate) const MONO_FONT: &str = "JetBrains Mono";
 
-pub(crate) fn window() -> Rgba {
-    rgb(0x0A0A09)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Appearance {
+    Light,
+    Dark,
 }
 
-/// The frame around the main panel (title bar, sidebar, margins): a dark tint over the system's blur of what is behind
-/// the window, so the desktop shows through as soft light without its detail.
+/// Whether the window is glass that shows the desktop blurred behind it, or filled with the theme's color.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Glass {
+    #[default]
+    SeeThrough,
+    Solid,
+}
+
+impl Glass {
+    pub(crate) const ALL: [Self; 2] = [Self::SeeThrough, Self::Solid];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::SeeThrough => "See-through",
+            Self::Solid => "Solid",
+        }
+    }
+}
+
+/// The colors a theme gives the window. The rest of the window's colors are worked out from these.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Palette {
+    pub(crate) appearance: Appearance,
+    pub(crate) background: Rgba,
+    pub(crate) panel: Rgba,
+    pub(crate) text: Rgba,
+    pub(crate) text_soft: Rgba,
+    pub(crate) text_muted: Rgba,
+    pub(crate) text_faint: Rgba,
+    pub(crate) accent: Rgba,
+}
+
+impl Palette {
+    /// A palette from a theme's four main colors, with the quieter text shades mixed toward the background.
+    pub(crate) fn new(
+        appearance: Appearance,
+        background: Rgba,
+        panel: Rgba,
+        text: Rgba,
+        accent: Rgba,
+    ) -> Self {
+        Self {
+            appearance,
+            background: opaque(background),
+            panel: opaque(panel),
+            text: opaque(text),
+            text_soft: mix(text, background, 0.14),
+            text_muted: mix(text, background, 0.42),
+            text_faint: mix(text, background, 0.62),
+            accent: opaque(accent),
+        }
+    }
+
+    pub(crate) const KRATOS_DARK: Self = Self {
+        appearance: Appearance::Dark,
+        background: hex(0x0A0A09),
+        panel: hex(0x181816),
+        text: hex(0xE8E3D6),
+        text_soft: hex(0xC9C3B4),
+        text_muted: hex(0x8A8478),
+        text_faint: hex(0x5C584F),
+        accent: hex(0xFFB000),
+    };
+
+    pub(crate) const KRATOS_LIGHT: Self = Self {
+        appearance: Appearance::Light,
+        background: hex(0xF1EEE6),
+        panel: hex(0xFBFAF6),
+        text: hex(0x22201B),
+        text_soft: hex(0x46423A),
+        text_muted: hex(0x7A7468),
+        text_faint: hex(0xA39D90),
+        accent: hex(0xB57A00),
+    };
+
+    /// White over a dark theme and black over a light one, at `alpha`: hovers, hairlines and washes.
+    pub(crate) fn ink(&self, alpha: f32) -> Rgba {
+        let level = match self.appearance {
+            Appearance::Dark => 1.,
+            Appearance::Light => 0.,
+        };
+        Rgba {
+            r: level,
+            g: level,
+            b: level,
+            a: alpha,
+        }
+    }
+
+    pub(crate) fn glass_rim(&self) -> Rgba {
+        self.ink(0.12)
+    }
+
+    pub(crate) fn divider(&self) -> Rgba {
+        self.ink(0.07)
+    }
+}
+
+thread_local! {
+    static CURRENT: Cell<Palette> = const { Cell::new(Palette::KRATOS_DARK) };
+    static GLASS: Cell<Glass> = const { Cell::new(Glass::SeeThrough) };
+}
+
+pub(crate) fn set(palette: Palette, glass: Glass) {
+    CURRENT.set(palette);
+    GLASS.set(glass);
+}
+
+pub(crate) fn current() -> Palette {
+    CURRENT.get()
+}
+
+pub(crate) fn window() -> Rgba {
+    current().background
+}
+
+/// How opaque a see-through fill of `alpha` is drawn: fully when the glass is off. On a light theme the fill lets
+/// through less of the desktop, or a dark desktop behind turns it gray.
+fn opacity(alpha: f32, appearance: Appearance, glass: Glass) -> f32 {
+    match (glass, appearance) {
+        (Glass::Solid, _) => 1.,
+        (Glass::SeeThrough, Appearance::Dark) => alpha,
+        (Glass::SeeThrough, Appearance::Light) => alpha + (1. - alpha) * 0.4,
+    }
+}
+
+fn see_through(color: Rgba, alpha: f32) -> Rgba {
+    with_alpha(color, opacity(alpha, current().appearance, GLASS.get()))
+}
+
 pub(crate) fn chrome_glass() -> Rgba {
-    rgba(0x0A0A09A6)
+    see_through(current().background, 0.4)
+}
+
+pub(crate) fn glass() -> Rgba {
+    see_through(current().panel, 0.35)
+}
+
+pub(crate) fn glass_rim() -> Rgba {
+    current().glass_rim()
 }
 
 pub(crate) fn divider() -> Rgba {
-    rgba(0xFFFFFF12)
+    current().divider()
 }
 
-/// The fill of the glass surfaces, the composer and the sidebar: translucent, so what is behind them shows through.
-pub(crate) fn glass() -> Rgba {
-    rgba(0x18181691)
-}
-
-/// A hairline rim that catches the light along a glass edge.
-pub(crate) fn glass_rim() -> Rgba {
-    rgba(0xFFFFFF1F)
-}
-
-/// A control resting on glass: a pill or a round button.
 pub(crate) fn on_glass() -> Rgba {
-    rgba(0xFFFFFF0F)
+    ink(0.06)
+}
+
+pub(crate) fn hover() -> Rgba {
+    ink(0.07)
+}
+
+pub(crate) fn ink(alpha: f32) -> Rgba {
+    current().ink(alpha)
+}
+
+/// The theme's panel color at `alpha`: the fill of menus, popovers and floating cards.
+pub(crate) fn surface(alpha: f32) -> Rgba {
+    see_through(current().panel, alpha)
+}
+
+/// The fill under code and command output, a step darker than the panel.
+pub(crate) fn well(alpha: f32) -> Rgba {
+    let palette = current();
+    let darken = match palette.appearance {
+        Appearance::Dark => 0.35,
+        Appearance::Light => 0.04,
+    };
+    with_alpha(mix(palette.panel, hex(0x000000), darken), alpha)
 }
 
 pub(crate) fn text() -> Rgba {
-    rgb(0xE8E3D6)
+    current().text
 }
 
 pub(crate) fn text_soft() -> Rgba {
-    rgb(0xC9C3B4)
+    current().text_soft
 }
 
 pub(crate) fn text_muted() -> Rgba {
-    rgb(0x8A8478)
+    current().text_muted
 }
 
 pub(crate) fn text_faint() -> Rgba {
-    rgb(0x5C584F)
+    current().text_faint
 }
 
 pub(crate) fn badge() -> Rgba {
-    rgb(0x1C1A15)
+    let palette = current();
+    mix(palette.panel, palette.accent, 0.02)
 }
 
 pub(crate) fn badge_border() -> Rgba {
-    rgb(0x3A3426)
+    let palette = current();
+    mix(palette.panel, palette.accent, 0.15)
 }
 
-/// The tint under the pointer or the selected row, on glass.
-pub(crate) fn hover() -> Rgba {
-    rgba(0xFFFFFF12)
+pub(crate) fn accent() -> Rgba {
+    current().accent
+}
+
+/// Text with a dimmer line marking a rule or a fold, between the faint text and the background.
+pub(crate) fn rule() -> Rgba {
+    let palette = current();
+    mix(palette.text_faint, palette.background, 0.45)
 }
 
 pub(crate) fn close_hover() -> Rgba {
     rgb(0xC42B1C)
-}
-
-pub(crate) fn amber() -> Rgba {
-    rgb(0xFFB000)
 }
 
 /// Claude's brand orange, which its mark keeps whatever the theme.
@@ -76,10 +232,82 @@ pub(crate) fn claude_brand() -> Rgba {
     rgb(0xD97757)
 }
 
+/// `dark` on a dark theme and `light` on a light one: a status color made dark enough to read on a light window.
+pub(crate) fn dark_or_light(dark: u32, light: u32) -> Rgba {
+    match current().appearance {
+        Appearance::Dark => rgb(dark),
+        Appearance::Light => rgb(light),
+    }
+}
+
 pub(crate) fn green() -> Rgba {
-    rgb(0x7FD18B)
+    dark_or_light(0x7FD18B, 0x2E8540)
 }
 
 pub(crate) fn coral() -> Rgba {
-    rgb(0xF08A6C)
+    dark_or_light(0xF08A6C, 0xC2502F)
+}
+
+pub(crate) const fn hex(color: u32) -> Rgba {
+    Rgba {
+        r: ((color >> 16) & 0xFF) as f32 / 255.,
+        g: ((color >> 8) & 0xFF) as f32 / 255.,
+        b: (color & 0xFF) as f32 / 255.,
+        a: 1.,
+    }
+}
+
+pub(crate) fn with_alpha(color: Rgba, alpha: f32) -> Rgba {
+    Rgba { a: alpha, ..color }
+}
+
+fn opaque(color: Rgba) -> Rgba {
+    with_alpha(color, 1.)
+}
+
+/// `from` moved `amount` of the way to `to`.
+pub(crate) fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
+    let step = |a: f32, b: f32| a + (b - a) * amount;
+    Rgba {
+        r: step(from.r, to.r),
+        g: step(from.g, to.g),
+        b: step(from.b, to.b),
+        a: 1.,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hairlines_are_white_on_dark_themes_and_black_on_light_ones() {
+        assert_eq!(Palette::KRATOS_DARK.ink(0.5).r, 1.);
+        assert_eq!(Palette::KRATOS_LIGHT.ink(0.5).r, 0.);
+    }
+
+    #[test]
+    fn glass_shows_the_desktop_unless_it_is_solid() {
+        let dark = opacity(0.35, Appearance::Dark, Glass::SeeThrough);
+        let light = opacity(0.35, Appearance::Light, Glass::SeeThrough);
+        assert!(light > dark, "light {light} hides more than dark {dark}");
+        assert!(light < 1., "light is still glass");
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            assert_eq!(opacity(0.35, appearance, Glass::Solid), 1.);
+        }
+    }
+
+    #[test]
+    fn quieter_text_moves_toward_the_background() {
+        let palette = Palette::new(
+            Appearance::Light,
+            hex(0xFFFFFF),
+            hex(0xF0F0F0),
+            hex(0x000000),
+            hex(0x0969DA),
+        );
+        assert!(palette.text_soft.r < palette.text_muted.r);
+        assert!(palette.text_muted.r < palette.text_faint.r);
+        assert!(palette.text_faint.r < 1.);
+    }
 }

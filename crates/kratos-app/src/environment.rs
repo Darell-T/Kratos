@@ -6,7 +6,7 @@ use std::{path::PathBuf, rc::Rc};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px, rgba,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
 use crate::{assets::Icon, menu, theme};
@@ -230,10 +230,10 @@ impl Render for Environment {
             .gap(px(4.))
             .rounded(px(TRAY_RADIUS))
             .border_1()
-            .border_color(rgba(0xFFFFFF1A))
-            .bg(rgba(0x0E0E0DB8))
+            .border_color(theme::ink(0.1))
+            .bg(theme::surface(0.72))
             .text_size(px(12.))
-            .text_color(rgba(0xB5AFA1FF))
+            .text_color(theme::text_soft())
             // In a narrow tray the folder's name is cut short, so the machine and worktree stay whole.
             .child(folder)
             .child(machine.flex_none())

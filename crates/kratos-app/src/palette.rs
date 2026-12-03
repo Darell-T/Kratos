@@ -183,7 +183,7 @@ pub(crate) fn render(
                 .rounded(px(14.))
                 .border_1()
                 .border_color(theme::glass_rim())
-                .bg(rgba(0x141413F0))
+                .bg(theme::surface(0.94))
                 .shadow(vec![gpui::BoxShadow {
                     color: gpui::Hsla::black().opacity(0.5),
                     offset: gpui::point(px(0.), px(24.)),

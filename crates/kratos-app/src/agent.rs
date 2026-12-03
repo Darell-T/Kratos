@@ -6,7 +6,7 @@ use std::{rc::Rc, time::Duration};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, rgb, rgba,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::{
@@ -296,7 +296,7 @@ pub(crate) struct Turn {
     stopped: bool,
     /// The answers to the commands it asked to run, in order.
     answers: Vec<Answer>,
-    /// Commands the thread runs without asking: all of them under Full access, or the ones always allowed.
+    /// Commands the thread runs without asking: all of them under Yolo, or the ones always allowed.
     pub(crate) allow_all: bool,
     pub(crate) allowed: Vec<&'static str>,
     /// The tool calls whose output is open.
@@ -651,7 +651,7 @@ fn steps_summary(count: usize) -> String {
 
 /// The line that strings a run's icons together.
 fn bead_line() -> Rgba {
-    rgb(0x3A3833)
+    theme::rule()
 }
 
 /// How far the line reaches into a row, above and below its icon: it stops short of the icon by a small gap.
@@ -847,8 +847,8 @@ fn output_block(output: &'static str, (entry, step): (usize, usize)) -> impl Int
             .py(px(10.))
             .rounded(px(8.))
             .border_1()
-            .border_color(rgba(0xFFFFFF0D))
-            .bg(rgba(0x00000040))
+            .border_color(theme::ink(0.05))
+            .bg(theme::well(0.6))
             .font_family(theme::MONO_FONT)
             .text_size(px(12.))
             .line_height(px(18.))
@@ -906,7 +906,7 @@ fn ask(
                 if primary {
                     button
                         .bg(theme::text())
-                        .text_color(rgba(0x14130FFF))
+                        .text_color(theme::window())
                         .hover(|style| style.bg(theme::text_soft()))
                 } else {
                     button
@@ -926,8 +926,8 @@ fn ask(
         .gap(px(10.))
         .rounded(px(12.))
         .border_1()
-        .border_color(rgba(0xFFFFFF1F))
-        .bg(rgba(0x1A1917CC))
+        .border_color(theme::ink(0.12))
+        .bg(theme::surface(0.8))
         .child(
             div()
                 .flex()
@@ -943,7 +943,7 @@ fn ask(
                 .px(px(12.))
                 .py(px(9.))
                 .rounded(px(8.))
-                .bg(rgba(0x00000052))
+                .bg(theme::well(0.7))
                 .font_family(theme::MONO_FONT)
                 .text_size(px(12.5))
                 .text_color(theme::text())

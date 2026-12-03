@@ -57,9 +57,9 @@ impl Icon {
         path: "icons/folder.svg",
         bytes: include_bytes!("../assets/icons/folder.svg"),
     };
-    pub(crate) const LOCK: Self = Self {
-        path: "icons/lock.svg",
-        bytes: include_bytes!("../assets/icons/lock.svg"),
+    pub(crate) const UNLOCK: Self = Self {
+        path: "icons/unlock.svg",
+        bytes: include_bytes!("../assets/icons/unlock.svg"),
     };
     pub(crate) const THOUGHT: Self = Self {
         path: "icons/thought.svg",
@@ -233,7 +233,7 @@ impl Icon {
         Self::CHEVRON_RIGHT,
         Self::FILE,
         Self::FOLDER,
-        Self::LOCK,
+        Self::UNLOCK,
         Self::MIC,
         Self::THOUGHT,
         Self::MONITOR,

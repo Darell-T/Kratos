@@ -21,7 +21,7 @@ use gpui::{
     Font, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollWheelEvent,
     SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, Task, TextAlign, TextRun,
-    UnderlineStyle, Window, canvas, div, fill, font, outline, point, px, rgba, size,
+    UnderlineStyle, Window, canvas, div, fill, font, outline, point, px, size,
 };
 
 use crate::{
@@ -126,6 +126,12 @@ impl TerminalPanel {
 
     pub(crate) fn default_shell(&self) -> usize {
         self.default
+    }
+
+    /// Draws the shells in `style`'s terminal font and colors from the next frame.
+    pub(crate) fn set_style(&mut self, style: &CodeStyle) {
+        self.font = font(style.terminal_font.clone());
+        self.ansi = style.ansi;
     }
 
     pub(crate) fn set_default(&mut self, index: usize) {
@@ -381,7 +387,7 @@ impl Render for TerminalPanel {
                 .rounded(px(RADIUS))
                 .border_1()
                 .border_color(theme::glass_rim())
-                .bg(rgba(0x0F0F0EEE))
+                .bg(theme::well(0.93))
                 .overflow_hidden()
                 .child(self.header(cx))
                 .child(match self.session() {
@@ -450,7 +456,7 @@ impl TerminalPanel {
             .items_center()
             .gap(px(4.))
             .border_b_1()
-            .border_color(rgba(0xFFFFFF0F))
+            .border_color(theme::ink(0.06))
             .text_size(px(12.5))
             .child(
                 div()
@@ -680,7 +686,7 @@ impl Painter {
             let mut bg = (cell.bg != Color::Named(NamedColor::Background))
                 .then(|| terminal::color(cell.bg, &colors, &self.ansi));
             if cell.flags.contains(Flags::INVERSE) {
-                let back = bg.unwrap_or(rgba(0x0F0F0EFF).into());
+                let back = bg.unwrap_or(theme::well(1.).into());
                 bg = Some(fg);
                 fg = back;
             }
@@ -688,7 +694,7 @@ impl Painter {
                 fg = fg.opacity(0.7);
             }
             if selection.is_some_and(|range| range.contains(indexed.point)) {
-                bg = Some(rgba(0xE8E3D640).into());
+                bg = Some(theme::with_alpha(theme::text(), 0.25).into());
             }
             let wide = cell.flags.contains(Flags::WIDE_CHAR);
             let look = cell.flags & (Flags::BOLD_ITALIC | Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
@@ -773,7 +779,7 @@ impl Painter {
                 window.paint_quad(fill(block, color.opacity(0.9)));
                 let under = term.grid()[cursor.point].c;
                 if under != ' ' {
-                    let dark: Hsla = rgba(0x0F0F0EFF).into();
+                    let dark: Hsla = theme::well(1.).into();
                     self.text(
                         &under.to_string(),
                         (dark, Flags::empty()),
