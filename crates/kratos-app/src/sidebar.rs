@@ -6,12 +6,12 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, App, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point,
-    px,
+    ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    point, px,
 };
 use gpui_base::{Textarea, input::TextareaState};
 
-use crate::{assets::Icon, keys, menu, orb::orb, theme, threads::ThreadId};
+use crate::{assets::Icon, keys, menu, spiral::spiral, theme, threads::ThreadId};
 
 pub(crate) const WIDTH: f32 = 248.;
 const CARD_RADIUS: f32 = 12.;
@@ -22,6 +22,8 @@ pub(crate) struct Row {
     pub(crate) title: SharedString,
     pub(crate) when: &'static str,
     pub(crate) working: bool,
+    /// The color of its working grid: its model's maker's agent color.
+    pub(crate) color: Rgba,
     pub(crate) needs_you: bool,
     pub(crate) pinned: bool,
     /// Whether it is the thread on screen.
@@ -185,7 +187,7 @@ fn thread_row(thread: &Row, contents: &Contents, act: &OnSide) -> AnyElement {
     let menu_open = contents.menu == Some(id);
     let open = act.clone();
     let status = if thread.working {
-        orb().into_any_element()
+        spiral(thread.color, 14.).into_any_element()
     } else if thread.needs_you {
         div()
             .text_size(px(11.))

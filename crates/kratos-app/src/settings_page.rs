@@ -16,8 +16,10 @@ use crate::{
     effort::{self, Colors, Effort, Slot},
     keys,
     motion::Glide,
-    provider::{Model, Provider},
+    provider::{AgentColors, Model, Provider, SWATCHES},
+    spiral::spiral,
     theme,
+    working::working,
 };
 
 const WIDTH: f32 = 680.;
@@ -35,6 +37,8 @@ pub(crate) enum Change {
     /// One of the effort meter's preset palettes, by its place in the list.
     Palette(usize),
     ColorSlot(Slot),
+    /// A company's agent color, from a swatch or Reset.
+    AgentColor(Provider, u32),
 }
 
 pub(crate) type OnChange = Rc<dyn Fn(Change, &mut Window, &mut App)>;
@@ -46,6 +50,9 @@ pub(crate) struct Settings {
     pub(crate) colors: Colors,
     pub(crate) color_slot: Slot,
     pub(crate) color_hex: Entity<TextareaState>,
+    pub(crate) agent_colors: AgentColors,
+    /// The boxes each company's agent color is typed in, in the order of `Provider::ALL`.
+    pub(crate) agent_hex: [Entity<TextareaState>; Provider::ALL.len()],
     pub(crate) access: Access,
     pub(crate) plan: bool,
     /// The wallpaper's file name, if there is one.
@@ -180,6 +187,7 @@ pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoEl
                     ],
                 ))
                 .child(effort_colors(&settings, &change))
+                .child(agent_colors(&settings, &change))
                 .child(section(
                     "Wallpaper",
                     "The picture behind the new-thread composer. Threads sit on frosted glass instead.",
@@ -345,6 +353,87 @@ fn effort_colors(settings: &Settings, change: &OnChange) -> Div {
     )
 }
 
+/// Each company's agent color: a moving preview of its working ring and grid, the swatches, and the color as hex, where
+/// any color can be typed.
+fn agent_colors(settings: &Settings, change: &OnChange) -> Div {
+    let rows = Provider::ALL
+        .into_iter()
+        .zip(&settings.agent_hex)
+        .map(|(provider, hex)| {
+            agent_color_row(provider, settings.agent_colors.get(provider), hex, change)
+        })
+        .collect();
+    section(
+        "Agent colors",
+        "The color of each company's working ring in chat and its working grid in the sidebar and on tabs. Pick one, or type \
+         any color as hex.",
+        rows,
+    )
+}
+
+fn agent_color_row(
+    provider: Provider,
+    color: u32,
+    hex: &Entity<TextareaState>,
+    change: &OnChange,
+) -> AnyElement {
+    let pick = |color: u32| {
+        let change = change.clone();
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            change(Change::AgentColor(provider, color), window, cx)
+        }
+    };
+    let ids = SharedString::from(format!("agent-swatch-{}", provider.name()));
+    let swatches = SWATCHES.iter().enumerate().map(|(index, &swatch)| {
+        div()
+            .id((ids.clone(), index))
+            .size(px(18.))
+            .rounded(px(5.))
+            .bg(rgb(swatch))
+            .cursor_pointer()
+            .when(swatch == color, |chosen| {
+                chosen.border_2().border_color(theme::text())
+            })
+            .on_click(pick(swatch))
+    });
+    div()
+        .h(px(40.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .border_b_1()
+        .border_color(theme::divider())
+        .child(
+            div()
+                .w(px(64.))
+                .text_color(theme::text_soft())
+                .child(provider.name()),
+        )
+        .child(working(rgb(color), 16.))
+        .child(spiral(rgb(color), 13.))
+        .child(div().ml(px(6.)).flex().gap(px(8.)).children(swatches))
+        .child(div().flex_1())
+        .child(
+            div()
+                .w(px(96.))
+                .h(px(28.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .rounded(px(7.))
+                .bg(theme::on_glass())
+                .font_family(theme::MONO_FONT)
+                .child(div().text_color(theme::text_muted()).child("#"))
+                .child(div().flex_1().child(Textarea::new(hex))),
+        )
+        .when(color != provider.color(), |row| {
+            let reset = SharedString::from(format!("agent-reset-{}", provider.name()));
+            row.child(button(reset, "Reset").on_click(pick(provider.color())))
+        })
+        .into_any_element()
+}
+
 fn shortcut(keys: &'static str, what: &'static str) -> AnyElement {
     div()
         .h(px(32.))
@@ -461,7 +550,7 @@ fn option(id: (&'static str, usize), chosen: bool, label: Div) -> gpui::Stateful
         .child(label)
 }
 
-fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
+fn button(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .h(px(30.))

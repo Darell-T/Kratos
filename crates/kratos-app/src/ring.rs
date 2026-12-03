@@ -1,5 +1,4 @@
-//! Small rings drawn as arcs: the one in the model picker that shows how much of the model's context the thread has
-//! used, and the spinner beside work still in progress.
+//! The small ring in the model picker that shows how much of the model's context the thread has used.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -7,14 +6,10 @@ use gpui::{
     Bounds, IntoElement, PathBuilder, Pixels, Point, Rgba, Styled, Window, canvas, point, px, rgba,
 };
 
-use crate::{motion, theme};
+use crate::theme;
 
 const SIZE: f32 = 12.;
 const STROKE: f32 = 1.75;
-/// How much of the circle the spinner's arc covers.
-const SPINNER_ARC: f32 = 0.3;
-/// How long the spinner takes to go round once.
-const SPIN_SECONDS: f32 = 0.9;
 
 fn track() -> Rgba {
     rgba(0xFFFFFF29)
@@ -23,37 +18,20 @@ fn track() -> Rgba {
 /// A ring that fills clockwise from the top as `used` (0 to 1) grows, over a faint full track.
 pub(crate) fn context_ring(used: f32) -> impl IntoElement {
     let used = used.clamp(0., 1.);
-    ring(move |_| (0., used))
-}
-
-/// A short arc running round the track, a little further on every frame.
-pub(crate) fn spinner() -> impl IntoElement {
-    ring(|window| {
-        let start = (motion::frame(window) / SPIN_SECONDS).rem_euclid(1.);
-        (start, start + SPINNER_ARC)
-    })
-}
-
-/// A faint full track, with an arc drawn over it from and to the fractions of a turn (clockwise from the top) that
-/// `arc` gives when it paints.
-fn ring(arc: impl FnOnce(&mut Window) -> (f32, f32) + 'static) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |bounds, (), window, _| {
-            let (start, end) = arc(window);
-            paint(bounds, start, end, window);
-        },
+        move |bounds, (), window, _| paint(bounds, used, window),
     )
     .size(px(SIZE))
     .flex_none()
 }
 
-fn paint(bounds: Bounds<Pixels>, start: f32, end: f32, window: &mut Window) {
+fn paint(bounds: Bounds<Pixels>, used: f32, window: &mut Window) {
     let center = bounds.center();
     let radius = (SIZE - STROKE) / 2.;
     stroke_arc(center, radius, 0., 1., track(), window);
-    if end > start {
-        stroke_arc(center, radius, start, end, theme::text_soft(), window);
+    if used > 0. {
+        stroke_arc(center, radius, 0., used, theme::text_soft(), window);
     }
 }
 

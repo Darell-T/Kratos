@@ -6,7 +6,7 @@ use std::ops::Range;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Div, FontStyle, FontWeight, Hsla, InteractiveElement, InteractiveText, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled,
+    ParentElement, Rgba, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled,
     StyledText, TextRun, UnderlineStyle, div, font, px, rgb, rgba,
 };
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -27,6 +27,8 @@ pub(crate) struct Scope<'a> {
     pub(crate) act: &'a OnAct,
     /// The copy button that was just pressed, which shows a check for a moment.
     pub(crate) copied: Option<&'a SharedString>,
+    /// The agent's color, for its working ring: that of the company that made the thread's model.
+    pub(crate) agent_color: Rgba,
 }
 
 /// A block of a reply.

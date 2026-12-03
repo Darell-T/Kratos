@@ -6,11 +6,13 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Div, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px,
+    Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea,
+    div, px,
 };
 
 use crate::{
-    assets::Icon, orb::orb, provider::Provider, sheet::Action, sidebar, theme, usage::UsageStack,
+    assets::Icon, provider::Provider, sheet::Action, sidebar, spiral::spiral, theme,
+    usage::UsageStack,
 };
 
 pub(crate) const HEIGHT: f32 = 40.;
@@ -23,8 +25,8 @@ const TAB_WIDTH: f32 = 220.;
 #[derive(Clone, Copy)]
 pub(crate) enum TabMark {
     Provider(Provider),
-    /// The agent is working in the tab's thread.
-    Working,
+    /// The agent is working in the tab's thread; its grid is in this color, its model's maker's agent color.
+    Working(Rgba),
     Settings,
 }
 
@@ -213,7 +215,7 @@ fn tab(index: usize, label: TabLabel, on_tab: &OnTab) -> impl IntoElement {
             .mark()
             .render(13., provider.tint())
             .into_any_element(),
-        TabMark::Working => orb().into_any_element(),
+        TabMark::Working(color) => spiral(color, 13.).into_any_element(),
         TabMark::Settings => Icon::SETTINGS
             .render(13., theme::text_muted())
             .into_any_element(),

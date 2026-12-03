@@ -28,7 +28,7 @@ use crate::{
     motion,
     palette::{self, Command, Mark, Palette, Run},
     picker::{Choice, ModelPicker, PickerEvent},
-    provider::Model,
+    provider::{AgentColors, Model, Provider},
     saved::{self, Layout, Saved},
     search::{self, Results},
     session::{self, Section},
@@ -111,6 +111,9 @@ pub(crate) struct Shell {
     /// The meter color the settings page is changing, and the box its hex is typed in.
     color_slot: Slot,
     color_hex: Entity<TextareaState>,
+    agent_colors: AgentColors,
+    /// The boxes each company's agent color is typed in, in the order of `Provider::ALL`.
+    agent_hex: [Entity<TextareaState>; Provider::ALL.len()],
     picker: Entity<ModelPicker>,
     access_picker: Entity<AccessPicker>,
     environment: Entity<Environment>,
@@ -255,6 +258,7 @@ impl Shell {
             }
         })
         .detach();
+        let agent_hex = Self::agent_hex_inputs(saved.agent_colors, window, cx);
         let weak = cx.weak_entity();
         let access_picker = cx.new(|_| {
             AccessPicker::new(Rc::new(move |pick, _, cx| {
@@ -328,6 +332,8 @@ impl Shell {
             effort_colors: saved.colors,
             color_slot: Slot::Level(0),
             color_hex,
+            agent_colors: saved.agent_colors,
+            agent_hex,
             picker,
             access_picker,
             environment,
@@ -504,7 +510,9 @@ impl Shell {
                 self.copy(agent::copy_key(entry), text, cx);
             }
             Act::Edit => self.edit(entry, window, cx),
-            Act::Toggle(_) | Act::Answer(_) | Act::Retry => self.act_on_turn(entry, act, cx),
+            Act::Toggle(_) | Act::Fold(_) | Act::Answer(_) | Act::Retry => {
+                self.act_on_turn(entry, act, cx)
+            }
         }
         cx.notify();
     }
@@ -525,6 +533,7 @@ impl Shell {
         };
         match act {
             Act::Toggle(step) => turn.toggle(step),
+            Act::Fold(run) => turn.fold(run),
             Act::Answer(answer) => {
                 turn.answer(answer);
                 let allowed = turn.allowed.clone();
@@ -699,6 +708,36 @@ impl Shell {
         .detach();
     }
 
+    /// A box for each company's agent color, showing it as hex. A color typed in it takes effect as soon as it is six
+    /// hex digits.
+    fn agent_hex_inputs(
+        colors: AgentColors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Entity<TextareaState>; Provider::ALL.len()] {
+        Provider::ALL.map(|provider| {
+            let input = cx.new(|cx| {
+                let mut state = TextareaState::new(window, cx)
+                    .auto_grow(1, 1)
+                    .placeholder("D97757");
+                state.set_editor_style(composer::editor_style());
+                state.set_value(format!("{:06X}", colors.get(provider)), window, cx);
+                state
+            });
+            cx.subscribe(&input, move |shell, input, event: &InputEvent, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                if let Some(color) = effort::parse_hex(&input.read(cx).value()) {
+                    shell.agent_colors.set(provider, color);
+                    cx.notify();
+                }
+            })
+            .detach();
+            input
+        })
+    }
+
     fn change_setting(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         match change {
             Change::Provider(provider) => {
@@ -718,6 +757,12 @@ impl Shell {
                 .update(cx, |terminal, _| terminal.set_default(index)),
             Change::Palette(index) => self.effort_colors = effort::PRESETS[index].colors,
             Change::ColorSlot(slot) => self.color_slot = slot,
+            Change::AgentColor(provider, color) => {
+                self.agent_colors.set(provider, color);
+                self.agent_hex[provider as usize].update(cx, |state, cx| {
+                    state.set_value(format!("{color:06X}"), window, cx);
+                });
+            }
         }
         if matches!(change, Change::Palette(_) | Change::ColorSlot(_)) {
             let hex = format!("{:06X}", self.effort_colors.get(self.color_slot));
@@ -1595,6 +1640,8 @@ impl Shell {
                         colors: self.effort_colors,
                         color_slot: self.color_slot,
                         color_hex: self.color_hex.clone(),
+                        agent_colors: self.agent_colors,
+                        agent_hex: self.agent_hex.clone(),
                         access: self.access,
                         plan: self.plan,
                         wallpaper: self.wallpaper_path.as_deref().map(file_name),
@@ -1618,6 +1665,7 @@ impl Shell {
                     style: &self.code_style,
                     act: &act,
                     copied: self.copied.as_ref(),
+                    agent_color: self.agent_colors.rgb(current.model.maker),
                 };
                 let composer = reply_composer(
                     &self.reply,
@@ -1649,7 +1697,8 @@ impl Shell {
                     Place::Settings => ("Settings".into(), TabMark::Settings),
                     Place::Thread(id) => match self.thread(id) {
                         Some(thread) if thread.is_working() => {
-                            (thread.title.clone(), TabMark::Working)
+                            let color = self.agent_colors.rgb(thread.model.maker);
+                            (thread.title.clone(), TabMark::Working(color))
                         }
                         Some(thread) => (
                             thread.title.clone(),
@@ -1715,6 +1764,7 @@ impl Shell {
                 title: thread.title.clone(),
                 when: thread.when,
                 working: thread.is_working(),
+                color: self.agent_colors.rgb(thread.model.maker),
                 needs_you: thread.needs_you(),
                 pinned: thread.pinned,
                 current: current == Some(thread.id),
@@ -1767,6 +1817,7 @@ impl Shell {
             access: self.access,
             plan: self.plan,
             colors: self.effort_colors,
+            agent_colors: self.agent_colors,
             favorites: self.picker.read(cx).favorites.clone(),
             wallpaper: self.wallpaper_path.clone(),
             shell: terminal
