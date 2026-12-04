@@ -47,6 +47,7 @@ use crate::{
     settings_page::{Change, Settings, ThemeChange, settings_page},
     sheet::{self, Action, Contents, OpenIn, Searched, Side, View, sheet},
     sidebar::{self, EngineLink, Row, SideAct, sidebar},
+    stir::Stir,
     terminal_panel::{self, TerminalEvent, TerminalPanel},
     theme,
     themes::{self, Theme, ThemeChoice},
@@ -202,6 +203,8 @@ struct Resizing {
 struct Picture {
     image: Arc<RenderImage>,
     bounds: Bounds<Pixels>,
+    /// What the agents are doing, which moves the picture like paper in the wind.
+    stir: Stir,
 }
 
 impl Shell {
@@ -1717,6 +1720,7 @@ impl Shell {
 
     /// Places the wallpaper in the main panel, with its subject looking out above the composer.
     fn picture(&mut self, window: &mut Window) -> Option<Picture> {
+        let stir = Stir::of(&self.threads);
         let wallpaper = self.wallpaper.as_mut()?;
         let panel = panel_size(window, self.sidebar_open);
         let placed = wallpaper.placement(panel, wallpaper_focus(panel));
@@ -1728,6 +1732,7 @@ impl Shell {
             snap(placed.size.height) as u32,
         );
         Some(Picture {
+            stir,
             image: wallpaper.image_at(pixels, window),
             bounds: Bounds::new(
                 point(
@@ -2434,12 +2439,18 @@ fn input(
 
 impl Picture {
     fn element(self) -> impl IntoElement {
-        img(ImageSource::Render(self.image))
+        div()
             .absolute()
-            .left(self.bounds.origin.x)
-            .top(self.bounds.origin.y)
-            .w(self.bounds.size.width)
-            .h(self.bounds.size.height)
+            .size_full()
+            .child(
+                img(ImageSource::Render(self.image.clone()))
+                    .absolute()
+                    .left(self.bounds.origin.x)
+                    .top(self.bounds.origin.y)
+                    .w(self.bounds.size.width)
+                    .h(self.bounds.size.height),
+            )
+            .children(self.stir.element(self.image, self.bounds))
     }
 }
 

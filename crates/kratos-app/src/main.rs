@@ -45,6 +45,7 @@ mod settings_page;
 mod sheet;
 mod shell;
 mod sidebar;
+mod stir;
 mod terminal;
 mod terminal_panel;
 mod theme;
