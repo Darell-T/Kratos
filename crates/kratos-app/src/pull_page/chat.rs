@@ -1,12 +1,12 @@
 //! The conversation laid out like a chat: what people wrote sits in bubbles, yours on the right and everyone else's on
-//! the left, with a run of messages from one person chained under one name. What happened without words between them
+//! the left, with a run of messages from one person chained under one header of their picture, name and time. What happened without words between them
 //! (a commit, a bare approval, the merge) is a small line across the middle, as a group chat notes that someone left
 //! or renamed it.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, div, px, relative,
+    Context, Div, FontWeight, InteractiveElement, ParentElement, Rgba, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, div, px, relative,
 };
 
 use super::{PullPage, Section, act::Send, since};
@@ -21,7 +21,9 @@ use crate::{
 
 /// More commits in a row than this fold behind one line that opens Commits.
 const COMMITS_SHOWN: usize = 3;
-const AVATAR: f32 = 26.;
+const AVATAR: f32 = 24.;
+/// The size of what people wrote, a step under an agent reply's, as a review reads denser than a chat.
+const TEXT_SIZE: f32 = 13.;
 const BUBBLE_RADIUS: f32 = 16.;
 /// The corner a bubble turns toward the next one in its run, as iMessage does.
 const TUCKED_RADIUS: f32 = 5.;
@@ -158,6 +160,7 @@ impl PullPage {
             copied: None,
             agent_color: theme::text_muted(),
             code: InlineCode::Plain,
+            text_size: TEXT_SIZE,
         };
         let mut written = 0;
         let mut groups = 0;
@@ -179,7 +182,7 @@ impl PullPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(24.))
             .pb(px(16.))
             .children(entries)
     }
@@ -198,28 +201,32 @@ impl PullPage {
     ) -> Div {
         let head = run[0];
         let verdict = head.verdict.map(verdict_words);
-        let caption = div()
+        let header = div()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .text_size(px(12.))
+            .gap(px(8.))
+            .text_size(px(11.))
             .text_color(theme::text_muted())
-            .when(!mine, |caption| {
-                caption.ml(px(AVATAR + 8.)).child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::text_soft())
-                        .child(head.author.to_owned()),
-                )
-            })
-            .when_some(verdict, |caption, (icon, color, words)| {
-                caption.child(icon.render(13., color)).child(words)
-            })
+            .child(github::avatar(head.author, AVATAR))
             .child(
                 div()
-                    .text_color(theme::text_faint())
-                    .child(since(head.when, now)),
-            );
+                    .text_size(px(TEXT_SIZE))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text())
+                    .child(head.author.to_owned()),
+            )
+            .when_some(verdict, |header, (icon, color, words)| {
+                header.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(12.))
+                        .child(icon.render(13., color))
+                        .child(words),
+                )
+            })
+            .child(since(head.when, now));
         let last = run.len() - 1;
         let bubbles = run.iter().enumerate().map(|(index, message)| {
             let words = if message.body.trim().is_empty() {
@@ -229,14 +236,6 @@ impl PullPage {
             } else {
                 markdown::render(message.body, (first + index, 0), scope)
             };
-            let bubble = bubble(words, mine, index > 0, index < last);
-            let avatar = (!mine).then(|| {
-                if index == last {
-                    github::avatar(head.author, AVATAR)
-                } else {
-                    div().w(px(AVATAR)).flex_none().into_any_element()
-                }
-            });
             let delete = message
                 .delete_id
                 .map(|id| self.delete_control(id, first + index, cx));
@@ -247,9 +246,8 @@ impl PullPage {
                 .items_end()
                 .gap(px(8.))
                 .when(mine, |row| row.justify_end())
-                .children(avatar)
                 .children(delete)
-                .child(bubble)
+                .child(bubble(words, mine, index > 0, index < last))
         });
         div()
             .w_full()
@@ -257,7 +255,7 @@ impl PullPage {
             .flex_col()
             .gap(px(2.))
             .when(mine, |run| run.items_end())
-            .child(caption.mb(px(2.)))
+            .child(header.mb(px(6.)))
             .children(bubbles)
     }
 
@@ -312,24 +310,21 @@ fn bubble(words: Div, mine: bool, after: bool, before: bool) -> Div {
     let bubble = div()
         .min_w_0()
         .max_w(relative(0.8))
-        .px(px(14.))
-        .py(px(9.))
+        .px(px(16.))
+        .py(px(10.))
         .rounded(px(BUBBLE_RADIUS))
         .text_color(theme::text());
     if mine {
         bubble
             .rounded_tr(corner(after))
             .rounded_br(corner(before))
-            .bg(Rgba {
-                a: 0.24,
-                ..theme::accent()
-            })
+            .bg(theme::ink(0.08))
             .child(words)
     } else {
         bubble
             .rounded_tl(corner(after))
             .rounded_bl(corner(before))
-            .bg(theme::ink(0.06))
+            .bg(theme::ink(0.035))
             .child(words)
     }
 }
@@ -415,7 +410,7 @@ fn notices(
 
 fn who(login: &str) -> Div {
     div()
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .text_color(theme::text_soft())
         .child(login.to_owned())
 }

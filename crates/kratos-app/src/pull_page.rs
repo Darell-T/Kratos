@@ -19,8 +19,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, ClipboardItem, Context, Div, Entity, FontWeight, HighlightStyle,
     InteractiveElement, IntoElement, ParentElement, Render, Rgba, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, div,
-    point, px, transparent_black,
+    Stateful, StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, div, px,
+    transparent_black,
 };
 use gpui_base::input::{InputEvent, TextareaState};
 
@@ -31,7 +31,7 @@ use crate::{
     code::CodeStyle,
     composer,
     diff::{self, Diff},
-    github, pull_side,
+    github, motion, pull_side,
     pulls::{self, Check, Commit, Conflicts, Details, Outcome, PullRequest, Review, State},
     pulls_page::{
         ago, button, checks_mark, checks_note, notice, now, running_color, size, state_mark,
@@ -95,7 +95,7 @@ pub(crate) struct PullPage {
     picked: usize,
     style: CodeStyle,
     scroll: ScrollHandle,
-    diff_scroll: ScrollHandle,
+    diff_scroll: motion::Glide,
     /// What a code block's copy button does in the conversation.
     copy: OnAct,
     /// The reply being written under the conversation.
@@ -121,7 +121,7 @@ impl PullPage {
     ) -> Self {
         let reply = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx)
-                .auto_grow(3, 12)
+                .auto_grow(1, 8)
                 .placeholder("Leave a comment");
             state.set_editor_style(composer::editor_style());
             state
@@ -152,7 +152,7 @@ impl PullPage {
             picked: 0,
             style,
             scroll: ScrollHandle::new(),
-            diff_scroll: ScrollHandle::new(),
+            diff_scroll: motion::Glide::new(),
             copy,
             reply,
             _reply_changed: reply_changed,
@@ -275,7 +275,7 @@ impl PullPage {
 
     fn pick(&mut self, file: usize, cx: &mut Context<Self>) {
         self.picked = file;
-        self.diff_scroll.set_offset(point(px(0.), px(0.)));
+        self.diff_scroll.jump_to(0.);
         cx.notify();
     }
 
@@ -300,7 +300,8 @@ impl PullPage {
                             .flex_1()
                             .min_w_0()
                             .text_size(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(px(26.))
+                            .font_weight(FontWeight::MEDIUM)
                             .child(title(pull)),
                     )
                     .child(
@@ -318,12 +319,13 @@ impl PullPage {
                     .flex_wrap()
                     .items_center()
                     .gap(px(6.))
+                    .text_size(px(12.))
                     .text_color(theme::text_muted())
                     .child(state_chip(pull))
-                    .child(div().ml(px(4.)).child(github::avatar(&pull.author, 22.)))
+                    .child(div().ml(px(4.)).child(github::avatar(&pull.author, 20.)))
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme::text())
                             .child(pull.author.clone()),
                     )
@@ -540,16 +542,16 @@ fn state_chip(pull: &PullRequest) -> Div {
         State::Open => "Open",
     };
     div()
-        .h(px(26.))
-        .px(px(10.))
+        .h(px(22.))
+        .px(px(8.))
         .flex()
         .items_center()
-        .gap(px(6.))
-        .rounded(px(13.))
-        .bg(theme::with_alpha(color, 0.16))
+        .gap(px(5.))
+        .rounded(px(11.))
+        .bg(theme::with_alpha(color, 0.14))
         .text_color(color)
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(icon.render(14., color))
+        .font_weight(FontWeight::MEDIUM)
+        .child(icon.render(13., color))
         .child(name)
 }
 

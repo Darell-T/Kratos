@@ -19,6 +19,7 @@ use crate::{
     diff::{self, Diff},
     file_icon::FileIcon,
     git::{self, Branch, Change, ChangedFile, Head, Scope, Snapshot},
+    notice::notice,
     pulls,
     sheet::{list_row, name, note},
     theme,
@@ -454,7 +455,9 @@ impl GitTab {
     fn rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let snapshot = match &self.read {
             Reading::Loading => return vec![note("Reading git…").into_any_element()],
-            Reading::Failed(why) => return vec![message(why.clone(), theme::text_muted())],
+            Reading::Failed(why) => {
+                return vec![notice("Can't show changes", why.clone()).into_any_element()];
+            }
             Reading::Read(snapshot) => snapshot,
         };
         let mut rows = vec![self.heading(snapshot).into_any_element()];

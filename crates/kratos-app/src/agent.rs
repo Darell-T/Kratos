@@ -17,7 +17,7 @@ use crate::{
     live::{End, Live, Part},
     markdown::{self, Scope},
     theme,
-    working::working,
+    working::{Mark, shimmer, working},
 };
 
 /// How often a playing turn moves on.
@@ -697,7 +697,7 @@ fn part(
 ) -> AnyElement {
     match shown {
         Shown::Thinking { seconds, done } => {
-            thinking(seconds, done || !moving, scope.agent_color).into_any_element()
+            thinking(seconds, done || !moving, scope.agent_color, (entry, index)).into_any_element()
         }
         Shown::Call {
             step,
@@ -875,15 +875,13 @@ const ROW_HEIGHT: f32 = 26.;
 const ICON_COLUMN: f32 = 18.;
 const ICON_SIDE: f32 = 13.;
 
-fn thinking(seconds: u32, done: bool, color: Rgba) -> impl IntoElement {
+fn thinking(seconds: u32, done: bool, color: Rgba, key: (usize, usize)) -> impl IntoElement {
     if done {
         status_row(Icon::THOUGHT.render(ICON_SIDE, theme::text_muted()))
             .text_color(theme::text_muted())
             .child(format!("Thought for {seconds}s"))
     } else {
-        status_row(working(color, ICON_SIDE))
-            .text_color(theme::text_muted())
-            .child("Thinking")
+        status_row(working(Mark::random(key), color, ICON_COLUMN)).child(shimmer("Thinking", color))
     }
 }
 
@@ -896,7 +894,7 @@ struct Call {
     moving: bool,
     output: SharedString,
     open: bool,
-    /// The agent's color, for the working ring.
+    /// The agent's color, for the working star.
     color: Rgba,
 }
 
@@ -916,7 +914,8 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
     let icon = tool.icon().render(ICON_SIDE, theme::text_muted());
     let row = match (done, moving) {
         (true, _) => status_row(icon).child(finished),
-        (false, true) => status_row(working(color, ICON_SIDE)).child(running),
+        (false, true) => status_row(working(Mark::random((entry, step)), color, ICON_COLUMN))
+            .child(shimmer(running, color)),
         (false, false) => status_row(icon).child(running),
     };
     let is_file = matches!(tool, Tool::Read | Tool::Edit(_));

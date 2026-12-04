@@ -26,6 +26,7 @@ use crate::{
     attached,
     code::CodeStyle,
     composer::{self, Controls, SendAction, State, attachment, reply_composer},
+    desktop,
     effort::{self, Colors, Effort, Slot},
     engine::{self, Engine},
     environment::Environment,
@@ -45,7 +46,7 @@ use crate::{
     session::{self, Section},
     settings_page::{Change, Settings, ThemeChange, settings_page},
     sheet::{self, Action, Contents, OpenIn, Searched, Side, View, sheet},
-    sidebar::{self, Row, SideAct, sidebar},
+    sidebar::{self, EngineLink, Row, SideAct, sidebar},
     terminal_panel::{self, TerminalEvent, TerminalPanel},
     theme,
     themes::{self, Theme, ThemeChoice},
@@ -83,11 +84,13 @@ pub(crate) struct Shell {
     message: Entity<TextareaState>,
     reply: Entity<TextareaState>,
     usage: Entity<UsageStack>,
-    transcript: ScrollHandle,
+    transcript: motion::Glide,
     /// Moves the agents' turns on, tick by tick, while any is working.
     playback: Option<Task<()>>,
     /// The engine on this machine, once it has answered.
     engine: Option<Engine>,
+    /// Whether the look for the engine has finished, so a missing engine means it isn't running.
+    engine_looked: bool,
     /// What the engine reports for each thread it runs, folded in as it arrives.
     following: HashMap<ThreadId, Task<()>>,
     /// Queued messages that became due while the turns moved on, waiting to go to the engine.
@@ -125,7 +128,8 @@ pub(crate) struct Shell {
     query: String,
     results: Option<(String, Results)>,
     searching: Option<Task<()>>,
-    sheet_scroll: ScrollHandle,
+    sheet_scroll: motion::Glide,
+    sidebar_scroll: motion::Glide,
     settings_scroll: motion::Glide,
     theme_list_scroll: ScrollHandle,
     theme_menu_open: bool,
@@ -355,9 +359,10 @@ impl Shell {
             message,
             reply,
             usage: cx.new(|_| UsageStack::default()),
-            transcript: ScrollHandle::new(),
+            transcript: motion::Glide::new(),
             playback: None,
             engine: None,
+            engine_looked: false,
             following: HashMap::new(),
             outbox: Vec::new(),
             tree: FileTree::new(project.clone()),
@@ -384,7 +389,8 @@ impl Shell {
             query: String::new(),
             results: None,
             searching: None,
-            sheet_scroll: ScrollHandle::new(),
+            sheet_scroll: motion::Glide::new(),
+            sidebar_scroll: motion::Glide::new(),
             settings_scroll: motion::Glide::new(),
             theme_list_scroll: ScrollHandle::new(),
             theme_menu_open: false,
@@ -425,6 +431,7 @@ impl Shell {
         };
         shell.apply_theme(cx);
         shell.find_engine(cx);
+        shell.read_desktop(cx);
         // A sample thread is still working, so the turns play from the start.
         shell.play(cx);
         shell
@@ -837,9 +844,9 @@ impl Shell {
 
     fn change_setting(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         match change {
-            Change::Provider(provider) => {
-                self.model = provider.default_model();
-                self.effort = self.effort.within(self.model);
+            Change::Model(model) => {
+                self.model = model;
+                self.effort = self.effort.within(model);
             }
             Change::Effort(effort) => self.effort = effort,
             Change::Access(access) => self.access = access,
@@ -958,13 +965,13 @@ impl Shell {
         self.open_at(path, Some(found), cx);
         let above = found.saturating_sub(6) as f32;
         self.sheet_scroll
-            .set_offset(point(px(0.), -px(above * self.code_style.line_height())));
+            .jump_to(above * self.code_style.line_height());
     }
 
     /// Opens `path` in the code sheet: its diff if the thread changed it, the file otherwise.
     fn open_file(&mut self, path: SharedString, cx: &mut Context<Self>) {
         self.open_at(path, None, cx);
-        self.sheet_scroll.set_offset(point(px(0.), px(0.)));
+        self.sheet_scroll.jump_to(0.);
     }
 
     fn open_at(&mut self, path: SharedString, found: Option<u32>, cx: &mut Context<Self>) {
@@ -1036,6 +1043,7 @@ impl Shell {
                 })
             },
             side: Self::side_action(cx),
+            choose_folder: Self::action(cx, |shell, _, cx| shell.choose_folder(cx)),
             undo: Self::undo_action(cx),
             add_to_chat: Self::action(cx, |shell, window, cx| {
                 if let Some(lines) = shell.view.as_mut().and_then(View::take_picked) {
@@ -1928,6 +1936,7 @@ impl Shell {
                     copied: self.copied.as_ref(),
                     agent_color: self.agent_colors.rgb(current.model.maker),
                     code: InlineCode::Tinted,
+                    text_size: crate::markdown::TEXT_SIZE,
                 };
                 let composer = reply_composer(
                     &self.reply,
@@ -1962,10 +1971,14 @@ impl Shell {
                 TabMark::PullRequests,
             ),
             Place::Thread(id) => match self.thread(id) {
-                Some(thread) if thread.is_working() => {
-                    let color = self.agent_colors.rgb(thread.model.maker);
-                    (thread.title.clone(), TabMark::Working(color))
-                }
+                Some(thread) if thread.is_working() => (
+                    thread.title.clone(),
+                    TabMark::Working(thread.model.subscription),
+                ),
+                Some(thread) if thread.needs_you() => (
+                    thread.title.clone(),
+                    TabMark::NeedsYou(thread.model.subscription),
+                ),
                 Some(thread) => (
                     thread.title.clone(),
                     TabMark::Provider(thread.model.subscription),
@@ -2063,6 +2076,12 @@ impl Shell {
                 menu: self.thread_menu,
                 renaming: self.renaming.as_ref().map(|(id, input)| (*id, input)),
                 project: file_name(&self.project),
+                scroll: &self.sidebar_scroll,
+                engine: match (&self.engine, self.engine_looked) {
+                    (Some(_), _) => EngineLink::On,
+                    (None, false) => EngineLink::Looking,
+                    (None, true) => EngineLink::Off,
+                },
             },
             Rc::new(move |act, window, cx| {
                 shell
@@ -2136,6 +2155,21 @@ impl Shell {
             page.update(cx, |page, _| page.set_style(&self.code_style));
         }
         cx.refresh_windows();
+    }
+
+    /// Reads the desktop picture off the window's thread, then recolors the window so clear glass tints only as much
+    /// as that picture needs.
+    fn read_desktop(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |shell, cx| {
+            let shade = cx.background_spawn(async { desktop::shade() }).await;
+            shell
+                .update(cx, |shell, cx| {
+                    theme::set_desktop(shade);
+                    shell.apply_theme(cx);
+                })
+                .ok();
+        })
+        .detach();
     }
 
     /// Writes the settings once they have stayed the same for a moment after a change.

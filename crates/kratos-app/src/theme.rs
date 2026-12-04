@@ -58,15 +58,17 @@ impl Palette {
         text: Rgba,
         accent: Rgba,
     ) -> Self {
+        let (background, panel, text) = (opaque(background), opaque(panel), opaque(text));
+        let under = [background, panel];
         Self {
             appearance,
-            background: opaque(background),
-            panel: opaque(panel),
-            text: opaque(text),
-            text_soft: mix(text, background, 0.14),
-            text_muted: mix(text, background, 0.42),
-            text_faint: mix(text, background, 0.62),
-            accent: opaque(accent),
+            background,
+            panel,
+            text,
+            text_soft: lifted(mix(text, background, 0.14), text, &under, 4.5),
+            text_muted: lifted(mix(text, background, 0.42), text, &under, 4.5),
+            text_faint: lifted(mix(text, background, 0.62), text, &under, 3.),
+            accent: lifted(opaque(accent), text, &under, 3.),
         }
     }
 
@@ -77,7 +79,7 @@ impl Palette {
         text: hex(0xE8E3D6),
         text_soft: hex(0xC9C3B4),
         text_muted: hex(0x8A8478),
-        text_faint: hex(0x5C584F),
+        text_faint: hex(0x6B675D),
         accent: hex(0xFFB000),
     };
 
@@ -87,8 +89,8 @@ impl Palette {
         panel: hex(0xFBFAF6),
         text: hex(0x22201B),
         text_soft: hex(0x46423A),
-        text_muted: hex(0x7A7468),
-        text_faint: hex(0xA39D90),
+        text_muted: hex(0x6F695D),
+        text_faint: hex(0x8C8679),
         accent: hex(0xB57A00),
     };
 
@@ -117,17 +119,11 @@ impl Palette {
     /// The palette with its quieter text lifted toward the main text until each shade reads over a dim desktop. Clear
     /// glass puts nothing behind the text, and a mid gray matches too many desktops to read.
     fn on_clear_glass(self) -> Self {
-        let desktop = mix(self.background, self.ink(1.), CLEAR_DESKTOP);
-        let lift = |shade: Rgba, min_contrast: f32| {
-            (0..=20)
-                .map(|step| mix(shade, self.text, step as f32 / 20.))
-                .find(|&lifted| contrast(lifted, desktop) >= min_contrast)
-                .unwrap_or(self.text)
-        };
+        let desktop = [mix(self.background, self.ink(1.), CLEAR_DESKTOP)];
         Self {
-            text_soft: lift(self.text_soft, 4.5),
-            text_muted: lift(self.text_muted, 4.5),
-            text_faint: lift(self.text_faint, 3.),
+            text_soft: lifted(self.text_soft, self.text, &desktop, 4.5),
+            text_muted: lifted(self.text_muted, self.text, &desktop, 4.5),
+            text_faint: lifted(self.text_faint, self.text, &desktop, 3.),
             ..self
         }
     }
@@ -136,10 +132,27 @@ impl Palette {
 /// How far from the theme's background toward the far end the desktop behind clear glass is taken to be: a dim
 /// desktop for a dark theme and a pale one for a light theme.
 const CLEAR_DESKTOP: f32 = 0.25;
+/// The least a code or terminal well covers under clear glass, so it still reads as a well over a dark desktop.
+const CLEAR_WELL: f32 = 0.45;
 
 thread_local! {
     static CURRENT: Cell<Palette> = const { Cell::new(Palette::KRATOS_DARK) };
     static GLASS: Cell<Glass> = const { Cell::new(Glass::SeeThrough) };
+    static DESKTOP: Cell<Option<Rgba>> = const { Cell::new(None) };
+}
+
+/// The bright shade of the desktop picture behind the window, once it has been read, for clear glass to tint over.
+pub(crate) fn set_desktop(shade: Option<Rgba>) {
+    DESKTOP.set(shade);
+}
+
+/// What text under clear glass has to read over: the desktop picture's bright shade, or a dim desktop until it is read
+/// or when there is no picture.
+fn desktop() -> Rgba {
+    DESKTOP.get().unwrap_or_else(|| {
+        let palette = current();
+        mix(palette.background, palette.ink(1.), CLEAR_DESKTOP)
+    })
 }
 
 pub(crate) fn set(palette: Palette, glass: Glass) {
@@ -175,12 +188,18 @@ fn see_through(color: Rgba, alpha: f32) -> Rgba {
 }
 
 /// `color` covering at least `alpha` of the glass, and more when that leaves the text hard to read over the worst
-/// desktop for the theme: white behind a dark theme, black behind a light one. Clear glass leaves it out.
+/// desktop for the theme: white behind a dark theme, black behind a light one. Clear glass covers only what the
+/// desktop picture needs.
 fn legible(color: Rgba, alpha: f32) -> Rgba {
     match GLASS.get() {
-        Glass::Clear => with_alpha(color, 0.),
+        Glass::Clear => clear_tint(color),
         Glass::SeeThrough | Glass::Solid => readable(color, alpha),
     }
+}
+
+/// `color` covering just enough of clear glass for text to read over the desktop picture: nothing over a dark one.
+fn clear_tint(color: Rgba) -> Rgba {
+    covering(color, 0., desktop())
 }
 
 /// `color` covering enough of the glass to read on whatever the desktop shows, even when the window is clear.
@@ -188,12 +207,16 @@ fn readable(color: Rgba, alpha: f32) -> Rgba {
     if GLASS.get() == Glass::Solid {
         return opaque(color);
     }
+    covering(color, alpha, current().ink(1.))
+}
+
+/// `color` covering at least `alpha`, and more until the theme's text and muted text read over `under` seen through it.
+fn covering(color: Rgba, alpha: f32, under: Rgba) -> Rgba {
     let palette = current();
-    let worst = palette.ink(1.);
     let covering = (0..=20)
         .map(|step| alpha + (1. - alpha) * step as f32 / 20.)
         .find(|&cover| {
-            let under = mix(worst, color, cover);
+            let under = mix(under, color, cover);
             contrast(palette.text, under) >= 4.5 && contrast(palette.text_muted, under) >= 3.
         })
         .unwrap_or(1.);
@@ -231,9 +254,12 @@ pub(crate) fn backing() -> Rgba {
     see_through(current().background, 1.)
 }
 
-/// The main panel's tint, over the window's.
+/// The main panel's tint, over the window's. Under clear glass, the tint text needs over the desktop picture.
 pub(crate) fn glass() -> Rgba {
-    see_through(current().panel, PANEL_TINT)
+    match GLASS.get() {
+        Glass::Clear => clear_tint(current().panel),
+        Glass::SeeThrough | Glass::Solid => see_through(current().panel, PANEL_TINT),
+    }
 }
 
 /// The fill of a floating card (a menu, the palette, a popover) over the blur it paints.
@@ -272,7 +298,7 @@ pub(crate) fn surface(alpha: f32) -> Rgba {
 }
 
 /// The fill under code and command output, a step darker than the panel. Clear glass keeps it, covering enough to
-/// read over any desktop, since code and terminal colors cannot be lifted the way the theme's text is.
+/// read over the desktop picture, since code and terminal colors cannot be lifted the way the theme's text is.
 pub(crate) fn well(alpha: f32) -> Rgba {
     let palette = current();
     let darken = match palette.appearance {
@@ -281,7 +307,7 @@ pub(crate) fn well(alpha: f32) -> Rgba {
     };
     let color = mix(palette.panel, hex(0x000000), darken);
     match GLASS.get() {
-        Glass::Clear => readable(color, alpha),
+        Glass::Clear => covering(color, alpha.min(CLEAR_WELL), desktop()),
         Glass::SeeThrough | Glass::Solid => with_alpha(color, alpha),
     }
 }
@@ -331,12 +357,20 @@ pub(crate) fn claude_brand() -> Rgba {
     rgb(0xD97757)
 }
 
-/// `dark` on a dark theme and `light` on a light one: a status color made dark enough to read on a light window.
+/// `dark` on a dark theme and `light` on a light one, moved toward the theme's text where its window is too close in
+/// shade for the color to read.
 pub(crate) fn dark_or_light(dark: u32, light: u32) -> Rgba {
-    match current().appearance {
+    let palette = current();
+    let color = match palette.appearance {
         Appearance::Dark => rgb(dark),
         Appearance::Light => rgb(light),
-    }
+    };
+    lifted(
+        color,
+        palette.text,
+        &[palette.background, palette.panel],
+        3.,
+    )
 }
 
 pub(crate) fn green() -> Rgba {
@@ -362,6 +396,19 @@ pub(crate) fn with_alpha(color: Rgba, alpha: f32) -> Rgba {
 
 fn opaque(color: Rgba) -> Rgba {
     with_alpha(color, 1.)
+}
+
+/// `shade` moved toward `text` in steps until it reaches `min_contrast` over every color in `under`. Many themes mix
+/// their quiet grays or pick an accent too close to the background to read.
+fn lifted(shade: Rgba, text: Rgba, under: &[Rgba], min_contrast: f32) -> Rgba {
+    (0..=20)
+        .map(|step| mix(shade, text, step as f32 / 20.))
+        .find(|&lifted| {
+            under
+                .iter()
+                .all(|&color| contrast(lifted, color) >= min_contrast)
+        })
+        .unwrap_or(text)
 }
 
 /// The WCAG contrast ratio between two opaque colors, from 1 (the same) to 21 (black on white).
@@ -396,7 +443,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clear_glass_empties_every_surface_but_the_sidebar_and_menus() {
+    fn clear_glass_over_a_dark_desktop_empties_every_surface_but_the_sidebar_and_menus() {
+        set_desktop(Some(hex(0x101018)));
         set(Palette::KRATOS_DARK, Glass::Clear);
         assert_eq!(glass().a, 0.);
         assert_eq!(card().a, 0.);
@@ -412,6 +460,32 @@ mod tests {
         assert!(chrome_glass().a >= WINDOW_TINT);
         assert_eq!(backdrop(), WindowBackgroundAppearance::Blurred);
         assert!(blurs());
+        set_desktop(None);
+    }
+
+    #[test]
+    fn clear_glass_over_a_bright_desktop_tints_just_enough_for_its_text() {
+        for palette in [Palette::KRATOS_DARK, Palette::KRATOS_LIGHT] {
+            let bright = palette.ink(1.);
+            set_desktop(Some(bright));
+            set(palette, Glass::Clear);
+            for (surface, tint) in [
+                ("panel", glass()),
+                ("title bar", chrome_glass()),
+                ("card", card()),
+            ] {
+                let under = mix(bright, opaque(tint), tint.a);
+                assert!(
+                    contrast(current().text_muted, under) >= 3.,
+                    "{:?} {surface} covers {}",
+                    palette.appearance,
+                    tint.a
+                );
+                assert!(tint.a < 1., "{surface} still shows the desktop");
+            }
+        }
+        set_desktop(None);
+        set(Palette::KRATOS_DARK, Glass::SeeThrough);
     }
 
     #[test]
@@ -441,6 +515,7 @@ mod tests {
     #[test]
     fn code_wells_under_clear_glass_cover_enough_to_read_over_a_bright_desktop() {
         for palette in [Palette::KRATOS_DARK, Palette::KRATOS_LIGHT] {
+            set_desktop(Some(palette.ink(1.)));
             set(palette, Glass::Clear);
             let fill = well(0.6);
             let over_worst = mix(palette.ink(1.), opaque(fill), fill.a);
@@ -457,6 +532,7 @@ mod tests {
                 "over the blur the well keeps its own cover"
             );
         }
+        set_desktop(None);
         set(Palette::KRATOS_DARK, Glass::SeeThrough);
     }
 
@@ -515,5 +591,20 @@ mod tests {
         assert!(palette.text_soft.r < palette.text_muted.r);
         assert!(palette.text_muted.r < palette.text_faint.r);
         assert!(palette.text_faint.r < 1.);
+    }
+
+    #[test]
+    fn every_theme_keeps_its_quiet_text_and_accent_readable_on_its_window() {
+        for theme in crate::themes::all() {
+            let palette = theme.palette;
+            for under in [palette.background, palette.panel] {
+                let text = contrast(palette.text, under);
+                let reads =
+                    |color: Rgba, least: f32| contrast(color, under) >= least.min(text) - 0.01;
+                assert!(reads(palette.text_muted, 4.5), "{}: muted text", theme.name);
+                assert!(reads(palette.text_faint, 3.), "{}: faint text", theme.name);
+                assert!(reads(palette.accent, 3.), "{}: accent", theme.name);
+            }
+        }
     }
 }

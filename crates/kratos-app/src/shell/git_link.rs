@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui::{Context, point, px};
+use gpui::Context;
 
 use super::Shell;
 use crate::{
@@ -23,7 +23,7 @@ impl Shell {
                 self.open_in
                     .update(cx, |open_in, _| open_in.aim(target, line));
                 self.view = Some(view);
-                self.sheet_scroll.set_offset(point(px(0.), px(0.)));
+                self.sheet_scroll.jump_to(0.);
             }
             GitEvent::Changed { diff, undoable } if showing(self, &diff.path) => {
                 self.view = Some(View::diff(diff.clone(), *undoable));

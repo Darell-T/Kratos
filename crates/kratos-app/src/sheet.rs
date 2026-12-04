@@ -11,9 +11,9 @@ use std::{
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnchoredPositionMode, AnyElement, App, Context, Div, Entity, HighlightStyle,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Window, anchored,
-    deferred, div, point, px, rgba,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledText, Window, anchored, deferred, div, point, px,
+    rgba,
 };
 use gpui_base::{Textarea, input::TextareaState};
 
@@ -27,6 +27,8 @@ use crate::{
     file_icon::FileIcon,
     frost::frosted,
     git_tab::GitTab,
+    motion::Glide,
+    notice::{notice, notice_button},
     search::Results,
     theme,
     tree::Row,
@@ -46,6 +48,15 @@ pub(crate) const WIDTH: f32 = 900.;
 pub(crate) const NARROWEST: f32 = 520.;
 /// The longest file shown whole; past it, the rest is left out.
 const MOST_LINES: usize = 3000;
+/// The biggest file read at all. A bigger one would stall the window to read, and is rarely code.
+const MOST_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Why a file can't be shown, said as a notice: a title and what to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unreadable {
+    pub(crate) title: &'static str,
+    pub(crate) detail: SharedString,
+}
 
 /// The file the sheet shows.
 pub(crate) enum View {
@@ -58,7 +69,7 @@ pub(crate) enum View {
     File {
         path: SharedString,
         /// The file's lines, or why it could not be read.
-        lines: Result<Vec<SharedString>, SharedString>,
+        lines: Result<Vec<SharedString>, Unreadable>,
         /// The line a search found, shown picked out, counted from one.
         found: Option<u32>,
         /// The lines picked to add to the chat: where the pick started and where it reaches.
@@ -78,14 +89,7 @@ impl View {
         if let (Some(diff), None) = (diff, found) {
             return Self::diff(diff.clone(), false);
         }
-        let lines = fs::read_to_string(project.join(path.as_ref()))
-            .map(|text| {
-                text.lines()
-                    .take(MOST_LINES)
-                    .map(|line| line.to_owned().into())
-                    .collect()
-            })
-            .map_err(|error| format!("Couldn't read {path}: {error}").into());
+        let lines = read(&project.join(path.as_ref()), &path);
         Self::File {
             path,
             lines,
@@ -180,6 +184,7 @@ pub(crate) struct Actions {
     pub(crate) add_to_chat: Action,
     pub(crate) side: PickSide,
     pub(crate) undo: UndoHunk,
+    pub(crate) choose_folder: Action,
 }
 
 /// Where the project search stands.
@@ -203,7 +208,7 @@ pub(crate) struct Contents<'a> {
     pub(crate) changes: &'a [&'static Diff],
     pub(crate) search: &'a Entity<TextareaState>,
     pub(crate) search_state: Searched<'a>,
-    pub(crate) scroll: &'a ScrollHandle,
+    pub(crate) scroll: &'a Glide,
     pub(crate) width: f32,
     /// The sheet covers the whole panel.
     pub(crate) full: bool,
@@ -335,6 +340,17 @@ fn files(contents: &Contents, selected: Option<SharedString>, actions: &Actions)
         .flex_col()
         .overflow_y_scroll()
         .map(|list| match contents.search_state {
+            Searched::Idle if contents.rows.is_empty() => list.child(
+                notice(
+                    "No files to show",
+                    "The project folder is empty or missing. Pick the folder you want to work in.",
+                )
+                .child(notice_button(
+                    "choose-folder",
+                    "Choose a folder",
+                    actions.choose_folder.clone(),
+                )),
+            ),
             Searched::Idle => {
                 list.children(tree(&contents.rows, contents.changes, selected, actions))
             }
@@ -418,7 +434,13 @@ fn tree(
 fn found(results: &Results, actions: &Actions) -> Vec<AnyElement> {
     let mut rows = Vec::new();
     if results.files.is_empty() && results.lines.is_empty() {
-        rows.push(note("Nothing found").into_any_element());
+        rows.push(
+            notice(
+                "No matches",
+                "Search looks through file names and the lines inside files. Try fewer letters or another word.",
+            )
+            .into_any_element(),
+        );
     }
     if !results.files.is_empty() {
         rows.push(note("Files").into_any_element());
@@ -548,20 +570,59 @@ pub(crate) fn note(text: &'static str) -> Div {
 
 /// Before a file is picked.
 fn empty() -> AnyElement {
-    div()
-        .flex_1()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(13.))
-        .text_color(theme::text_muted())
-        .child("Pick a file to read it here")
-        .into_any_element()
+    notice(
+        "No file open",
+        "Pick a file from the list, or search for one, to read it here.",
+    )
+    .into_any_element()
+}
+
+/// The first lines of the file at `full`, called `path` when saying why it can't be read.
+fn read(full: &Path, path: &str) -> Result<Vec<SharedString>, Unreadable> {
+    let size = fs::metadata(full)
+        .map_err(|error| unreadable(&error, path))?
+        .len();
+    if size > MOST_BYTES {
+        return Err(Unreadable {
+            title: "Too large to show",
+            detail: format!(
+                "{path} is {:.1} MB. Open it in your editor instead.",
+                size as f64 / (1024. * 1024.)
+            )
+            .into(),
+        });
+    }
+    let text = fs::read_to_string(full).map_err(|error| unreadable(&error, path))?;
+    Ok(text
+        .lines()
+        .take(MOST_LINES)
+        .map(|line| line.to_owned().into())
+        .collect())
+}
+
+fn unreadable(error: &std::io::Error, path: &str) -> Unreadable {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => Unreadable {
+            title: "File not found",
+            detail: format!("{path} was moved or deleted after the list was read.").into(),
+        },
+        std::io::ErrorKind::InvalidData => Unreadable {
+            title: "Not a text file",
+            detail: format!(
+                "{path} isn't text, so it can't be shown here. Open it in your editor instead."
+            )
+            .into(),
+        },
+        _ => Unreadable {
+            title: "Couldn't open this file",
+            detail: format!("{path}: {error}").into(),
+        },
+    }
 }
 
 /// The diff or the file: the gutter stays put while the code scrolls sideways under long lines, and both scroll up and
 /// down together.
-fn body(view: &View, style: &CodeStyle, scroll: &ScrollHandle, actions: &Actions) -> AnyElement {
+fn body(view: &View, style: &CodeStyle, scroll: &Glide, actions: &Actions) -> AnyElement {
     let columns = match view {
         View::Diff { diff, undoable, .. } => {
             let hooks = Hooks {
@@ -577,17 +638,14 @@ fn body(view: &View, style: &CodeStyle, scroll: &ScrollHandle, actions: &Actions
             ..
         } => file(lines, (*found, view.picked()), style, actions.pick.clone()),
         View::File {
-            lines: Err(error), ..
+            lines: Err(why), ..
         } => {
-            return div()
-                .p(px(16.))
-                .text_size(px(13.))
-                .text_color(theme::text_muted())
-                .child(error.clone())
-                .into_any_element();
+            return notice(why.title, why.detail.clone()).into_any_element();
         }
     };
-    columns.scrolling(scroll).into_any_element()
+    scroll
+        .over(columns.scrolling(&scroll.handle))
+        .into_any_element()
 }
 
 fn header(
@@ -919,6 +977,28 @@ mod tests {
         assert_eq!(
             view.take_picked(),
             Some("crates/kratos-app/src/sidebar.rs:43-44".into())
+        );
+    }
+
+    #[test]
+    fn a_file_that_cant_be_shown_says_why_and_what_to_do() {
+        let folder = tempfile::tempdir().expect("temp folder");
+        let at = |name: &str| folder.path().join(name);
+        std::fs::write(at("big.log"), vec![b'a'; MOST_BYTES as usize + 1]).unwrap();
+        std::fs::write(at("logo.png"), [0x89, b'P', b'N', b'G', 0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(
+            at("main.rs"),
+            "fn main() {}
+",
+        )
+        .unwrap();
+        let title = |name: &str| read(&at(name), name).map(|_| ()).map_err(|why| why.title);
+        assert_eq!(title("big.log"), Err("Too large to show"));
+        assert_eq!(title("logo.png"), Err("Not a text file"));
+        assert_eq!(title("gone.rs"), Err("File not found"));
+        assert_eq!(
+            read(&at("main.rs"), "main.rs"),
+            Ok(vec!["fn main() {}".into()])
         );
     }
 }

@@ -2,7 +2,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
+    AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 
@@ -12,6 +12,7 @@ use crate::{
     attached,
     frost::frosted,
     markdown::Scope,
+    motion::Glide,
     theme,
     threads::Entry,
 };
@@ -35,7 +36,7 @@ pub(crate) fn title_from(message: &str) -> SharedString {
 
 pub(crate) fn thread(
     entries: &[Entry],
-    transcript: &ScrollHandle,
+    transcript: &Glide,
     scope: &Scope,
     composer: AnyElement,
 ) -> impl IntoElement {
@@ -48,37 +49,39 @@ pub(crate) fn thread(
         .flex()
         .flex_col()
         .child(
-            div()
-                .id("transcript")
-                .track_scroll(transcript)
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .items_center()
-                .pt(px(28.))
-                .pb(px(12.))
-                .px(px(24.))
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(WIDTH))
-                        .flex()
-                        .flex_col()
-                        .gap(px(18.))
-                        .children(entries.iter().enumerate().map(|(index, entry)| {
-                            match entry {
-                                Entry::You { text, files } => {
-                                    bubble(text.clone(), files, index, scope).into_any_element()
+            transcript.over(
+                div()
+                    .id("transcript")
+                    .track_scroll(&transcript.handle)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .pt(px(28.))
+                    .pb(px(12.))
+                    .px(px(24.))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(WIDTH))
+                            .flex()
+                            .flex_col()
+                            .gap(px(18.))
+                            .children(entries.iter().enumerate().map(|(index, entry)| {
+                                match entry {
+                                    Entry::You { text, files } => {
+                                        bubble(text.clone(), files, index, scope).into_any_element()
+                                    }
+                                    Entry::Agent(turn) => {
+                                        agent::turn(turn, index, last_turn == Some(index), scope)
+                                            .into_any_element()
+                                    }
                                 }
-                                Entry::Agent(turn) => {
-                                    agent::turn(turn, index, last_turn == Some(index), scope)
-                                        .into_any_element()
-                                }
-                            }
-                        })),
-                ),
+                            })),
+                    ),
+            ),
         )
         .child(
             div()

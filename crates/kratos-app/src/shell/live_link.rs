@@ -21,6 +21,7 @@ impl Shell {
             shell
                 .update(cx, |shell, cx| {
                     shell.engine = engine;
+                    shell.engine_looked = true;
                     cx.notify();
                 })
                 .ok();

@@ -35,7 +35,7 @@ const TRAY_RADIUS: f32 = RADIUS - 4.;
 /// How far the tray is inset from each side of the surface, so it reads as tucked under it.
 const TRAY_INSET: f32 = 14.;
 
-fn rim(focused: bool) -> Rgba {
+pub(crate) fn rim(focused: bool) -> Rgba {
     rgba(if focused { 0xFFFFFF33 } else { 0xFFFFFF1A })
 }
 
@@ -195,7 +195,12 @@ fn mic_button(
 
 /// Send is dimmed until there is a message to send. While the agent works and the message is empty, it stops the
 /// agent instead.
-fn send_button(size: f32, state: State, send: SendAction, stop: SendAction) -> impl IntoElement {
+pub(crate) fn send_button(
+    size: f32,
+    state: State,
+    send: SendAction,
+    stop: SendAction,
+) -> impl IntoElement {
     let stopping = state.working && !state.has_text;
     let button = div()
         .id("send")
@@ -231,7 +236,7 @@ fn send_button(size: f32, state: State, send: SendAction, stop: SendAction) -> i
         .child(Icon::ARROW_UP.render(16., mark))
 }
 
-fn shadow() -> BoxShadow {
+pub(crate) fn shadow() -> BoxShadow {
     BoxShadow {
         color: Hsla::black().opacity(0.35),
         offset: point(px(0.), px(16.)),

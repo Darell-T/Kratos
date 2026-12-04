@@ -18,10 +18,9 @@ use crate::{
     keys,
     motion::Glide,
     provider::{AgentColors, Model, Provider, SWATCHES},
-    spiral::spiral,
     theme::{self, Appearance, Glass},
     themes::Mode,
-    working::working,
+    working::{Mark, working},
 };
 
 const WIDTH: f32 = 680.;
@@ -29,7 +28,8 @@ const WIDTH: f32 = 680.;
 /// A change made on the page.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Change {
-    Provider(Provider),
+    /// A model, picked itself or as the first of a provider picked.
+    Model(Model),
     Effort(Effort),
     Access(Access),
     Plan(bool),
@@ -92,9 +92,31 @@ pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoEl
                 .child(provider.mark().render(13., provider.tint()))
                 .child(provider.name()),
         )
-        .on_click(pick(Change::Provider(provider)))
+        .on_click(pick(Change::Model(provider.default_model())))
         .into_any_element()
     });
+    let models = settings
+        .model
+        .subscription
+        .models()
+        .iter()
+        .enumerate()
+        .map(|(index, &model)| {
+            let maker = (model.maker != model.subscription)
+                .then(|| model.maker.mark().render(12., model.maker.tint()));
+            option(
+                ("model", index),
+                model == settings.model,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(maker)
+                    .child(model.name),
+            )
+            .on_click(pick(Change::Model(model)))
+            .into_any_element()
+        });
     let efforts = Effort::offered(settings.model).iter().map(|&effort| {
         option(
             ("effort", effort as usize),
@@ -143,7 +165,8 @@ pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoEl
                     "New threads",
                     "What a thread starts with. You can change each thread on its own from its composer.",
                     vec![
-                        field("Model", segmented(providers)),
+                        field("Provider", segmented(providers)),
+                        field("Model", segmented(models)),
                         field("Effort", segmented(efforts)),
                         field("Permissions", permissions(settings.access, &change)),
                         field(
@@ -482,8 +505,8 @@ fn agent_color_row(
                 .text_color(theme::text_soft())
                 .child(provider.name()),
         )
-        .child(working(rgb(color), 16.))
-        .child(spiral(rgb(color), 13.))
+        .child(working(Mark::Atom, rgb(color), 16.))
+        .child(working(Mark::Mori, rgb(color), 13.))
         .child(div().ml(px(6.)).flex().gap(px(8.)).children(swatches))
         .child(div().flex_1())
         .child(
