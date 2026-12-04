@@ -3,7 +3,10 @@
 //! the threads, the tabs that show them, and the panes at the right: the session card, the code sheet and the
 //! terminal.
 
-use std::{path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+
+mod attaching;
+mod live_link;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -17,11 +20,13 @@ use gpui_base::input::{InputEvent, TextareaState};
 
 use crate::{
     access::{Access, AccessPicker, Pick},
-    agent::{self, Act, OnAct, Status},
+    agent::{self, Act, OnAct, Status, Turn},
     appearance::{self, ThemeSettings},
+    attached,
     code::CodeStyle,
     composer::{self, Controls, SendAction, State, attachment, reply_composer},
     effort::{self, Colors, Effort, Slot},
+    engine::{self, Engine},
     environment::Environment,
     home::{home, wallpaper_focus},
     keys,
@@ -79,6 +84,12 @@ pub(crate) struct Shell {
     transcript: ScrollHandle,
     /// Moves the agents' turns on, tick by tick, while any is working.
     playback: Option<Task<()>>,
+    /// The engine on this machine, once it has answered.
+    engine: Option<Engine>,
+    /// What the engine reports for each thread it runs, folded in as it arrives.
+    following: HashMap<ThreadId, Task<()>>,
+    /// Queued messages that became due while the turns moved on, waiting to go to the engine.
+    outbox: Vec<ThreadId>,
     project: PathBuf,
     tree: FileTree,
     pulls: Entity<PullsPage>,
@@ -128,7 +139,7 @@ pub(crate) struct Shell {
     access_picker: Entity<AccessPicker>,
     environment: Entity<Environment>,
     /// The files to send with the next message.
-    attachments: Vec<PathBuf>,
+    attachments: Vec<SharedString>,
     /// The copy button that shows its check, and the timer that clears it.
     copied: Option<SharedString>,
     copied_reset: Option<Task<()>>,
@@ -233,6 +244,10 @@ impl Shell {
             window,
             |shell, _, event: &TerminalEvent, window, cx| match event {
                 TerminalEvent::Empty => shell.hide_terminal(window, cx),
+                TerminalEvent::Open { path, line } => match line {
+                    Some(line) => shell.open_line(path.clone(), *line, cx),
+                    None => shell.open_file(path.clone(), cx),
+                },
             },
         )
         .detach();
@@ -328,6 +343,9 @@ impl Shell {
             usage: cx.new(|_| UsageStack::default()),
             transcript: ScrollHandle::new(),
             playback: None,
+            engine: None,
+            following: HashMap::new(),
+            outbox: Vec::new(),
             tree: FileTree::new(project.clone()),
             pulls,
             pull_pages: Vec::new(),
@@ -388,6 +406,7 @@ impl Shell {
             _appearance_watch: appearance_watch,
         };
         shell.apply_theme(cx);
+        shell.find_engine(cx);
         // A sample thread is still working, so the turns play from the start.
         shell.play(cx);
         shell
@@ -439,22 +458,25 @@ impl Shell {
             return;
         }
         input.update(cx, |state, cx| state.clean(window, cx));
-        let files: Vec<SharedString> = self
-            .attachments
-            .drain(..)
-            .map(|path| file_name(&path))
-            .collect();
+        let files = std::mem::take(&mut self.attachments);
         match self.place() {
             Place::Thread(id) => {
-                if let Some(thread) = self.thread_mut(id) {
-                    send_in(thread, text, files);
+                let live = self.thread(id).is_some_and(|thread| self.runs_live(thread));
+                let due = self
+                    .thread_mut(id)
+                    .is_some_and(|thread| send_in(thread, text, files, live));
+                if due {
+                    self.send_live(id, cx);
                 }
             }
             Place::Home | Place::Settings | Place::PullRequests | Place::PullRequest(_) => {
                 let id = self.next_id;
                 self.next_id += 1;
                 let title = if text.is_empty() {
-                    files.first().cloned().unwrap_or_default()
+                    files
+                        .first()
+                        .map(|file| attached::label(file))
+                        .unwrap_or_default()
                 } else {
                     title_from(&text)
                 };
@@ -462,8 +484,12 @@ impl Shell {
                 thread.effort = self.effort;
                 thread.access = self.access;
                 thread.plan = self.plan;
-                send_in(&mut thread, text, files);
+                let live = self.runs_live(&thread);
+                let due = send_in(&mut thread, text, files, live);
                 self.threads.insert(0, thread);
+                if due {
+                    self.send_live(id, cx);
+                }
                 self.tabs[self.active].replace(Place::Thread(id));
                 self.session_open = None;
                 self.reply.update(cx, |state, cx| state.focus(window, cx));
@@ -481,6 +507,9 @@ impl Shell {
                 cx.background_executor().timer(agent::TICK).await;
                 let working = shell.update(cx, |shell, cx| {
                     let working = shell.advance();
+                    for id in std::mem::take(&mut shell.outbox) {
+                        shell.send_live(id, cx);
+                    }
                     if shell.current().is_some_and(Thread::is_working) {
                         shell.transcript.scroll_to_bottom();
                     }
@@ -497,11 +526,16 @@ impl Shell {
     /// Moves every working turn on one tick, and sends a thread's next queued message once its turn is done. Says
     /// whether any turn is still working.
     fn advance(&mut self) -> bool {
+        let engine_on = self.engine.is_some();
+        let outbox = &mut self.outbox;
         self.threads.iter_mut().fold(false, |working, thread| {
             let moving = thread.advance();
             if thread.status() == Status::Done && !thread.queued.is_empty() {
                 let (text, files) = thread.queued.remove(0);
-                send_in(thread, text, files);
+                let live = engine_on && engine::order(thread).is_some();
+                if send_in(thread, text, files, live) {
+                    outbox.push(thread.id);
+                }
                 return true;
             }
             moving | working
@@ -509,7 +543,10 @@ impl Shell {
     }
 
     /// Stops the agent in the thread on screen.
-    fn stop(&mut self) {
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.current().map(|thread| thread.id) {
+            self.stop_live(id, cx);
+        }
         if let Some(turn) = self.current_mut().and_then(Thread::last_turn) {
             turn.stop();
         }
@@ -527,7 +564,15 @@ impl Shell {
         if let Some(turn) = thread.last_turn() {
             turn.stop();
         }
-        send_in(thread, text, files);
+        let id = thread.id;
+        self.stop_live(id, cx);
+        let live = self.thread(id).is_some_and(|thread| self.runs_live(thread));
+        let due = self
+            .thread_mut(id)
+            .is_some_and(|thread| send_in(thread, text, files, live));
+        if due {
+            self.send_live(id, cx);
+        }
         self.transcript.scroll_to_bottom();
         self.play(cx);
     }
@@ -558,7 +603,17 @@ impl Shell {
             return;
         };
         if act == Act::Retry {
+            let asked = entry
+                .checked_sub(1)
+                .is_some_and(|at| matches!(thread.entries.get(at), Some(Entry::You { .. })));
             thread.entries.truncate(entry);
+            if thread.engine.is_some() && asked {
+                thread.entries.push(Entry::Agent(Turn::live()));
+                let id = thread.id;
+                self.send_live(id, cx);
+                self.play(cx);
+                return;
+            }
             let turn = thread.turn(agent::SAMPLE);
             thread.entries.push(Entry::Agent(turn));
             self.play(cx);
@@ -570,6 +625,10 @@ impl Shell {
         match act {
             Act::Toggle(step) => turn.toggle(step),
             Act::Fold(run) => turn.fold(run),
+            Act::Answer(answer) if turn.live.is_some() => {
+                let request = turn.live_request();
+                self.answer_live(request, answer, cx);
+            }
             Act::Answer(answer) => {
                 turn.answer(answer);
                 let allowed = turn.allowed.clone();
@@ -655,27 +714,6 @@ impl Shell {
             Some(thread) => thread.plan = on,
             None => self.plan = on,
         }
-    }
-
-    /// Asks the system for files to send with the next message.
-    fn attach(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Attach".into()),
-        });
-        cx.spawn(async move |shell, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await {
-                shell
-                    .update(cx, |shell, cx| {
-                        shell.attachments.extend(paths);
-                        cx.notify();
-                    })
-                    .ok();
-            }
-        })
-        .detach();
     }
 
     /// Asks the system for another project folder, and moves the file tree, search and new terminals to it.
@@ -965,6 +1003,27 @@ impl Shell {
                     .ok();
             }),
             close: Self::action(cx, |shell, _, _| shell.sheet_open = false),
+            pick: {
+                let shell = cx.weak_entity();
+                Rc::new(move |line, extend, _, cx| {
+                    shell
+                        .update(cx, |shell, cx| {
+                            if let Some(view) = shell.view.as_mut() {
+                                view.pick(line, extend);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                })
+            },
+            add_to_chat: Self::action(cx, |shell, window, cx| {
+                if let Some(lines) = shell.view.as_mut().and_then(View::take_picked) {
+                    shell.attachments.push(lines);
+                    shell
+                        .input()
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }
+            }),
         }
     }
 
@@ -1657,9 +1716,9 @@ impl Shell {
             .attachments
             .iter()
             .enumerate()
-            .map(|(index, path)| {
+            .map(|(index, reference)| {
                 attachment(
-                    file_name(path),
+                    attached::label(reference),
                     index,
                     Self::action(cx, move |shell, _, _| {
                         if index < shell.attachments.len() {
@@ -1679,11 +1738,29 @@ impl Shell {
             send: Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
                 send.update(cx, |shell, cx| shell.send(window, cx)).ok();
             }) as SendAction,
-            stop: Self::action(cx, |shell, _, _| shell.stop()),
+            stop: Self::action(cx, |shell, _, cx| shell.stop(cx)),
             attach: Self::action(cx, |shell, _, cx| shell.attach(cx)),
             picker: self.picker.clone(),
             access: self.access_picker.clone(),
             attachments,
+            drop: {
+                let shell = cx.weak_entity();
+                Rc::new(
+                    move |paths: &gpui::ExternalPaths, _: &mut Window, cx: &mut gpui::App| {
+                        shell
+                            .update(cx, |shell, cx| shell.take_paths(paths.paths(), cx))
+                            .ok();
+                    },
+                )
+            },
+            paste: {
+                let shell = cx.weak_entity();
+                Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
+                    shell
+                        .update(cx, |shell, cx| shell.paste_files(cx))
+                        .unwrap_or(false)
+                })
+            },
         }
     }
 
@@ -2191,17 +2268,24 @@ impl Render for Shell {
 
 /// Adds a message to a thread and starts the agent's answer, or queues it while the agent is busy. A message being
 /// edited replaces the old one and everything after it.
-fn send_in(thread: &mut Thread, text: SharedString, files: Vec<SharedString>) {
+/// Puts your message in `thread`, or in its queue while its agent works. Says whether the message is due to go to the
+/// engine now, for a `live` thread the engine runs.
+fn send_in(thread: &mut Thread, text: SharedString, files: Vec<SharedString>, live: bool) -> bool {
     if let Some(at) = thread.editing.take() {
         thread.entries.truncate(at);
     } else if thread.is_busy() {
         thread.queued.push((text, files));
-        return;
+        return false;
     }
     thread.when = "now";
     thread.entries.push(Entry::You { text, files });
-    let turn = thread.turn(agent::SAMPLE);
+    let turn = if live {
+        Turn::live()
+    } else {
+        thread.turn(agent::SAMPLE)
+    };
     thread.entries.push(Entry::Agent(turn));
+    live
 }
 
 fn file_name(path: &std::path::Path) -> SharedString {

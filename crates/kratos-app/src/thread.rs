@@ -9,7 +9,7 @@ use gpui::{
 use crate::{
     agent::{self, Act},
     assets::Icon,
-    file_icon::FileIcon,
+    attached,
     frost::frosted,
     markdown::Scope,
     theme,
@@ -120,8 +120,8 @@ fn bubble(
                         .bg(theme::on_glass())
                         .text_size(px(12.))
                         .text_color(theme::text_soft())
-                        .child(FileIcon::file(name).render(13.))
-                        .child(name.clone())
+                        .child(attached::icon(&attached::label(name)).render(13.))
+                        .child(attached::label(name))
                 }),
             ))
         })

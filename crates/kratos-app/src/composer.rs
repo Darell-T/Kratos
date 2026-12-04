@@ -5,16 +5,17 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, BoxShadow, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Rgba,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, point, px, rgba,
+    AnyElement, App, BoxShadow, Div, Entity, ExternalPaths, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div, point, px,
+    rgba,
 };
 use gpui_base::{
     Textarea,
-    input::{InputEditorStyle, TextareaState},
+    input::{InputEditorStyle, Paste, TextareaState},
 };
 
 use crate::{
-    access::AccessPicker, assets::Icon, dictation, environment::Environment, file_icon::FileIcon,
+    access::AccessPicker, assets::Icon, attached, dictation, environment::Environment,
     frost::frosted, picker::ModelPicker, ring::context_ring, theme,
 };
 
@@ -41,6 +42,12 @@ fn rim(focused: bool) -> Rgba {
 /// What a button in the composer does: the shell's handler.
 pub(crate) type SendAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Attaching files dropped on the composer.
+pub(crate) type DropFiles = Rc<dyn Fn(&ExternalPaths, &mut Window, &mut App)>;
+
+/// Attaching what the clipboard holds when it is files or a picture. Says whether it did, so text pastes otherwise.
+pub(crate) type PasteFiles = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+
 /// What the composer shows that depends on the message, focus and the agent.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct State {
@@ -60,6 +67,8 @@ pub(crate) struct Controls {
     pub(crate) access: Entity<AccessPicker>,
     /// The files to send with the message, as chips.
     pub(crate) attachments: Vec<AnyElement>,
+    pub(crate) drop: DropFiles,
+    pub(crate) paste: PasteFiles,
 }
 
 /// The message's text, placeholder, caret and selection colors. gpui-base leaves every one transparent until the app
@@ -96,7 +105,7 @@ fn surface(message: &Entity<TextareaState>, controls: Controls) -> impl IntoElem
     let state = controls.state;
     frosted(
         RADIUS,
-        div()
+        takes_files(div(), controls.drop, controls.paste)
             .flex()
             .flex_col()
             .gap(px(GAP))
@@ -248,6 +257,8 @@ pub(crate) fn reply_composer(
         picker,
         access,
         attachments,
+        drop,
+        paste,
     } = controls;
     div()
         .flex()
@@ -268,7 +279,7 @@ pub(crate) fn reply_composer(
         })
         .child(frosted(
             CAPSULE / 2.,
-            div()
+            takes_files(div(), drop, paste)
                 .w_full()
                 .min_h(px(CAPSULE))
                 .flex()
@@ -316,6 +327,19 @@ pub(crate) fn reply_composer(
         )
 }
 
+/// Lets `surface` take files: dropped on it, or pasted while its message has the keyboard. Its rim lights up while
+/// files are dragged over it. A paste is caught before the message box sees it, and let through when it is text.
+fn takes_files(surface: Div, drop: DropFiles, paste: PasteFiles) -> Div {
+    surface
+        .drag_over::<ExternalPaths>(|style, _, _, _| style.border_color(theme::accent()))
+        .on_drop(move |paths: &ExternalPaths, window, cx| drop(paths, window, cx))
+        .capture_action(move |_: &Paste, window, cx| {
+            if paste(window, cx) {
+                cx.stop_propagation();
+            }
+        })
+}
+
 /// A file to send with the message: its icon and name, and a button that takes it off.
 pub(crate) fn attachment(name: SharedString, index: usize, remove: SendAction) -> AnyElement {
     div()
@@ -331,7 +355,7 @@ pub(crate) fn attachment(name: SharedString, index: usize, remove: SendAction) -
         .bg(theme::on_glass())
         .text_size(px(12.))
         .text_color(theme::text_soft())
-        .child(FileIcon::file(&name).render(13.))
+        .child(attached::icon(&name).render(13.))
         .child(div().max_w(px(180.)).truncate().child(name))
         .child(
             div()
@@ -347,4 +371,69 @@ pub(crate) fn attachment(name: SharedString, index: usize, remove: SendAction) -
                 .child(Icon::X.render(10., theme::text_muted())),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui::{
+        AppContext as _, ClipboardItem, Context, Focusable as _, Image, ImageFormat, Render,
+        TestAppContext,
+    };
+
+    use super::*;
+
+    /// A message box that takes files the way the composer does.
+    struct Taker {
+        message: Entity<TextareaState>,
+        pasted: Rc<Cell<usize>>,
+    }
+
+    impl Render for Taker {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let pasted = self.pasted.clone();
+            takes_files(
+                div().size_full(),
+                Rc::new(|_, _, _| {}),
+                Rc::new(move |_, cx| {
+                    let picture = cx
+                        .read_from_clipboard()
+                        .and_then(|item| attached::Pasted::from(&item));
+                    pasted.set(pasted.get() + usize::from(picture.is_some()));
+                    picture.is_some()
+                }),
+            )
+            .child(Textarea::new(&self.message))
+        }
+    }
+
+    #[gpui::test]
+    fn a_pasted_picture_is_taken_before_the_box_and_text_still_pastes(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let pasted = Rc::new(Cell::new(0));
+        let (taker, cx) = cx.add_window_view(|window, cx| Taker {
+            message: cx.new(|cx| TextareaState::new(window, cx)),
+            pasted: pasted.clone(),
+        });
+        let message = taker.read_with(cx, |taker, _| taker.message.clone());
+        cx.update(|window, cx| message.focus_handle(cx).focus(window, cx));
+
+        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+            ImageFormat::Png,
+            vec![1, 2, 3],
+        )));
+        cx.simulate_keystrokes("secondary-v");
+        assert_eq!(pasted.get(), 1, "the picture was taken");
+        assert_eq!(message.read_with(cx, |message, _| message.value()), "");
+
+        cx.write_to_clipboard(ClipboardItem::new_string("hello".into()));
+        cx.simulate_keystrokes("secondary-v");
+        assert_eq!(pasted.get(), 1);
+        assert_eq!(
+            message.read_with(cx, |message, _| message.value()),
+            "hello",
+            "text reaches the box"
+        );
+    }
 }

@@ -11,15 +11,16 @@ use std::{
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnchoredPositionMode, AnyElement, App, Context, Div, Entity, HighlightStyle,
-    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledText, Window, anchored, deferred, div, point, px,
-    rgba,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Window, anchored,
+    deferred, div, point, px, rgba,
 };
 use gpui_base::{Textarea, input::TextareaState};
 
 use crate::{
     agent::OpenFile,
     assets::Icon,
+    attached,
     code::{CodeStyle, Columns},
     diff::{self, Diff},
     editors::{self, Editor},
@@ -54,6 +55,8 @@ pub(crate) enum View {
         lines: Result<Vec<SharedString>, SharedString>,
         /// The line a search found, shown picked out, counted from one.
         found: Option<u32>,
+        /// The lines picked to add to the chat: where the pick started and where it reaches.
+        picked: Option<(u32, u32)>,
     },
 }
 
@@ -77,7 +80,43 @@ impl View {
                     .collect()
             })
             .map_err(|error| format!("Couldn't read {path}: {error}").into());
-        Self::File { path, lines, found }
+        Self::File {
+            path,
+            lines,
+            found,
+            picked: None,
+        }
+    }
+
+    /// Picks `line`, or stretches the pick to it when `extend` and a pick is already made.
+    pub(crate) fn pick(&mut self, line: u32, extend: bool) {
+        if let Self::File { picked, .. } = self {
+            *picked = match (*picked, extend) {
+                (Some((from, _)), true) => Some((from, line)),
+                _ => Some((line, line)),
+            };
+        }
+    }
+
+    /// The picked lines, first to last.
+    fn picked(&self) -> Option<(u32, u32)> {
+        match self {
+            Self::File {
+                picked: Some((from, to)),
+                ..
+            } => Some(((*from).min(*to), (*from).max(*to))),
+            _ => None,
+        }
+    }
+
+    /// Takes the pick as a reference to its lines, for the chat.
+    pub(crate) fn take_picked(&mut self) -> Option<SharedString> {
+        let (first, last) = self.picked()?;
+        let path = self.path();
+        if let Self::File { picked, .. } = self {
+            *picked = None;
+        }
+        Some(attached::lines(&path, first, last))
     }
 
     pub(crate) fn path(&self) -> SharedString {
@@ -102,6 +141,9 @@ pub(crate) type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Opening a file at a line.
 pub(crate) type OpenLine = Rc<dyn Fn(SharedString, u32, &mut Window, &mut App)>;
 
+/// Picking a line, or stretching the pick to it when Shift is held.
+pub(crate) type PickLine = Rc<dyn Fn(u32, bool, &mut Window, &mut App)>;
+
 /// What the sheet's parts do: open a file, open one at a line a search found, open or close a folder, and close the
 /// sheet.
 pub(crate) struct Actions {
@@ -109,6 +151,8 @@ pub(crate) struct Actions {
     pub(crate) open_line: OpenLine,
     pub(crate) folder: OpenFile,
     pub(crate) close: Action,
+    pub(crate) pick: PickLine,
+    pub(crate) add_to_chat: Action,
 }
 
 /// Where the project search stands.
@@ -166,7 +210,7 @@ pub(crate) fn sheet(
                     .flex_col()
                     .child(header(contents.view, open_in, actions))
                     .child(match contents.view {
-                        Some(view) => body(view, style, contents.scroll),
+                        Some(view) => body(view, style, contents.scroll, actions.pick.clone()),
                         None => empty(),
                     }),
             ),
@@ -420,14 +464,14 @@ fn empty() -> AnyElement {
 
 /// The diff or the file: the gutter stays put while the code scrolls sideways under long lines, and both scroll up and
 /// down together.
-fn body(view: &View, style: &CodeStyle, scroll: &ScrollHandle) -> AnyElement {
+fn body(view: &View, style: &CodeStyle, scroll: &ScrollHandle, pick: PickLine) -> AnyElement {
     let columns = match view {
         View::Diff(diff) => diff::body(diff, style),
         View::File {
             lines: Ok(lines),
             found,
             ..
-        } => file(lines, *found, style),
+        } => file(lines, (*found, view.picked()), style, pick),
         View::File {
             lines: Err(error), ..
         } => {
@@ -454,13 +498,13 @@ fn header(view: Option<&View>, open_in: Entity<OpenIn>, actions: &Actions) -> im
         .border_b_1()
         .border_color(theme::ink(0.06))
         .text_size(px(12.5))
-        .children(view.map(|view| title(view, open_in)))
+        .children(view.map(|view| title(view, open_in, actions)))
         .when(view.is_none(), |header| header.child(div().flex_1()))
         .child(icon_button("close-sheet", Icon::X).on_click(move |_, window, cx| close(window, cx)))
 }
 
 /// The file's name and its changes, and the button that opens it in an editor.
-fn title(view: &View, open_in: Entity<OpenIn>) -> Div {
+fn title(view: &View, open_in: Entity<OpenIn>, actions: &Actions) -> Div {
     let path = view.path();
     let (folder, file) = path.rsplit_once('/').unwrap_or(("", &path));
     let (folder, file) = (folder.to_owned(), file.to_owned());
@@ -499,7 +543,36 @@ fn title(view: &View, open_in: Entity<OpenIn>) -> Div {
             ),
         })
         .child(div().flex_1())
+        .children(
+            view.picked()
+                .map(|lines| add_to_chat(lines, actions.add_to_chat.clone())),
+        )
         .child(open_in)
+}
+
+/// The button that sends the picked lines to the composer as a chip.
+fn add_to_chat((first, last): (u32, u32), add: Action) -> impl IntoElement {
+    let lines = if first == last {
+        format!("Line {first}")
+    } else {
+        format!("Lines {first}-{last}")
+    };
+    div()
+        .id("add-to-chat")
+        .h(px(BUTTON))
+        .px(px(10.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(7.))
+        .bg(theme::on_glass())
+        .text_color(theme::text())
+        .hover(|style| style.bg(theme::hover()))
+        .on_click(move |_, window, cx| add(window, cx))
+        .child(Icon::PLUS.render(12., theme::text_muted()))
+        .child("Add to chat")
+        .child(div().text_color(theme::text_faint()).child(lines))
 }
 
 fn icon_button(id: &'static str, icon: Icon) -> Stateful<Div> {
@@ -515,26 +588,42 @@ fn icon_button(id: &'static str, icon: Icon) -> Stateful<Div> {
         .child(icon.render(14., theme::text_muted()))
 }
 
-/// The whole file, numbered and colored, with the line a search found picked out.
-fn file(lines: &[SharedString], found: Option<u32>, style: &CodeStyle) -> Columns {
+/// The whole file, numbered and colored, with the line a search found and the lines picked for the chat picked out.
+/// A click on a line's number picks it, and Shift+click stretches the pick.
+fn file(
+    lines: &[SharedString],
+    (found, picked): (Option<u32>, Option<(u32, u32)>),
+    style: &CodeStyle,
+    pick: PickLine,
+) -> Columns {
     let height = px(style.line_height());
     lines
         .iter()
         .enumerate()
         .fold(Columns::new(style), |columns, (index, line)| {
-            let is_found = found == Some(index as u32 + 1);
+            let number = index as u32 + 1;
+            let wash = if picked.is_some_and(|(first, last)| (first..=last).contains(&number)) {
+                Some(theme::with_alpha(theme::accent(), 0.16))
+            } else {
+                (found == Some(number)).then(|| rgba(FOUND_LINE))
+            };
+            let pick = pick.clone();
             columns.row(
                 div()
                     .h(height)
                     .flex()
                     .items_center()
-                    .when(is_found, |gutter| gutter.bg(rgba(FOUND_LINE)))
-                    .child(diff::line_number(Some(index as u32 + 1), style)),
+                    .cursor_pointer()
+                    .when_some(wash, |gutter, wash| gutter.bg(wash))
+                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        pick(number, event.modifiers.shift, window, cx);
+                    })
+                    .child(diff::line_number(Some(number), style)),
                 div()
                     .h(height)
                     .flex()
                     .items_center()
-                    .when(is_found, |code| code.bg(rgba(FOUND_LINE)))
+                    .when_some(wash, |code, wash| code.bg(wash))
                     .pl(px(12.))
                     .pr(px(16.))
                     .text_color(style.plain)
@@ -681,5 +770,28 @@ impl OpenIn {
                         .children(items),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picked_lines_become_one_reference_in_order_and_the_pick_clears() {
+        let project = tempfile::tempdir().unwrap();
+        fs::write(project.path().join("main.rs"), "a\nb\nc\nd\ne\n").unwrap();
+        let mut view = View::open("main.rs".into(), None, None, project.path());
+        view.pick(4, false);
+        view.pick(2, true);
+        assert_eq!(view.picked(), Some((2, 4)), "Shift+click above the pick");
+        assert_eq!(view.take_picked(), Some("main.rs:2-4".into()));
+        assert_eq!(view.picked(), None);
+        view.pick(3, true);
+        assert_eq!(
+            view.take_picked(),
+            Some("main.rs:3".into()),
+            "Shift+click with no pick picks one line"
+        );
     }
 }

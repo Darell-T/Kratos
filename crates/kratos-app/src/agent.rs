@@ -9,9 +9,12 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use kratos_protocol::ApprovalDecision;
+
 use crate::{
     assets::Icon,
     diff::{self, Diff},
+    live::{End, Live, Part},
     markdown::{self, Scope},
     theme,
     working::working,
@@ -30,6 +33,8 @@ pub(crate) enum Tool {
     Search,
     Read,
     Edit(&'static Diff),
+    /// Files a live turn changed, with no diff kept here.
+    Changed,
     Run,
 }
 
@@ -39,7 +44,7 @@ impl Tool {
         match self {
             Self::Search => ("Searching", "Searched"),
             Self::Read => ("Reading", "Read"),
-            Self::Edit(_) => ("Editing", "Edited"),
+            Self::Edit(_) | Self::Changed => ("Editing", "Edited"),
             Self::Run => ("Running", "Ran"),
         }
     }
@@ -48,7 +53,7 @@ impl Tool {
         match self {
             Self::Search => Icon::SEARCH,
             Self::Read => Icon::FILE,
-            Self::Edit(_) => Icon::PEN,
+            Self::Edit(_) | Self::Changed => Icon::PEN,
             Self::Run => Icon::TERMINAL,
         }
     }
@@ -101,14 +106,14 @@ impl Step {
             } => Shown::Call {
                 step: index,
                 tool,
-                target,
+                target: target.into(),
                 done,
-                output,
+                output: output.into(),
             },
-            Self::Say(text) => Shown::Text(prefix(text, played as usize * CHARS_PER_TICK)),
+            Self::Say(text) => Shown::Text(prefix(text, played as usize * CHARS_PER_TICK).into()),
             Self::Ask { command, reason } => Shown::Ask {
-                command,
-                reason,
+                command: command.into(),
+                reason: reason.into(),
                 answer: None,
             },
         }
@@ -255,16 +260,16 @@ enum Shown {
     Call {
         step: usize,
         tool: Tool,
-        target: &'static str,
+        target: SharedString,
         done: bool,
-        output: &'static str,
+        output: SharedString,
     },
     Ask {
-        command: &'static str,
-        reason: &'static str,
+        command: SharedString,
+        reason: SharedString,
         answer: Option<Answer>,
     },
-    Text(&'static str),
+    Text(SharedString),
 }
 
 impl Shown {
@@ -298,11 +303,13 @@ pub(crate) struct Turn {
     answers: Vec<Answer>,
     /// Commands the thread runs without asking: all of them under Yolo, or the ones always allowed.
     pub(crate) allow_all: bool,
-    pub(crate) allowed: Vec<&'static str>,
+    pub(crate) allowed: Vec<SharedString>,
     /// The tool calls whose output is open.
     open: Vec<usize>,
     /// The runs of steps folded to their summary, by the place of their first step.
     folded: Vec<usize>,
+    /// What the engine reported, for a turn it runs. Such a turn has no steps of its own.
+    pub(crate) live: Option<Live>,
 }
 
 impl Turn {
@@ -316,7 +323,15 @@ impl Turn {
             allowed: Vec::new(),
             open: Vec::new(),
             folded: Vec::new(),
+            live: None,
         }
+    }
+
+    /// A turn the engine runs, filled in as it reports.
+    pub(crate) fn live() -> Self {
+        let mut turn = Self::new(&[]);
+        turn.live = Some(Live::new());
+        turn
     }
 
     /// A turn that has played to its end, with every command it asks to run allowed.
@@ -329,7 +344,7 @@ impl Turn {
 
     /// Whether a command runs without a card.
     fn skips(&self, command: &str) -> bool {
-        self.allow_all || self.allowed.contains(&command)
+        self.allow_all || self.allowed.iter().any(|allowed| allowed == command)
     }
 
     /// Where the turn stands when it rests on a step that has not finished: stopped, if you stopped it.
@@ -343,6 +358,9 @@ impl Turn {
 
     /// The steps that have started, each as far as it has got, and where the turn stands.
     fn progress(&self) -> (Vec<Shown>, Status) {
+        if let Some(live) = &self.live {
+            return live_progress(live, self.stopped);
+        }
         let mut left = self.tick;
         let mut asked = 0;
         let mut shown = Vec::new();
@@ -355,8 +373,8 @@ impl Turn {
                 }
                 asked += 1;
                 shown.push(Shown::Ask {
-                    command,
-                    reason,
+                    command: command.into(),
+                    reason: reason.into(),
                     answer,
                 });
                 match answer {
@@ -386,6 +404,9 @@ impl Turn {
 
     /// Moves the turn on one tick. Says whether it is still working.
     pub(crate) fn advance(&mut self) -> bool {
+        if self.live.is_some() {
+            return self.is_working();
+        }
         if self.is_working() {
             self.tick += 1;
         }
@@ -449,7 +470,7 @@ impl Turn {
 
     /// Everything the agent said, as one piece of text to copy.
     pub(crate) fn text(&self) -> String {
-        let said: Vec<&str> = self
+        let said: Vec<SharedString> = self
             .progress()
             .0
             .into_iter()
@@ -459,6 +480,118 @@ impl Turn {
             })
             .collect();
         said.join("\n\n")
+    }
+}
+
+/// A live turn's parts as steps, and where it stands. Before the agent shows anything it is thinking.
+fn live_progress(live: &Live, stopped: bool) -> (Vec<Shown>, Status) {
+    let mut shown: Vec<Shown> = live
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(step, part)| part_row(step, part))
+        .collect();
+    let status = match &live.end {
+        Some(End::Done | End::Failed) => Status::Done,
+        Some(End::Stopped) => Status::Stopped,
+        None if stopped => Status::Stopped,
+        None if live.waiting() => Status::Waiting,
+        None => Status::Working,
+    };
+    if shown.is_empty() && status == Status::Working {
+        let seconds = live.started.elapsed().as_secs().max(1);
+        shown.push(Shown::Thinking {
+            seconds: u32::try_from(seconds).unwrap_or(u32::MAX),
+            done: false,
+        });
+    }
+    (shown, status)
+}
+
+/// How one part of a live turn shows: as text, a tool's row, or a request to approve.
+fn part_row(step: usize, part: &Part) -> Shown {
+    match part {
+        Part::Reply { text, .. } => Shown::Text(text.clone()),
+        Part::Command {
+            command,
+            output,
+            done,
+            ..
+        } => Shown::Call {
+            step,
+            tool: Tool::Run,
+            target: command.clone(),
+            done: *done,
+            output: output.clone(),
+        },
+        Part::Changes { files, done, .. } => Shown::Call {
+            step,
+            tool: Tool::Changed,
+            target: files.clone(),
+            done: *done,
+            output: SharedString::default(),
+        },
+        Part::Ask {
+            command,
+            reason,
+            decided,
+            ..
+        } => Shown::Ask {
+            command: command.clone(),
+            reason: reason.clone(),
+            answer: decided.map(Answer::from),
+        },
+        Part::Used { tool, .. } => Shown::Call {
+            step,
+            tool: tool_named(tool),
+            // The engine keeps no path or command for these yet, so a known kind says only its verb.
+            target: if tool_named(tool) == Tool::Run {
+                tool.clone()
+            } else {
+                SharedString::default()
+            },
+            done: true,
+            output: SharedString::default(),
+        },
+        Part::Trouble(said) => Shown::Text(format!("> {said}").into()),
+    }
+}
+
+impl From<ApprovalDecision> for Answer {
+    fn from(decision: ApprovalDecision) -> Self {
+        match decision {
+            ApprovalDecision::Accept => Self::Allow,
+            ApprovalDecision::AcceptForSession => Self::AlwaysAllow,
+            ApprovalDecision::Decline | ApprovalDecision::Cancel => Self::Deny,
+        }
+    }
+}
+
+/// The kind of row a tool the provider names gets.
+fn tool_named(name: &str) -> Tool {
+    match name {
+        "Read" | "NotebookRead" => Tool::Read,
+        "Grep" | "Glob" | "WebSearch" | "WebFetch" => Tool::Search,
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => Tool::Changed,
+        _ => Tool::Run,
+    }
+}
+
+impl Turn {
+    /// The request a live turn waits on, to send the user's answer to the engine.
+    pub(crate) fn live_request(&self) -> Option<kratos_protocol::ApprovalId> {
+        self.live
+            .as_ref()?
+            .parts
+            .iter()
+            .find_map(|part| match part {
+                Part::Ask {
+                    approval,
+                    decided: None,
+                    ..
+                } => Some(approval.clone()),
+                _ => None,
+            })
     }
 }
 
@@ -593,7 +726,7 @@ fn part(
         } => ask(command, reason, answer, (entry, index), scope.act),
         Shown::Text(text) => div()
             .py(px(4.))
-            .child(markdown::render(text, (entry, index), scope))
+            .child(markdown::render(&text, (entry, index), scope))
             .into_any_element(),
     }
 }
@@ -757,11 +890,11 @@ fn thinking(seconds: u32, done: bool, color: Rgba) -> impl IntoElement {
 /// A tool call as it shows.
 struct Call {
     tool: Tool,
-    target: &'static str,
+    target: SharedString,
     done: bool,
     /// Whether the turn is still working, so an unfinished call is running rather than stopped.
     moving: bool,
-    output: &'static str,
+    output: SharedString,
     open: bool,
     /// The agent's color, for the working ring.
     color: Rgba,
@@ -792,14 +925,14 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
         .font_family(theme::MONO_FONT)
         .text_size(px(12.5))
         .text_color(theme::text_soft())
-        .child(target)
+        .child(target.clone())
         .when(is_file, |name| {
             let act = act.clone();
             name.cursor_pointer()
                 .hover(|style| style.text_color(theme::text()).underline())
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    act(entry, Act::Open(target.into()), window, cx);
+                    act(entry, Act::Open(target.clone()), window, cx);
                 })
         });
     let edit = match tool {
@@ -837,7 +970,7 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
 }
 
 /// What a tool gave back, in a quiet scrolling block under its row.
-fn output_block(output: &'static str, (entry, step): (usize, usize)) -> impl IntoElement {
+fn output_block(output: SharedString, (entry, step): (usize, usize)) -> impl IntoElement {
     div().pl(px(22.)).child(
         div()
             .id((SharedString::from(format!("output-{entry}")), step))
@@ -856,7 +989,7 @@ fn output_block(output: &'static str, (entry, step): (usize, usize)) -> impl Int
             .children(
                 output
                     .lines()
-                    .map(|line| div().whitespace_nowrap().child(line)),
+                    .map(|line| div().whitespace_nowrap().child(line.to_owned())),
             ),
     )
 }
@@ -864,8 +997,8 @@ fn output_block(output: &'static str, (entry, step): (usize, usize)) -> impl Int
 /// A command the agent asks to run: a card with the command and the choices while it waits, then a quiet row saying
 /// what you chose.
 fn ask(
-    command: &'static str,
-    reason: &'static str,
+    command: SharedString,
+    reason: SharedString,
     answer: Option<Answer>,
     (entry, index): (usize, usize),
     act: &OnAct,
@@ -1050,9 +1183,9 @@ mod tests {
                 Shown::Call {
                     step: 1,
                     tool: Tool::Run,
-                    target: "cargo test",
+                    target: "cargo test".into(),
                     done: false,
-                    output: "ok",
+                    output: "ok".into(),
                 },
             ]
         );
@@ -1060,7 +1193,7 @@ mod tests {
 
     #[test]
     fn the_reply_arrives_a_few_characters_a_tick() {
-        assert_eq!(at(62)[2], Shown::Text("Tests pa"));
+        assert_eq!(at(62)[2], Shown::Text("Tests pa".into()));
     }
 
     #[test]
@@ -1068,7 +1201,7 @@ mod tests {
         let mut turn = Turn::new(STEPS);
         while turn.advance() {}
         assert_eq!(turn.status(), Status::Done);
-        assert_eq!(turn.progress().0[2], Shown::Text("Tests pass."));
+        assert_eq!(turn.progress().0[2], Shown::Text("Tests pass.".into()));
         assert!(!turn.advance(), "a finished turn stays finished");
     }
 
