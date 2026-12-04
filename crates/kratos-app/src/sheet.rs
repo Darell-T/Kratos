@@ -426,13 +426,15 @@ fn list_row(id: impl Into<gpui::ElementId>, selected: bool) -> Stateful<Div> {
         .cursor_pointer()
 }
 
-/// A name that ends short of the row's end rather than running past it.
+/// A name that ends short of the row's end rather than running past it. It gives way in the middle, so a cut name
+/// still shows its extension.
 fn name(text: SharedString) -> Div {
     div()
         .flex_1()
         .min_w_0()
         .overflow_hidden()
         .whitespace_nowrap()
+        .text_ellipsis_middle()
         .child(text)
 }
 
@@ -527,6 +529,7 @@ fn title(view: &View, open_in: Entity<OpenIn>, actions: &Actions) -> Div {
                         div()
                             .min_w_0()
                             .overflow_hidden()
+                            .text_ellipsis_start()
                             .text_color(theme::text_muted())
                             .child(format!("{folder}/")),
                     )

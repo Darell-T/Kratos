@@ -73,51 +73,58 @@ pub(crate) fn sidebar(contents: Contents, act: OnSide) -> impl IntoElement {
         let act = act.clone();
         nav_item(icon, label, hint(hint_text))
             .id(label)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::hover()))
             .on_click(move |_, window, cx| act(what, window, cx))
     };
-    div().w(px(WIDTH)).flex_none().flex().child(
-        div()
-            .flex_1()
-            // Without this a long thread name widens the sidebar past its column instead of being cut short.
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .p(px(6.))
-            .child(nav(
-                Icon::PEN,
-                "New thread",
-                keys::label("New thread"),
-                SideAct::NewThread,
-            ))
-            .child(nav(
-                Icon::SEARCH,
-                "Search",
-                keys::label("Search threads, files and actions"),
-                SideAct::Search,
-            ))
-            .child(nav(
-                Icon::PULL_REQUEST,
-                "Pull requests",
-                "",
-                SideAct::Go(Place::PullRequests),
-            ))
-            .child(nav_item(Icon::USERS, "Teams", hint("Soon")))
-            .child(
-                div()
-                    .id("threads")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .when(!pinned.is_empty(), |threads| {
-                        threads
-                            .child(heading("Pinned", None))
-                            .children(list(pinned))
-                    })
-                    .child(heading("Threads", Some(contents.project.clone())))
-                    .children(list(rest)),
-            )
-            .child(machine_footer(act.clone())),
-    )
+    div()
+        .w(px(WIDTH))
+        .flex_none()
+        .flex()
+        .bg(theme::rail())
+        .child(
+            div()
+                .flex_1()
+                // Without this a long thread name widens the sidebar past its column instead of being cut short.
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .p(px(6.))
+                .child(nav(
+                    Icon::PEN,
+                    "New thread",
+                    keys::label("New thread"),
+                    SideAct::NewThread,
+                ))
+                .child(nav(
+                    Icon::SEARCH,
+                    "Search",
+                    keys::label("Search threads, files and actions"),
+                    SideAct::Search,
+                ))
+                .child(nav(
+                    Icon::PULL_REQUEST,
+                    "Pull requests",
+                    "",
+                    SideAct::Go(Place::PullRequests),
+                ))
+                .child(nav_item(Icon::USERS, "Teams", hint("Soon")).opacity(0.55))
+                .child(
+                    div()
+                        .id("threads")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .when(!pinned.is_empty(), |threads| {
+                            threads
+                                .child(heading("Pinned", None))
+                                .children(list(pinned))
+                        })
+                        .child(heading("Threads", Some(contents.project.clone())))
+                        .children(list(rest)),
+                )
+                .child(machine_footer(act.clone())),
+        )
 }
 
 fn heading(text: &'static str, trailing: Option<SharedString>) -> Div {
@@ -156,7 +163,6 @@ fn row() -> Div {
         .px(px(10.))
         .rounded(px(7.))
         .text_color(theme::text_soft())
-        .hover(|style| style.bg(theme::hover()))
 }
 
 fn nav_item(icon: Icon, label: &'static str, trailing: Div) -> Div {
@@ -204,6 +210,7 @@ fn thread_row(thread: &Row, contents: &Contents, act: &OnSide) -> AnyElement {
                 .id(("thread", id as usize))
                 .group(group.clone())
                 .cursor_pointer()
+                .hover(|style| style.bg(theme::hover()))
                 .when(thread.current || menu_open, |row| row.bg(theme::hover()))
                 .when(thread.current || thread.needs_you, |row| {
                     row.text_color(theme::text())

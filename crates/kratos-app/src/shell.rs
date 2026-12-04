@@ -166,6 +166,8 @@ pub(crate) struct Shell {
     theme_choice: ThemeChoice,
     system_appearance: theme::Appearance,
     _appearance_watch: Subscription,
+    /// What the system was last told to show behind the window, so it is told again only when the glass changes.
+    backdrop: Option<gpui::WindowBackgroundAppearance>,
 }
 
 /// A pane edge that can be dragged.
@@ -404,6 +406,7 @@ impl Shell {
             theme_choice,
             system_appearance: appearance_of(window.appearance()),
             _appearance_watch: appearance_watch,
+            backdrop: None,
         };
         shell.apply_theme(cx);
         shell.find_engine(cx);
@@ -2145,6 +2148,11 @@ impl Focusable for Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let backdrop = theme::backdrop();
+        if self.backdrop != Some(backdrop) {
+            window.set_background_appearance(backdrop);
+            self.backdrop = Some(backdrop);
+        }
         self.sync_pickers(cx);
         self.sync_pulls_in_tabs(cx);
         self.remember(cx);
@@ -2444,7 +2452,7 @@ fn main_panel(
         .border_1()
         .border_color(theme::glass_rim())
         .bg(if solid {
-            theme::window()
+            theme::backing()
         } else {
             theme::glass()
         })

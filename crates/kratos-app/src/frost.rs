@@ -5,6 +5,8 @@ use gpui::{
     IntoElement, LayoutId, Pixels, Window, px,
 };
 
+use crate::theme;
+
 /// How far every frosted surface blurs what is behind it, Zeron's on zui.
 const BLUR: f32 = 16.;
 
@@ -69,7 +71,9 @@ impl Element for Frosted {
         // One layer for the blur and everything on it, so the surface's own fill, border and text always draw after
         // the blur and are never blurred with the wallpaper.
         window.paint_layer(bounds, |window| {
-            window.paint_backdrop_blur(bounds, Corners::all(px(self.corner_radius)), px(BLUR));
+            if theme::blurs() {
+                window.paint_backdrop_blur(bounds, Corners::all(px(self.corner_radius)), px(BLUR));
+            }
             self.child.paint(window, cx);
         });
     }

@@ -922,6 +922,9 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
     let is_file = matches!(tool, Tool::Read | Tool::Edit(_));
     let name = div()
         .id((SharedString::from(format!("target-{entry}")), step))
+        .debug_selector(|| format!("target-{entry}-{step}"))
+        .min_w_0()
+        .truncate()
         .font_family(theme::MONO_FONT)
         .text_size(px(12.5))
         .text_color(theme::text_soft())
@@ -1100,6 +1103,8 @@ fn ask(
 
 #[cfg(test)]
 mod tests {
+    use gpui::{Context, Render, TestAppContext};
+
     use super::*;
 
     const STEPS: &[Step] = &[
@@ -1259,5 +1264,45 @@ mod tests {
         let turn = Turn::finished(ASKS);
         assert_eq!(turn.status(), Status::Done);
         assert_eq!(turn.text(), "Cleared.");
+    }
+
+    /// A finished command in a column narrower than the command.
+    struct NarrowCall;
+
+    impl Render for NarrowCall {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let act: OnAct = Rc::new(|_: usize, _: Act, _: &mut Window, _: &mut App| {});
+            let row = call(
+                Call {
+                    tool: Tool::Run,
+                    target: "cargo test -p kratos-app --all-targets -- --nocapture settings_page"
+                        .into(),
+                    done: true,
+                    moving: false,
+                    output: SharedString::default(),
+                    open: false,
+                    color: theme::accent(),
+                },
+                (0, 0),
+                &act,
+            );
+            div().w(px(320.)).child(row)
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_command_stays_on_its_row_and_is_cut_short(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| NarrowCall);
+        let name = cx.debug_bounds("target-0-0").expect("the command is drawn");
+        assert!(
+            name.size.height <= px(ROW_HEIGHT),
+            "the command takes {:?}, taller than its row",
+            name.size.height
+        );
+        assert!(
+            name.right() <= px(320.),
+            "the command ends at {:?}",
+            name.right()
+        );
     }
 }
