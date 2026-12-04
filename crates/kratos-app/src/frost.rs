@@ -5,19 +5,20 @@ use gpui::{
     IntoElement, LayoutId, Pixels, Window, px,
 };
 
-/// Frosts `child`, whose corners are rounded by `corner_radius`, blurring what is behind it by `blur`. The child should
-/// have a translucent fill, or the blur beneath it does not show.
-pub(crate) fn frosted(corner_radius: f32, blur: f32, child: impl IntoElement) -> Frosted {
+/// How far every frosted surface blurs what is behind it, Zeron's on zui.
+const BLUR: f32 = 16.;
+
+/// Frosts `child`, whose corners are rounded by `corner_radius`, blurring what is behind it. The child should have a
+/// translucent fill, such as `theme::floating()` or `theme::card()`, or the blur beneath it does not show.
+pub(crate) fn frosted(corner_radius: f32, child: impl IntoElement) -> Frosted {
     Frosted {
         corner_radius,
-        blur,
         child: child.into_any_element(),
     }
 }
 
 pub(crate) struct Frosted {
     corner_radius: f32,
-    blur: f32,
     child: AnyElement,
 }
 
@@ -68,7 +69,7 @@ impl Element for Frosted {
         // One layer for the blur and everything on it, so the surface's own fill, border and text always draw after
         // the blur and are never blurred with the wallpaper.
         window.paint_layer(bounds, |window| {
-            window.paint_backdrop_blur(bounds, Corners::all(px(self.corner_radius)), px(self.blur));
+            window.paint_backdrop_blur(bounds, Corners::all(px(self.corner_radius)), px(BLUR));
             self.child.paint(window, cx);
         });
     }

@@ -82,7 +82,7 @@ impl View {
 
     pub(crate) fn path(&self) -> SharedString {
         match self {
-            Self::Diff(diff) => diff.path.into(),
+            Self::Diff(diff) => diff.path.to_string().into(),
             Self::File { path, .. } => path.clone(),
         }
     }
@@ -142,14 +142,13 @@ pub(crate) fn sheet(
     let selected = contents.view.map(View::path);
     frosted(
         RADIUS,
-        32.,
         div()
             .size_full()
             .flex()
             .rounded(px(RADIUS))
             .border_1()
             .border_color(theme::glass_rim())
-            .bg(style.surface.unwrap_or(theme::surface(0.93).into()))
+            .bg(style.surface.unwrap_or(theme::floating().into()))
             .shadow(vec![gpui::BoxShadow {
                 color: gpui::Hsla::black().opacity(0.4),
                 offset: point(px(0.), px(18.)),
@@ -440,31 +439,7 @@ fn body(view: &View, style: &CodeStyle, scroll: &ScrollHandle) -> AnyElement {
                 .into_any_element();
         }
     };
-    // Each scroll area moves only along its own axis, so a sideways flick never scrolls the page and the reverse.
-    let mut code = div()
-        .id("sheet-code")
-        .flex_1()
-        .min_w_0()
-        // A row, so the code column takes the width of its longest line.
-        .flex()
-        .overflow_x_scroll()
-        .child(columns.code.flex_none().min_w_full());
-    code.style().restrict_scroll_to_axis = Some(true);
-    let mut page = div()
-        .id("sheet-body")
-        .track_scroll(scroll)
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .child(
-            div()
-                .flex()
-                .py(px(8.))
-                .child(columns.gutter.flex_none())
-                .child(code),
-        );
-    page.style().restrict_scroll_to_axis = Some(true);
-    page.into_any_element()
+    columns.scrolling(scroll).into_any_element()
 }
 
 fn header(view: Option<&View>, open_in: Entity<OpenIn>, actions: &Actions) -> impl IntoElement {

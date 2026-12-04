@@ -927,7 +927,7 @@ fn ask(
         .rounded(px(12.))
         .border_1()
         .border_color(theme::ink(0.12))
-        .bg(theme::surface(0.8))
+        .bg(theme::card())
         .child(
             div()
                 .flex()

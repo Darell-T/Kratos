@@ -243,7 +243,6 @@ pub(crate) fn usage_color(used: f32) -> Hsla {
 fn panel() -> impl IntoElement {
     frosted(
         14.,
-        28.,
         div()
             .w(px(PANEL_WIDTH))
             .flex()
@@ -253,7 +252,7 @@ fn panel() -> impl IntoElement {
             .rounded(px(14.))
             .border_1()
             .border_color(theme::glass_rim())
-            .bg(theme::surface(0.9))
+            .bg(theme::floating())
             .shadow(vec![gpui::BoxShadow {
                 color: gpui::Hsla::black().opacity(0.45),
                 offset: point(px(0.), px(14.)),

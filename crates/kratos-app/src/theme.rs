@@ -130,26 +130,54 @@ pub(crate) fn window() -> Rgba {
     current().background
 }
 
-/// How opaque a see-through fill of `alpha` is drawn: fully when the glass is off. On a light theme the fill lets
-/// through less of the desktop, or a dark desktop behind turns it gray.
-fn opacity(alpha: f32, appearance: Appearance, glass: Glass) -> f32 {
-    match (glass, appearance) {
-        (Glass::Solid, _) => 1.,
-        (Glass::SeeThrough, Appearance::Dark) => alpha,
-        (Glass::SeeThrough, Appearance::Light) => alpha + (1. - alpha) * 0.4,
+// How much of the blur each kind of glass covers, from Zeron's frosted glass on zui: the window's tint over the
+// desktop the system blurs, the main panel's over that tint, and the tints of floating and in-panel cards over the
+// blur they paint.
+const WINDOW_TINT: f32 = 0.8;
+const PANEL_TINT: f32 = 0.4;
+const FLOATING_TINT: f32 = 0.5;
+const CARD_TINT: f32 = 0.4;
+
+fn see_through(color: Rgba, alpha: f32) -> Rgba {
+    match GLASS.get() {
+        Glass::Solid => opaque(color),
+        Glass::SeeThrough => with_alpha(color, alpha),
     }
 }
 
-fn see_through(color: Rgba, alpha: f32) -> Rgba {
-    with_alpha(color, opacity(alpha, current().appearance, GLASS.get()))
+/// `color` covering at least `alpha` of the glass, and more when that leaves the text hard to read over the worst
+/// desktop for the theme: white behind a dark theme, black behind a light one.
+fn legible(color: Rgba, alpha: f32) -> Rgba {
+    let palette = current();
+    let worst = palette.ink(1.);
+    let covering = (0..=20)
+        .map(|step| alpha + (1. - alpha) * step as f32 / 20.)
+        .find(|&cover| {
+            let under = mix(worst, color, cover);
+            contrast(palette.text, under) >= 4.5 && contrast(palette.text_muted, under) >= 3.
+        })
+        .unwrap_or(1.);
+    see_through(color, covering)
 }
 
+/// The window's tint over the desktop the system blurs behind it, which the title bar and the sidebar sit on.
 pub(crate) fn chrome_glass() -> Rgba {
-    see_through(current().background, 0.4)
+    legible(current().background, WINDOW_TINT)
 }
 
+/// The main panel's tint, over the window's.
 pub(crate) fn glass() -> Rgba {
-    see_through(current().panel, 0.35)
+    see_through(current().panel, PANEL_TINT)
+}
+
+/// The fill of a floating card (a menu, the palette, a popover) over the blur it paints.
+pub(crate) fn floating() -> Rgba {
+    legible(current().panel, FLOATING_TINT)
+}
+
+/// The fill of a card inside the main panel over the blur it paints.
+pub(crate) fn card() -> Rgba {
+    legible(current().panel, CARD_TINT)
 }
 
 pub(crate) fn glass_rim() -> Rgba {
@@ -265,6 +293,22 @@ fn opaque(color: Rgba) -> Rgba {
     with_alpha(color, 1.)
 }
 
+/// The WCAG contrast ratio between two opaque colors, from 1 (the same) to 21 (black on white).
+fn contrast(one: Rgba, other: Rgba) -> f32 {
+    let luminance = |color: Rgba| {
+        let linear = |channel: f32| {
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    };
+    let (one, other) = (luminance(one), luminance(other));
+    (one.max(other) + 0.05) / (one.min(other) + 0.05)
+}
+
 /// `from` moved `amount` of the way to `to`.
 pub(crate) fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
     let step = |a: f32, b: f32| a + (b - a) * amount;
@@ -287,14 +331,40 @@ mod tests {
     }
 
     #[test]
-    fn glass_shows_the_desktop_unless_it_is_solid() {
-        let dark = opacity(0.35, Appearance::Dark, Glass::SeeThrough);
-        let light = opacity(0.35, Appearance::Light, Glass::SeeThrough);
-        assert!(light > dark, "light {light} hides more than dark {dark}");
-        assert!(light < 1., "light is still glass");
-        for appearance in [Appearance::Dark, Appearance::Light] {
-            assert_eq!(opacity(0.35, appearance, Glass::Solid), 1.);
+    fn the_window_glass_shows_the_desktop_yet_keeps_text_readable_over_any_desktop() {
+        for palette in [Palette::KRATOS_DARK, Palette::KRATOS_LIGHT] {
+            set(palette, Glass::SeeThrough);
+            let tint = chrome_glass();
+            assert!(
+                (WINDOW_TINT..1.).contains(&tint.a),
+                "{:?} glass covers {}",
+                palette.appearance,
+                tint.a
+            );
+            let worst = mix(palette.ink(1.), opaque(tint), tint.a);
+            assert!(contrast(palette.text, worst) >= 4.5);
+            assert!(contrast(palette.text_muted, worst) >= 3.);
+            set(palette, Glass::Solid);
+            assert_eq!(chrome_glass().a, 1., "solid glass hides the desktop");
         }
+        set(Palette::KRATOS_DARK, Glass::SeeThrough);
+    }
+
+    #[test]
+    fn glass_covers_more_where_its_text_would_wash_out() {
+        let washed = Palette {
+            text_muted: hex(0x3A3A3A),
+            ..Palette::KRATOS_DARK
+        };
+        set(washed, Glass::SeeThrough);
+        assert!(card().a > CARD_TINT, "card covers {}", card().a);
+        set(Palette::KRATOS_DARK, Glass::SeeThrough);
+    }
+
+    #[test]
+    fn contrast_runs_from_one_for_a_color_with_itself_to_twenty_one_for_black_on_white() {
+        assert!((contrast(hex(0x777777), hex(0x777777)) - 1.).abs() < 1e-4);
+        assert!((contrast(hex(0x000000), hex(0xFFFFFF)) - 21.).abs() < 1e-3);
     }
 
     #[test]

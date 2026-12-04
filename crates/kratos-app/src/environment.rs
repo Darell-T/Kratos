@@ -231,7 +231,7 @@ impl Render for Environment {
             .rounded(px(TRAY_RADIUS))
             .border_1()
             .border_color(theme::ink(0.1))
-            .bg(theme::surface(0.72))
+            .bg(theme::card())
             .text_size(px(12.))
             .text_color(theme::text_soft())
             // In a narrow tray the folder's name is cut short, so the machine and worktree stay whole.

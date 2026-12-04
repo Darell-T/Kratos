@@ -173,7 +173,6 @@ pub(crate) fn render(
         .on_mouse_down(MouseButton::Left, move |_, window, cx| close(window, cx))
         .child(frosted(
             14.,
-            32.,
             div()
                 .id("palette")
                 .occlude()
@@ -183,7 +182,7 @@ pub(crate) fn render(
                 .rounded(px(14.))
                 .border_1()
                 .border_color(theme::glass_rim())
-                .bg(theme::surface(0.94))
+                .bg(theme::floating())
                 .shadow(vec![gpui::BoxShadow {
                     color: gpui::Hsla::black().opacity(0.5),
                     offset: gpui::point(px(0.), px(24.)),

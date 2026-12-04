@@ -578,7 +578,7 @@ fn section(title: &'static str, detail: &'static str, rows: Vec<AnyElement>) -> 
                 .rounded(px(12.))
                 .border_1()
                 .border_color(theme::glass_rim())
-                .bg(theme::surface(0.6))
+                .bg(theme::card())
                 .text_size(px(13.))
                 .children(rows),
         )

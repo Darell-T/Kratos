@@ -30,8 +30,6 @@ const MESSAGE_SIZE: f32 = 15.;
 const LINE_HEIGHT: f32 = 22.5;
 const CONTROL: f32 = 32.;
 const GAP: f32 = 10.;
-/// How strongly the glass blurs the wallpaper behind it.
-const BLUR: f32 = 28.;
 const TRAY_RADIUS: f32 = RADIUS - 4.;
 /// How far the tray is inset from each side of the surface, so it reads as tucked under it.
 const TRAY_INSET: f32 = 14.;
@@ -85,11 +83,12 @@ pub(crate) fn composer(
     div()
         .flex()
         .flex_col_reverse()
-        .child(div().px(px(TRAY_INSET)).mt(px(-TRAY_RADIUS)).child(frosted(
-            TRAY_RADIUS,
-            BLUR,
-            environment,
-        )))
+        .child(
+            div()
+                .px(px(TRAY_INSET))
+                .mt(px(-TRAY_RADIUS))
+                .child(frosted(TRAY_RADIUS, environment)),
+        )
         .child(surface(message, controls))
 }
 
@@ -97,7 +96,6 @@ fn surface(message: &Entity<TextareaState>, controls: Controls) -> impl IntoElem
     let state = controls.state;
     frosted(
         RADIUS,
-        BLUR,
         div()
             .flex()
             .flex_col()
@@ -270,7 +268,6 @@ pub(crate) fn reply_composer(
         })
         .child(frosted(
             CAPSULE / 2.,
-            BLUR,
             div()
                 .w_full()
                 .min_h(px(CAPSULE))

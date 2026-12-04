@@ -11,7 +11,13 @@ use gpui::{
 };
 use gpui_base::{Textarea, input::TextareaState};
 
-use crate::{assets::Icon, keys, menu, spiral::spiral, theme, threads::ThreadId};
+use crate::{
+    assets::Icon,
+    keys, menu,
+    spiral::spiral,
+    theme,
+    threads::{Place, ThreadId},
+};
 
 pub(crate) const WIDTH: f32 = 248.;
 
@@ -34,8 +40,8 @@ pub(crate) struct Row {
 pub(crate) enum SideAct {
     NewThread,
     Search,
-    Settings,
-    Open(ThreadId),
+    /// Go to a place: a thread, Settings, or Pull requests.
+    Go(Place),
     /// Open or close a thread's menu.
     Menu(ThreadId),
     CloseMenu,
@@ -77,9 +83,6 @@ pub(crate) fn sidebar(contents: Contents, act: OnSide) -> impl IntoElement {
             .flex()
             .flex_col()
             .p(px(6.))
-            .border_r_1()
-            .border_color(theme::divider())
-            .bg(theme::glass())
             .child(nav(
                 Icon::PEN,
                 "New thread",
@@ -92,7 +95,12 @@ pub(crate) fn sidebar(contents: Contents, act: OnSide) -> impl IntoElement {
                 keys::label("Search threads, files and actions"),
                 SideAct::Search,
             ))
-            .child(nav_item(Icon::PULL_REQUEST, "Pull requests", div()))
+            .child(nav(
+                Icon::PULL_REQUEST,
+                "Pull requests",
+                "",
+                SideAct::Go(Place::PullRequests),
+            ))
             .child(nav_item(Icon::USERS, "Teams", hint("Soon")))
             .child(
                 div()
@@ -200,7 +208,7 @@ fn thread_row(thread: &Row, contents: &Contents, act: &OnSide) -> AnyElement {
                 .when(thread.current || thread.needs_you, |row| {
                     row.text_color(theme::text())
                 })
-                .on_click(move |_, window, cx| open(SideAct::Open(id), window, cx))
+                .on_click(move |_, window, cx| open(SideAct::Go(Place::Thread(id)), window, cx))
                 .child(
                     div()
                         .flex_1()
@@ -333,7 +341,7 @@ fn machine_footer(act: OnSide) -> impl IntoElement {
                 .rounded(px(7.))
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::hover()))
-                .on_click(move |_, window, cx| act(SideAct::Settings, window, cx))
+                .on_click(move |_, window, cx| act(SideAct::Go(Place::Settings), window, cx))
                 .child(Icon::SETTINGS.render(16., theme::text_muted())),
         )
 }

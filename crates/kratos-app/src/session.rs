@@ -70,7 +70,6 @@ pub(crate) fn card(contents: &Contents, actions: &Actions) -> impl IntoElement {
     let shown = |section| !contents.hidden.contains(&section);
     frosted(
         RADIUS,
-        28.,
         div()
             .w_full()
             .p(px(6.))
@@ -79,7 +78,7 @@ pub(crate) fn card(contents: &Contents, actions: &Actions) -> impl IntoElement {
             .rounded(px(RADIUS))
             .border_1()
             .border_color(theme::glass_rim())
-            .bg(theme::surface(0.85))
+            .bg(theme::floating())
             .shadow(vec![gpui::BoxShadow {
                 color: gpui::Hsla::black().opacity(0.35),
                 offset: point(px(0.), px(12.)),
@@ -165,8 +164,8 @@ fn changed(changes: &[&'static Diff], actions: &Actions) -> Div {
     let view_code = actions.view_code.clone();
     let files = changes.iter().enumerate().map(|(index, diff)| {
         let open = actions.open.clone();
-        let path: SharedString = diff.path.into();
-        let name = diff.path.rsplit('/').next().unwrap_or(diff.path);
+        let path = SharedString::from(diff.path.to_string());
+        let name = diff.path.rsplit('/').next().unwrap_or_default();
         row()
             .id(("change", index))
             .cursor_pointer()

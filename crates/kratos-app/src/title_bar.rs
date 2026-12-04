@@ -11,8 +11,8 @@ use gpui::{
 };
 
 use crate::{
-    assets::Icon, provider::Provider, sheet::Action, sidebar, spiral::spiral, theme,
-    usage::UsageStack,
+    assets::Icon, provider::Provider, pulls_page::DraggedPull, sheet::Action, sidebar,
+    spiral::spiral, theme, usage::UsageStack,
 };
 
 pub(crate) const HEIGHT: f32 = 40.;
@@ -28,6 +28,7 @@ pub(crate) enum TabMark {
     /// The agent is working in the tab's thread; its grid is in this color, its model's maker's agent color.
     Working(Rgba),
     Settings,
+    PullRequests,
 }
 
 /// One tab as the bar shows it.
@@ -46,6 +47,8 @@ pub(crate) enum TabAct {
 
 pub(crate) type OnTab = Rc<dyn Fn(usize, TabAct, &mut Window, &mut App)>;
 
+pub(crate) type DropPull = Rc<dyn Fn(&DraggedPull, &mut Window, &mut App)>;
+
 /// What the bar shows and what its buttons do.
 pub(crate) struct Bar {
     pub(crate) tabs: Vec<TabLabel>,
@@ -61,6 +64,8 @@ pub(crate) struct Bar {
     /// Whether the terminal shows, and its button.
     pub(crate) terminal: (bool, Action),
     pub(crate) usage: Entity<UsageStack>,
+    /// While something is dragged, what dropping a pull request on the tabs does: open it in a new tab.
+    pub(crate) drop_pull: Option<DropPull>,
 }
 
 pub(crate) fn title_bar(bar: Bar) -> impl IntoElement {
@@ -74,6 +79,7 @@ pub(crate) fn title_bar(bar: Bar) -> impl IntoElement {
         session,
         terminal: (terminal_shown, toggle_terminal),
         usage,
+        drop_pull,
     } = bar;
     let leading = if cfg!(target_os = "macos") {
         TRAFFIC_LIGHTS_WIDTH
@@ -106,11 +112,20 @@ pub(crate) fn title_bar(bar: Bar) -> impl IntoElement {
         .child(controls)
         .child(
             div()
+                .id("tabs")
                 .flex_1()
                 .min_w_0()
+                .h_full()
                 .flex()
                 .items_center()
                 .gap(px(4.))
+                .rounded(px(8.))
+                .when_some(drop_pull, |tabs, drop| {
+                    // Only while dragging does the strip take the pointer, so it stays a window drag area otherwise.
+                    tabs.occlude()
+                        .drag_over::<DraggedPull>(|style, _, _, _| style.bg(theme::hover()))
+                        .on_drop(move |pull: &DraggedPull, window, cx| drop(pull, window, cx))
+                })
                 .children(
                     tabs.into_iter()
                         .enumerate()
@@ -217,6 +232,9 @@ fn tab(index: usize, label: TabLabel, on_tab: &OnTab) -> impl IntoElement {
             .into_any_element(),
         TabMark::Working(color) => spiral(color, 13.).into_any_element(),
         TabMark::Settings => Icon::SETTINGS
+            .render(13., theme::text_muted())
+            .into_any_element(),
+        TabMark::PullRequests => Icon::PULL_REQUEST
             .render(13., theme::text_muted())
             .into_any_element(),
     };

@@ -7,6 +7,7 @@ mod access;
 mod agent;
 mod appearance;
 mod assets;
+mod cli;
 mod code;
 mod composer;
 mod dictation;
@@ -16,6 +17,12 @@ mod effort;
 mod environment;
 mod file_icon;
 mod frost;
+#[expect(
+    dead_code,
+    reason = "the git screens that use it wait on the design choice"
+)]
+mod git;
+mod github;
 mod home;
 mod keys;
 mod markdown;
@@ -24,6 +31,10 @@ mod motion;
 mod palette;
 mod picker;
 mod provider;
+mod pull_page;
+mod pull_side;
+mod pulls;
+mod pulls_page;
 mod ring;
 mod saved;
 mod search;
@@ -50,6 +61,7 @@ use std::{
     env,
     ffi::OsString,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use gpui::{
@@ -57,11 +69,15 @@ use gpui::{
     WindowDecorations, WindowOptions, point, px, size,
 };
 
+use reqwest_client::ReqwestClient;
+
 use crate::{assets::Assets, shell::Shell, wallpaper::Wallpaper};
 
 fn main() {
     gpui_platform::application()
         .with_assets(Assets)
+        // Pictures from the web, such as GitHub profile pictures, load through it.
+        .with_http_client(Arc::new(ReqwestClient::new()))
         .run(|cx: &mut App| {
             gpui_base::init(cx);
             keys::bind(cx);
@@ -86,13 +102,9 @@ fn main() {
                     traffic_light_position: Some(point(px(14.), px(13.))),
                 }),
                 window_decorations: Some(WindowDecorations::Client),
-                // Frosted glass: the desktop's colors come through, too blurred to make out. On Windows that is Mica,
-                // which blurs only the wallpaper; the other blur shows the windows behind.
-                window_background: if cfg!(windows) {
-                    WindowBackgroundAppearance::MicaBackdrop
-                } else {
-                    WindowBackgroundAppearance::Blurred
-                },
+                // Frosted glass as Zeron has it on zui: the system blurs what is behind the window, Acrylic on
+                // Windows. Mica only takes the desktop's color and blurs nothing, so the glass looked solid.
+                window_background: WindowBackgroundAppearance::Blurred,
                 window_min_size: Some(size(px(720.), px(480.))),
                 ..Default::default()
             };

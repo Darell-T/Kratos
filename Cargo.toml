@@ -29,12 +29,15 @@ getrandom = "0.4.3"
 gpui = { git = "https://github.com/Darell-T/zui", rev = "7b78bd0c25c2ec62697a6ba7fb1d422032f046ed" }
 gpui_platform = { git = "https://github.com/Darell-T/zui", rev = "7b78bd0c25c2ec62697a6ba7fb1d422032f046ed", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 gpui-base = { git = "https://github.com/Darell-T/gpui-component", rev = "e4e55e0af39f5d25dfea35693cce68afb537e8cb" }
+reqwest_client = { git = "https://github.com/Darell-T/zui", rev = "7b78bd0c25c2ec62697a6ba7fb1d422032f046ed" }
 # Decodes the wallpaper picture. The version and formats GPUI already builds, so the app adds no second copy.
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png"] }
 # The terminal panel's emulator: its grid, its escape-sequence parser, and the pseudo-terminal (ConPTY on Windows).
 alacritty_terminal = "0.26.0"
 # Carries the terminal's wakeups from its reader thread to the window. The version GPUI already builds.
 async-channel = "2.5.0"
+# Local dates for GitHub times, so a day heading matches the user's calendar.
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # Reads Markdown in an agent's replies. No HTML output, so none of its default features.
 pulldown-cmark = { version = "0.13.6", default-features = false }
 # The HTTP and WebSocket server. Only the features the engine serves: HTTP/1.1, query strings, sockets.

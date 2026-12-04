@@ -3,8 +3,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnchoredPositionMode, Animation, AnimationExt as _, AnyElement, App, Div, ElementId,
-    InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels, Point, Rgba,
+    Anchor, Anchored, AnchoredPositionMode, Animation, AnimationExt as _, AnyElement, App, Div,
+    ElementId, InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels, Point, Rgba,
     SharedString, Stateful, Styled, Window, anchored, deferred, div, ease_out_quint, px,
 };
 
@@ -38,44 +38,80 @@ pub(crate) fn popover(
         Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => RISE,
         _ => -RISE,
     };
-    deferred(
+    placed(
         anchored()
             .position_mode(AnchoredPositionMode::Local)
             .anchor(anchor)
-            .position(offset)
-            .snap_to_window_with_margin(px(8.))
-            .child(
-                div()
-                    .id(id)
-                    .occlude()
-                    .w(px(width))
-                    .p(px(4.))
-                    .flex()
-                    .flex_col()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(theme::glass_rim())
-                    .bg(surface())
-                    .shadow(vec![gpui::BoxShadow {
-                        color: gpui::Hsla::black().opacity(0.45),
-                        offset: gpui::point(px(0.), px(10.)),
-                        blur_radius: px(28.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                    .text_size(px(12.5))
-                    .text_color(theme::text_soft())
-                    .on_mouse_down_out(dismiss)
-                    .children(
-                        items
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, row)| cascade(index, row, from)),
-                    )
-                    .with_animation("appear", motion::appear(OPEN), move |menu, shown| {
-                        menu.opacity(shown).relative().top(px(from * (1. - shown)))
-                    }),
-            ),
+            .position(offset),
+        id,
+        from,
+        width,
+        dismiss,
+        items,
+    )
+}
+
+/// A right-click menu `width` wide whose top left corner sits at `at` in the window, where the pointer was.
+pub(crate) fn at_pointer(
+    id: impl Into<ElementId>,
+    at: Point<Pixels>,
+    width: f32,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    items: impl IntoIterator<Item = AnyElement>,
+) -> impl IntoElement {
+    placed(
+        anchored()
+            .position_mode(AnchoredPositionMode::Window)
+            .position(at),
+        id,
+        -RISE,
+        width,
+        dismiss,
+        items,
+    )
+}
+
+fn placed(
+    anchored: Anchored,
+    id: impl Into<ElementId>,
+    from: f32,
+    width: f32,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    items: impl IntoIterator<Item = AnyElement>,
+) -> impl IntoElement {
+    deferred(
+        anchored.snap_to_window_with_margin(px(8.)).child(
+            div()
+                .id(id)
+                .occlude()
+                .w(px(width))
+                .p(px(4.))
+                .flex()
+                .flex_col()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(theme::glass_rim())
+                .bg(surface())
+                .shadow(vec![gpui::BoxShadow {
+                    color: gpui::Hsla::black().opacity(0.45),
+                    offset: gpui::point(px(0.), px(10.)),
+                    blur_radius: px(28.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+                .text_size(px(12.5))
+                .text_color(theme::text_soft())
+                .on_mouse_down_out(dismiss)
+                .children(
+                    items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, row)| cascade(index, row, from)),
+                )
+                .with_animation("appear", motion::appear(OPEN), move |menu, shown| {
+                    menu.opacity(shown).relative().top(px(from * (1. - shown)))
+                }),
+        ),
     )
     .with_priority(1)
 }

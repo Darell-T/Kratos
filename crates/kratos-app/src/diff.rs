@@ -2,7 +2,7 @@
 //! lines over a red wash and added ones over a green wash, and, where a line was changed rather than replaced, the
 //! changed part picked out more strongly.
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{Div, Hsla, ParentElement, Rgba, Styled, div, px, rgba};
@@ -17,32 +17,32 @@ const SIGN_WIDTH: f32 = 18.;
 /// The gutter: the edge bar, two columns of numbers and the sign.
 const GUTTER: f32 = 2. + NUMBER_WIDTH * 2. + SIGN_WIDTH;
 
-/// The edit to one file.
-#[derive(Debug, PartialEq, Eq)]
+/// The edit to one file. Borrowed for the sample built into the app, owned for one read from git.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Diff {
-    pub(crate) path: &'static str,
-    pub(crate) hunks: &'static [Hunk],
+    pub(crate) path: Cow<'static, str>,
+    pub(crate) hunks: Cow<'static, [Hunk]>,
 }
 
 /// One changed stretch of the file, starting at these line numbers in the old file and the new one.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Hunk {
     pub(crate) old_start: u32,
     pub(crate) new_start: u32,
-    pub(crate) lines: &'static [Line],
+    pub(crate) lines: Cow<'static, [Line]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Line {
-    Same(&'static str),
-    Removed(&'static str),
-    Added(&'static str),
+    Same(Cow<'static, str>),
+    Removed(Cow<'static, str>),
+    Added(Cow<'static, str>),
 }
 
 impl Diff {
     /// Lines added and lines removed.
     pub(crate) fn counts(&self) -> (usize, usize) {
-        let lines = || self.hunks.iter().flat_map(|hunk| hunk.lines);
+        let lines = || self.hunks.iter().flat_map(|hunk| hunk.lines.iter());
         (
             lines()
                 .filter(|line| matches!(line, Line::Added(_)))
@@ -108,7 +108,7 @@ fn emphasis(lines: &[Line]) -> Vec<Option<Range<usize>>> {
         });
         for pair in 0..removed.min(added) {
             let (Line::Removed(old), Line::Added(new)) =
-                (lines[index + pair], lines[index + removed + pair])
+                (&lines[index + pair], &lines[index + removed + pair])
             else {
                 unreachable!("the runs hold only removed and added lines");
             };
@@ -134,7 +134,7 @@ struct Look {
     sign: &'static str,
 }
 
-fn look(line: Line) -> Option<Look> {
+fn look(line: &Line) -> Option<Look> {
     match line {
         Line::Same(_) => None,
         Line::Removed(_) => Some(Look {
@@ -153,10 +153,10 @@ fn look(line: Line) -> Option<Look> {
 }
 
 /// Every hunk, with a note of how many lines are skipped between them.
-pub(crate) fn body(diff: &'static Diff, style: &CodeStyle) -> Columns {
+pub(crate) fn body(diff: &Diff, style: &CodeStyle) -> Columns {
     let mut columns = Columns::new(style);
     let mut next_old = None;
-    for hunk in diff.hunks {
+    for hunk in diff.hunks.iter() {
         if let Some(next) = next_old.filter(|&next| hunk.old_start > next) {
             columns = skipped(columns, hunk.old_start - next, style);
         }
@@ -193,9 +193,9 @@ fn skipped(columns: Columns, lines: u32, style: &CodeStyle) -> Columns {
     )
 }
 
-fn rows(mut columns: Columns, hunk: &'static Hunk, style: &CodeStyle) -> Columns {
+fn rows(mut columns: Columns, hunk: &Hunk, style: &CodeStyle) -> Columns {
     let (mut old, mut new) = (hunk.old_start, hunk.new_start);
-    for (&line, mark) in hunk.lines.iter().zip(emphasis(hunk.lines)) {
+    for (line, mark) in hunk.lines.iter().zip(emphasis(&hunk.lines)) {
         let numbers = match line {
             Line::Same(_) => (Some(old), Some(new)),
             Line::Removed(_) => (Some(old), None),
@@ -212,7 +212,7 @@ fn rows(mut columns: Columns, hunk: &'static Hunk, style: &CodeStyle) -> Columns
 /// One line of the diff: its gutter part (edge bar, old and new numbers, sign) and its code part, both over the line's
 /// wash.
 fn row(
-    line: Line,
+    line: &Line,
     numbers: (Option<u32>, Option<u32>),
     mark: Option<Range<usize>>,
     style: &CodeStyle,
@@ -287,40 +287,138 @@ pub(crate) fn counts(diff: &Diff) -> Div {
         )
 }
 
+/// Reads a unified diff of any number of files, as `git diff` and `gh pr diff` write it. A file git calls binary has
+/// no hunks.
+pub(crate) fn parse(text: &str) -> Vec<Diff> {
+    let mut reading = Reading::default();
+    for line in text.lines() {
+        if let Some(names) = line.strip_prefix("diff --git ") {
+            reading.file(names);
+        } else if line.starts_with("@@ ") {
+            reading.hunk(line);
+        } else {
+            reading.line(line);
+        }
+    }
+    reading.finish()
+}
+
+/// A diff part way through being read: the files done, and the file and hunk under way.
+#[derive(Default)]
+struct Reading {
+    done: Vec<Diff>,
+    path: Option<String>,
+    hunks: Vec<Hunk>,
+    hunk: Option<(u32, u32, Vec<Line>)>,
+}
+
+impl Reading {
+    /// Starts the file a `diff --git a/old b/new` line names, under its new name.
+    fn file(&mut self, names: &str) {
+        self.end_file();
+        self.path = names.rsplit_once(" b/").map(|(_, new)| new.to_owned());
+    }
+
+    fn hunk(&mut self, header: &str) {
+        self.end_hunk();
+        self.hunk = starts(header).map(|(old, new)| (old, new, Vec::new()));
+    }
+
+    /// A line of the hunk under way. Before the first hunk the lines are the file's header, and they are skipped.
+    fn line(&mut self, line: &str) {
+        let Some((_, _, lines)) = &mut self.hunk else {
+            return;
+        };
+        let text = |rest: &str| Cow::Owned(rest.to_owned());
+        match line.split_at_checked(1) {
+            Some(("+", rest)) => lines.push(Line::Added(text(rest))),
+            Some(("-", rest)) => lines.push(Line::Removed(text(rest))),
+            Some((" ", rest)) => lines.push(Line::Same(text(rest))),
+            Some(("\\", _)) => {}
+            _ => lines.push(Line::Same(text(""))),
+        }
+    }
+
+    fn end_hunk(&mut self) {
+        if let Some((old_start, new_start, lines)) = self.hunk.take() {
+            self.hunks.push(Hunk {
+                old_start,
+                new_start,
+                lines: Cow::Owned(lines),
+            });
+        }
+    }
+
+    fn end_file(&mut self) {
+        self.end_hunk();
+        let hunks = std::mem::take(&mut self.hunks);
+        if let Some(path) = self.path.take() {
+            self.done.push(Diff {
+                path: Cow::Owned(path),
+                hunks: Cow::Owned(hunks),
+            });
+        }
+    }
+
+    fn finish(mut self) -> Vec<Diff> {
+        self.end_file();
+        self.done
+    }
+}
+
+/// The first old and new line numbers of a hunk, from its `@@ -old[,count] +new[,count] @@` header.
+fn starts(header: &str) -> Option<(u32, u32)> {
+    let mut specs = header.split(' ').skip(1);
+    let first = |spec: &str| spec.split(',').next()?.parse().ok();
+    let old = first(specs.next()?.strip_prefix('-')?)?;
+    let new = first(specs.next()?.strip_prefix('+')?)?;
+    Some((old, new))
+}
+
+const fn same(text: &'static str) -> Line {
+    Line::Same(Cow::Borrowed(text))
+}
+
+const fn removed(text: &'static str) -> Line {
+    Line::Removed(Cow::Borrowed(text))
+}
+
+const fn added(text: &'static str) -> Line {
+    Line::Added(Cow::Borrowed(text))
+}
+
 /// The sample edit until the engine reports real ones.
 pub(crate) const SAMPLE: Diff = Diff {
-    path: "crates/kratos-app/src/sidebar.rs",
-    hunks: &[
+    path: Cow::Borrowed("crates/kratos-app/src/sidebar.rs"),
+    hunks: Cow::Borrowed(&[
         Hunk {
             old_start: 41,
             new_start: 41,
-            lines: &[
-                Line::Same("fn card() -> Div {"),
-                Line::Same("    div()"),
-                Line::Removed("        .w(px(WIDTH))"),
-                Line::Added("        .w(px(WIDTH)).min_w_0()"),
-                Line::Same("        .flex()"),
-                Line::Same("        .flex_col()"),
-            ],
+            lines: Cow::Borrowed(&[
+                same("fn card() -> Div {"),
+                same("    div()"),
+                removed("        .w(px(WIDTH))"),
+                added("        .w(px(WIDTH)).min_w_0()"),
+                same("        .flex()"),
+                same("        .flex_col()"),
+            ]),
         },
         Hunk {
             old_start: 88,
             new_start: 88,
-            lines: &[
-                Line::Same(
-                    "fn thread_row(title: &'static str, age: &'static str) -> impl IntoElement {",
-                ),
-                Line::Added(
+            lines: Cow::Borrowed(&[
+                same("fn thread_row(title: &'static str, age: &'static str) -> impl IntoElement {"),
+                added(
                     "    // A long title ends in an ellipsis instead of pushing the age off the row.",
                 ),
-                Line::Same("    div()"),
-                Line::Same("        .flex()"),
-                Line::Removed("        .child(title)"),
-                Line::Added("        .child(div().flex_1().min_w_0().truncate().child(title))"),
-                Line::Same("        .child(age)"),
-            ],
+                same("    div()"),
+                same("        .flex()"),
+                removed("        .child(title)"),
+                added("        .child(div().flex_1().min_w_0().truncate().child(title))"),
+                same("        .child(age)"),
+            ]),
         },
-    ],
+    ]),
 };
 
 #[cfg(test)]
@@ -340,10 +438,10 @@ mod tests {
     #[test]
     fn a_removed_line_followed_by_an_added_one_pairs_up() {
         let lines = [
-            Line::Same("a"),
-            Line::Removed("let x = 1;"),
-            Line::Added("let x = 2;"),
-            Line::Added("let y = 3;"),
+            same("a"),
+            removed("let x = 1;"),
+            added("let x = 2;"),
+            added("let y = 3;"),
         ];
         assert_eq!(
             emphasis(&lines),
@@ -356,5 +454,53 @@ mod tests {
     fn the_counts_add_up_and_the_first_change_is_found() {
         assert_eq!(SAMPLE.counts(), (3, 2));
         assert_eq!(SAMPLE.first_change(), 43);
+    }
+
+    #[test]
+    fn a_diff_of_many_files_reads_into_one_diff_each() {
+        let text = "\
+diff --git a/src/a.rs b/src/a.rs
+index 1111111..2222222 100644
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -3,4 +3,4 @@ fn main() {
+ keep
+---old dashes
++++new pluses
+
+\\ No newline at end of file
+@@ -20 +20,2 @@
+-x
++y
++z
+diff --git a/old.rs b/new.rs
+similarity index 90%
+rename from old.rs
+rename to new.rs
+diff --git a/logo.png b/logo.png
+Binary files a/logo.png and b/logo.png differ
+";
+        let diffs = parse(text);
+        let paths: Vec<&str> = diffs.iter().map(|diff| diff.path.as_ref()).collect();
+        assert_eq!(paths, ["src/a.rs", "new.rs", "logo.png"]);
+        let first = &diffs[0];
+        assert_eq!(first.hunks.len(), 2);
+        assert_eq!((first.hunks[0].old_start, first.hunks[0].new_start), (3, 3));
+        assert_eq!(
+            first.hunks[0].lines.as_ref(),
+            [
+                same("keep"),
+                removed("--old dashes"),
+                added("++new pluses"),
+                same(""),
+            ],
+            "a line inside a hunk is content even when it looks like a header"
+        );
+        assert_eq!(
+            (first.hunks[1].old_start, first.hunks[1].new_start),
+            (20, 20)
+        );
+        assert_eq!(first.counts(), (3, 2));
+        assert!(diffs[1].hunks.is_empty() && diffs[2].hunks.is_empty());
     }
 }
