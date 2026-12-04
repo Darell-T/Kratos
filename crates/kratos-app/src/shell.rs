@@ -6,6 +6,7 @@
 use std::{collections::HashMap, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 mod attaching;
+mod git_link;
 mod live_link;
 
 use gpui::prelude::FluentBuilder as _;
@@ -28,6 +29,7 @@ use crate::{
     effort::{self, Colors, Effort, Slot},
     engine::{self, Engine},
     environment::Environment,
+    git_tab::{GitEvent, GitTab},
     home::{home, wallpaper_focus},
     keys,
     markdown::{InlineCode, Scope},
@@ -42,7 +44,7 @@ use crate::{
     search::{self, Results},
     session::{self, Section},
     settings_page::{Change, Settings, ThemeChange, settings_page},
-    sheet::{self, Action, Contents, OpenIn, Searched, View, sheet},
+    sheet::{self, Action, Contents, OpenIn, Searched, Side, View, sheet},
     sidebar::{self, Row, SideAct, sidebar},
     terminal_panel::{self, TerminalEvent, TerminalPanel},
     theme,
@@ -97,7 +99,12 @@ pub(crate) struct Shell {
     pull_pages: Vec<Entity<PullPage>>,
     /// The right-hand column: the code sheet and the file it shows, and the terminal under it.
     sheet_open: bool,
+    /// The sheet covers the whole panel, for reading code or a diff at full width.
+    sheet_full: bool,
     view: Option<View>,
+    /// Which list the sheet's side shows, and the Changes tab that lists what git sees.
+    side: Side,
+    git: Entity<GitTab>,
     terminal: Entity<TerminalPanel>,
     terminal_open: bool,
     terminal_height: f32,
@@ -333,6 +340,11 @@ impl Shell {
             shell.open_pull(open.pull.clone(), open.opening, window, cx);
         })
         .detach();
+        let git = cx.new(|cx| GitTab::new(project.clone(), window, cx));
+        cx.subscribe(&git, |shell, _, event: &GitEvent, cx| {
+            shell.show_change(event, cx);
+        })
+        .detach();
         let mut shell = Self {
             wallpaper,
             wallpaper_path,
@@ -353,7 +365,10 @@ impl Shell {
             pull_pages: Vec::new(),
             project,
             sheet_open: false,
+            sheet_full: false,
             view: None,
+            side: Side::default(),
+            git,
             terminal,
             terminal_open: false,
             terminal_height: saved.layout.terminal_height,
@@ -1006,6 +1021,7 @@ impl Shell {
                     .ok();
             }),
             close: Self::action(cx, |shell, _, _| shell.sheet_open = false),
+            full_screen: Self::action(cx, |shell, _, _| shell.sheet_full = !shell.sheet_full),
             pick: {
                 let shell = cx.weak_entity();
                 Rc::new(move |line, extend, _, cx| {
@@ -1019,6 +1035,8 @@ impl Shell {
                         .ok();
                 })
             },
+            side: Self::side_action(cx),
+            undo: Self::undo_action(cx),
             add_to_chat: Self::action(cx, |shell, window, cx| {
                 if let Some(lines) = shell.view.as_mut().and_then(View::take_picked) {
                     shell.attachments.push(lines);
@@ -1090,6 +1108,7 @@ impl Shell {
                 let width = drag.from_size + f32::from(drag.from - at.x);
                 let widest = f32::from(panel.width) - READABLE - PANE_GAP * 2.;
                 if self.sheet_open {
+                    self.sheet_full = false;
                     self.column_width = width.clamp(sheet::NARROWEST, widest.max(sheet::NARROWEST));
                 } else {
                     self.terminal_width = width.clamp(
@@ -1168,6 +1187,9 @@ impl Shell {
         let sheet = sheet_open.then(|| {
             div().flex_1().min_h_0().child(sheet(
                 Contents {
+                    side: self.side,
+                    git: &self.git,
+                    changed: self.git.read(cx).count(),
                     view: self.view.as_ref(),
                     rows: self.tree.rows(),
                     changes: &changes,
@@ -1175,6 +1197,7 @@ impl Shell {
                     search_state: self.search_state(),
                     scroll: &self.sheet_scroll,
                     width,
+                    full: self.sheet_full,
                 },
                 self.open_in.clone(),
                 &self.code_style,
@@ -1240,19 +1263,13 @@ impl Shell {
     ) -> AnyElement {
         let changes = self.changes();
         let panel = f32::from(panel_size(window, self.sidebar_open).width);
-        let (wanted, narrowest) = if self.column_held.0 {
+        let wanted = if self.column_held.0 {
             (self.column_width, sheet::NARROWEST)
         } else {
             (self.terminal_width, terminal_panel::NARROWEST)
         };
-        // The column sits beside the conversation when both fit, and otherwise covers all of it, so the conversation
-        // never shows cut off at the column's edge.
-        let beside = wanted.min(panel - READABLE - PANE_GAP * 2.);
-        let column_width = if beside >= narrowest {
-            beside
-        } else {
-            panel - PANE_GAP * 2.
-        };
+        let full = self.sheet_full && self.column_held.0;
+        let column_width = column_width(panel, wanted, full);
         let covered = ((column_width + PANE_GAP * 2.) * column).max((self.card_width + 24.) * card);
         let (left, right) = content_insets(panel, widest(self.place()), covered);
         div()
@@ -1325,7 +1342,7 @@ impl Shell {
         self.session_open = None;
         self.thread_menu = None;
         if let Some(view) = &self.view
-            && matches!(view, View::Diff(_))
+            && matches!(view, View::Diff { .. })
         {
             self.view = None;
         }
@@ -1579,6 +1596,11 @@ impl Shell {
                 Run::ToggleDetails,
             ),
             action(crate::assets::Icon::FILE, "View code", Run::ViewCode),
+            action(
+                crate::assets::Icon::BRANCH,
+                "Review and commit changes",
+                Run::ViewChanges,
+            ),
             action(crate::assets::Icon::SETTINGS, "Settings", Run::Settings),
         ];
         commands.extend(self.threads.iter().map(|thread| Command {
@@ -1677,6 +1699,7 @@ impl Shell {
             Run::ToggleTerminal => self.toggle_terminal(window, cx),
             Run::ToggleDetails => self.toggle_card(),
             Run::ViewCode => self.sheet_open = true,
+            Run::ViewChanges => self.show_changes(),
             Run::Settings => self.go(Place::Settings, window, cx),
             Run::Thread(id) => self.go(Place::Thread(id), window, cx),
             Run::File(path) => self.open_file(path, cx),
@@ -2133,10 +2156,15 @@ impl Shell {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" && self.sheet_open {
-            self.sheet_open = false;
-            cx.notify();
+        if event.keystroke.key != "escape" || !self.sheet_open {
+            return;
         }
+        if self.sheet_full {
+            self.sheet_full = false;
+        } else {
+            self.sheet_open = false;
+        }
+        cx.notify();
     }
 }
 
@@ -2156,6 +2184,7 @@ impl Render for Shell {
         self.sync_pickers(cx);
         self.sync_pulls_in_tabs(cx);
         self.remember(cx);
+        self.watch_git(cx);
         // At home the wallpaper fills the main panel; elsewhere the panel is the same frosted glass as the sidebar.
         let at_home = self.place() == Place::Home;
         let picture = if at_home { self.picture(window) } else { None };
@@ -2217,6 +2246,10 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &keys::ToggleTerminal, window, cx| {
                 shell.toggle_terminal(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::ViewChanges, _, cx| {
+                shell.show_changes();
+                cx.notify();
             }))
             .on_action(cx.listener(|shell, _: &keys::ToggleDetails, _, cx| {
                 shell.toggle_card();
@@ -2433,6 +2466,17 @@ fn content_insets(panel: f32, widest: f32, covered: f32) -> (f32, f32) {
     (natural.min(panel - right - READABLE).max(0.), right)
 }
 
+/// How wide the right-hand column is in a panel `panel` wide: `wanted` while it fits beside the conversation, and the
+/// whole panel when it doesn't or when the sheet is `full` screen, so the conversation never shows cut off at its edge.
+fn column_width(panel: f32, (wanted, narrowest): (f32, f32), full: bool) -> f32 {
+    let beside = wanted.min(panel - READABLE - PANE_GAP * 2.);
+    if full || beside < narrowest {
+        panel - PANE_GAP * 2.
+    } else {
+        beside
+    }
+}
+
 /// The panel beside the sidebar, which is `sidebar` of the way in (0 to 1).
 fn main_panel(
     picture: Option<Picture>,
@@ -2596,6 +2640,20 @@ mod tests {
         assert_eq!(
             content_insets(panel, widest(Place::Settings), 0.),
             (416., 416.)
+        );
+    }
+
+    #[test]
+    fn the_column_fills_the_panel_when_full_screen_or_too_wide_to_sit_beside() {
+        let panel = 1600.;
+        let wanted = (700., sheet::NARROWEST);
+        assert_eq!(column_width(panel, wanted, false), 700.);
+        assert_eq!(column_width(panel, wanted, true), panel - PANE_GAP * 2.);
+        let narrow = READABLE + PANE_GAP * 2. + sheet::NARROWEST - 1.;
+        assert_eq!(
+            column_width(narrow, wanted, false),
+            narrow - PANE_GAP * 2.,
+            "no room beside the conversation, so it covers it"
         );
     }
 }

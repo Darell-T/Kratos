@@ -15,12 +15,13 @@ actions!(
         GoBack,
         GoForward,
         OpenSettings,
+        ViewChanges,
     ]
 );
 
 /// Each shortcut: its keys as GPUI reads them, then as people read them, and what it does. "secondary" is Cmd on a
 /// Mac and Ctrl elsewhere.
-pub(crate) const SHORTCUTS: [(&str, &str, &str); 10] = [
+pub(crate) const SHORTCUTS: [(&str, &str, &str); 11] = [
     ("secondary-n", "Ctrl N", "New thread"),
     ("secondary-t", "Ctrl T", "New tab"),
     ("secondary-w", "Ctrl W", "Close tab"),
@@ -35,6 +36,11 @@ pub(crate) const SHORTCUTS: [(&str, &str, &str); 10] = [
     ("alt-left", "Alt ←", "Back"),
     ("alt-right", "Alt →", "Forward"),
     ("secondary-,", "Ctrl ,", "Settings"),
+    (
+        "secondary-shift-g",
+        "Ctrl Shift G",
+        "Review and commit changes",
+    ),
 ];
 
 /// Keys the composer reads itself rather than through a binding, since its text box would take them first.
@@ -42,8 +48,19 @@ pub(crate) const COMPOSER_SHORTCUTS: [(&str, &str); 1] =
     [("Shift Tab", "Turn plan mode on or off, in the composer")];
 
 pub(crate) fn bind(cx: &mut App) {
-    let [n, t, w, k, b, terminal, details, back, forward, settings] =
-        SHORTCUTS.map(|(keys, ..)| keys);
+    let [
+        n,
+        t,
+        w,
+        k,
+        b,
+        terminal,
+        details,
+        back,
+        forward,
+        settings,
+        changes,
+    ] = SHORTCUTS.map(|(keys, ..)| keys);
     cx.bind_keys([
         KeyBinding::new(n, NewThread, context(n)),
         KeyBinding::new(t, NewTab, context(t)),
@@ -55,6 +72,7 @@ pub(crate) fn bind(cx: &mut App) {
         KeyBinding::new(back, GoBack, context(back)),
         KeyBinding::new(forward, GoForward, context(forward)),
         KeyBinding::new(settings, OpenSettings, context(settings)),
+        KeyBinding::new(changes, ViewChanges, context(changes)),
     ]);
 }
 

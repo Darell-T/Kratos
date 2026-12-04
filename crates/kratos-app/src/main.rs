@@ -19,11 +19,8 @@ mod engine;
 mod environment;
 mod file_icon;
 mod frost;
-#[expect(
-    dead_code,
-    reason = "the git screens that use it wait on the design choice"
-)]
 mod git;
+mod git_tab;
 mod github;
 mod home;
 mod keys;

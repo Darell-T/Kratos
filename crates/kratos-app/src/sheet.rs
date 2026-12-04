@@ -22,10 +22,11 @@ use crate::{
     assets::Icon,
     attached,
     code::{CodeStyle, Columns},
-    diff::{self, Diff},
+    diff::{self, Diff, Hooks, UndoHunk},
     editors::{self, Editor},
     file_icon::FileIcon,
     frost::frosted,
+    git_tab::GitTab,
     search::Results,
     theme,
     tree::Row,
@@ -48,7 +49,12 @@ const MOST_LINES: usize = 3000;
 
 /// The file the sheet shows.
 pub(crate) enum View {
-    Diff(&'static Diff),
+    Diff {
+        diff: Diff,
+        picked: Option<(u32, u32)>,
+        /// Whether each hunk can be put back, as a diff of changes not yet committed can.
+        undoable: bool,
+    },
     File {
         path: SharedString,
         /// The file's lines, or why it could not be read.
@@ -70,7 +76,7 @@ impl View {
         project: &Path,
     ) -> Self {
         if let (Some(diff), None) = (diff, found) {
-            return Self::Diff(diff);
+            return Self::diff(diff.clone(), false);
         }
         let lines = fs::read_to_string(project.join(path.as_ref()))
             .map(|text| {
@@ -88,40 +94,46 @@ impl View {
         }
     }
 
+    pub(crate) fn diff(diff: Diff, undoable: bool) -> Self {
+        Self::Diff {
+            diff,
+            picked: None,
+            undoable,
+        }
+    }
+
+    fn picked_mut(&mut self) -> &mut Option<(u32, u32)> {
+        match self {
+            Self::Diff { picked, .. } | Self::File { picked, .. } => picked,
+        }
+    }
+
     /// Picks `line`, or stretches the pick to it when `extend` and a pick is already made.
     pub(crate) fn pick(&mut self, line: u32, extend: bool) {
-        if let Self::File { picked, .. } = self {
-            *picked = match (*picked, extend) {
-                (Some((from, _)), true) => Some((from, line)),
-                _ => Some((line, line)),
-            };
-        }
+        let picked = self.picked_mut();
+        *picked = match (*picked, extend) {
+            (Some((from, _)), true) => Some((from, line)),
+            _ => Some((line, line)),
+        };
     }
 
     /// The picked lines, first to last.
     fn picked(&self) -> Option<(u32, u32)> {
-        match self {
-            Self::File {
-                picked: Some((from, to)),
-                ..
-            } => Some(((*from).min(*to), (*from).max(*to))),
-            _ => None,
-        }
+        let (Self::Diff { picked, .. } | Self::File { picked, .. }) = self;
+        picked.map(|(from, to)| (from.min(to), from.max(to)))
     }
 
     /// Takes the pick as a reference to its lines, for the chat.
     pub(crate) fn take_picked(&mut self) -> Option<SharedString> {
         let (first, last) = self.picked()?;
         let path = self.path();
-        if let Self::File { picked, .. } = self {
-            *picked = None;
-        }
+        *self.picked_mut() = None;
         Some(attached::lines(&path, first, last))
     }
 
     pub(crate) fn path(&self) -> SharedString {
         match self {
-            Self::Diff(diff) => diff.path.to_string().into(),
+            Self::Diff { diff, .. } => diff.path.to_string().into(),
             Self::File { path, .. } => path.clone(),
         }
     }
@@ -129,7 +141,7 @@ impl View {
     /// The line an editor should open at: the first change, the line a search found, or the top.
     pub(crate) fn line(&self) -> u32 {
         match self {
-            Self::Diff(diff) => diff.first_change(),
+            Self::Diff { diff, .. } => diff.first_change(),
             Self::File { found, .. } => found.unwrap_or(1),
         }
     }
@@ -144,15 +156,30 @@ pub(crate) type OpenLine = Rc<dyn Fn(SharedString, u32, &mut Window, &mut App)>;
 /// Picking a line, or stretching the pick to it when Shift is held.
 pub(crate) type PickLine = Rc<dyn Fn(u32, bool, &mut Window, &mut App)>;
 
-/// What the sheet's parts do: open a file, open one at a line a search found, open or close a folder, and close the
-/// sheet.
+/// Showing the list `Side` names at the sheet's side.
+pub(crate) type PickSide = Rc<dyn Fn(Side, &mut Window, &mut App)>;
+
+/// Which list the sheet's side shows: the project's files, or what git sees changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Side {
+    #[default]
+    Files,
+    Changes,
+}
+
+/// What the sheet's parts do: open a file, open one at a line a search found, open or close a folder, close the sheet,
+/// pick lines and add them to the chat, switch the side's list, and undo a hunk of the diff shown.
 pub(crate) struct Actions {
     pub(crate) open: OpenFile,
     pub(crate) open_line: OpenLine,
     pub(crate) folder: OpenFile,
     pub(crate) close: Action,
+    /// Makes the sheet cover the whole panel, or puts it back beside the conversation.
+    pub(crate) full_screen: Action,
     pub(crate) pick: PickLine,
     pub(crate) add_to_chat: Action,
+    pub(crate) side: PickSide,
+    pub(crate) undo: UndoHunk,
 }
 
 /// Where the project search stands.
@@ -165,9 +192,12 @@ pub(crate) enum Searched<'a> {
     Found(&'a Results),
 }
 
-/// What the sheet shows: the file picked, if any, the tree's rows, the files the thread changed, the search box and
-/// what it found, and how wide the sheet is.
+/// What the sheet shows: the file picked, if any, the list at its side, the tree's rows, the files the thread changed,
+/// the search box and what it found, the Changes tab and how many files git sees changed, and how wide the sheet is.
 pub(crate) struct Contents<'a> {
+    pub(crate) side: Side,
+    pub(crate) git: &'a Entity<GitTab>,
+    pub(crate) changed: Option<usize>,
     pub(crate) view: Option<&'a View>,
     pub(crate) rows: Vec<Row>,
     pub(crate) changes: &'a [&'static Diff],
@@ -175,6 +205,8 @@ pub(crate) struct Contents<'a> {
     pub(crate) search_state: Searched<'a>,
     pub(crate) scroll: &'a ScrollHandle,
     pub(crate) width: f32,
+    /// The sheet covers the whole panel.
+    pub(crate) full: bool,
 }
 
 pub(crate) fn sheet(
@@ -201,16 +233,16 @@ pub(crate) fn sheet(
                 inset: false,
             }])
             .overflow_hidden()
-            .child(files(&contents, selected, actions))
+            .child(side(&contents, selected, actions))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(header(contents.view, open_in, actions))
+                    .child(header(contents.view, contents.full, open_in, actions))
                     .child(match contents.view {
-                        Some(view) => body(view, style, contents.scroll, actions.pick.clone()),
+                        Some(view) => body(view, style, contents.scroll, actions),
                         None => empty(),
                     }),
             ),
@@ -222,12 +254,77 @@ fn tree_width(width: f32) -> f32 {
     (width * 0.28).clamp(TREE_NARROWEST, TREE_WIDTH)
 }
 
+/// The sheet's left side: the Files and Changes tabs over the list the tab chosen shows.
+fn side(contents: &Contents, selected: Option<SharedString>, actions: &Actions) -> Div {
+    div()
+        .w(px(tree_width(contents.width)))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .border_r_1()
+        .border_color(theme::ink(0.06))
+        .child(tabs(contents.side, contents.changed, actions))
+        .child(match contents.side {
+            Side::Files => files(contents, selected, actions).into_any_element(),
+            Side::Changes => div()
+                .flex_1()
+                .min_h_0()
+                .child(contents.git.clone())
+                .into_any_element(),
+        })
+}
+
+fn tabs(chosen: Side, changed: Option<usize>, actions: &Actions) -> Div {
+    let tab = |side: Side, label: &'static str, count: Option<usize>| {
+        let pick = actions.side.clone();
+        let current = side == chosen;
+        div()
+            .id(label)
+            .h_full()
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .border_b_2()
+            .border_color(if current {
+                theme::text()
+            } else {
+                gpui::transparent_black().into()
+            })
+            .text_color(if current {
+                theme::text()
+            } else {
+                theme::text_muted()
+            })
+            .cursor_pointer()
+            .hover(|style| style.text_color(theme::text()))
+            .on_click(move |_, window, cx| pick(side, window, cx))
+            .child(label)
+            .children(count.filter(|&count| count > 0).map(|count| {
+                div()
+                    .px(px(6.))
+                    .rounded(px(8.))
+                    .bg(theme::on_glass())
+                    .text_size(px(11.))
+                    .text_color(theme::text_muted())
+                    .child(count.to_string())
+            }))
+    };
+    div()
+        .h(px(HEADER))
+        .flex_none()
+        .px(px(8.))
+        .flex()
+        .gap(px(4.))
+        .border_b_1()
+        .border_color(theme::ink(0.06))
+        .text_size(px(12.5))
+        .child(tab(Side::Files, "Files", None))
+        .child(tab(Side::Changes, "Changes", changed))
+}
+
 /// The search box over the project's files, or, while it holds a query, what the search found.
-fn files(
-    contents: &Contents,
-    selected: Option<SharedString>,
-    actions: &Actions,
-) -> impl IntoElement {
+fn files(contents: &Contents, selected: Option<SharedString>, actions: &Actions) -> Div {
     let mut list = div()
         .id("files")
         .flex_1()
@@ -246,15 +343,13 @@ fn files(
         });
     list.style().restrict_scroll_to_axis = Some(true);
     div()
-        .w(px(tree_width(contents.width)))
-        .flex_none()
+        .flex_1()
+        .min_h_0()
         .flex()
         .flex_col()
-        .border_r_1()
-        .border_color(theme::ink(0.06))
         .child(
             div()
-                .h(px(HEADER))
+                .h(px(44.))
                 .flex_none()
                 .px(px(10.))
                 .flex()
@@ -405,7 +500,7 @@ fn found(results: &Results, actions: &Actions) -> Vec<AnyElement> {
 }
 
 /// A row of the file list: clickable, lit under the pointer and when it is the file shown.
-fn list_row(id: impl Into<gpui::ElementId>, selected: bool) -> Stateful<Div> {
+pub(crate) fn list_row(id: impl Into<gpui::ElementId>, selected: bool) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(26.))
@@ -428,7 +523,7 @@ fn list_row(id: impl Into<gpui::ElementId>, selected: bool) -> Stateful<Div> {
 
 /// A name that ends short of the row's end rather than running past it. It gives way in the middle, so a cut name
 /// still shows its extension.
-fn name(text: SharedString) -> Div {
+pub(crate) fn name(text: SharedString) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -439,7 +534,7 @@ fn name(text: SharedString) -> Div {
 }
 
 /// A small heading in the list.
-fn note(text: &'static str) -> Div {
+pub(crate) fn note(text: &'static str) -> Div {
     div()
         .h(px(26.))
         .mt(px(4.))
@@ -466,14 +561,21 @@ fn empty() -> AnyElement {
 
 /// The diff or the file: the gutter stays put while the code scrolls sideways under long lines, and both scroll up and
 /// down together.
-fn body(view: &View, style: &CodeStyle, scroll: &ScrollHandle, pick: PickLine) -> AnyElement {
+fn body(view: &View, style: &CodeStyle, scroll: &ScrollHandle, actions: &Actions) -> AnyElement {
     let columns = match view {
-        View::Diff(diff) => diff::body(diff, style),
+        View::Diff { diff, undoable, .. } => {
+            let hooks = Hooks {
+                picked: view.picked(),
+                pick: actions.pick.clone(),
+                undo: undoable.then(|| actions.undo.clone()),
+            };
+            diff::body(diff, style, Some(&hooks))
+        }
         View::File {
             lines: Ok(lines),
             found,
             ..
-        } => file(lines, (*found, view.picked()), style, pick),
+        } => file(lines, (*found, view.picked()), style, actions.pick.clone()),
         View::File {
             lines: Err(error), ..
         } => {
@@ -488,8 +590,15 @@ fn body(view: &View, style: &CodeStyle, scroll: &ScrollHandle, pick: PickLine) -
     columns.scrolling(scroll).into_any_element()
 }
 
-fn header(view: Option<&View>, open_in: Entity<OpenIn>, actions: &Actions) -> impl IntoElement {
+fn header(
+    view: Option<&View>,
+    full: bool,
+    open_in: Entity<OpenIn>,
+    actions: &Actions,
+) -> impl IntoElement {
     let close = actions.close.clone();
+    let full_screen = actions.full_screen.clone();
+    let resize = if full { Icon::MINIMIZE } else { Icon::MAXIMIZE };
     div()
         .h(px(HEADER))
         .flex_none()
@@ -502,6 +611,10 @@ fn header(view: Option<&View>, open_in: Entity<OpenIn>, actions: &Actions) -> im
         .text_size(px(12.5))
         .children(view.map(|view| title(view, open_in, actions)))
         .when(view.is_none(), |header| header.child(div().flex_1()))
+        .child(
+            icon_button("full-screen-sheet", resize)
+                .on_click(move |_, window, cx| full_screen(window, cx)),
+        )
         .child(icon_button("close-sheet", Icon::X).on_click(move |_, window, cx| close(window, cx)))
 }
 
@@ -537,7 +650,7 @@ fn title(view: &View, open_in: Entity<OpenIn>, actions: &Actions) -> Div {
                 .child(div().flex_none().text_color(theme::text()).child(file)),
         )
         .map(|title| match view {
-            View::Diff(diff) => title.child(diff::counts(diff)),
+            View::Diff { diff, .. } => title.child(diff::counts(diff)),
             View::File { .. } => title.child(
                 div()
                     .text_size(px(11.5))
@@ -795,6 +908,17 @@ mod tests {
             view.take_picked(),
             Some("main.rs:3".into()),
             "Shift+click with no pick picks one line"
+        );
+    }
+
+    #[test]
+    fn lines_picked_in_a_diff_name_the_new_files_lines() {
+        let mut view = View::diff(diff::SAMPLE, true);
+        view.pick(43, false);
+        view.pick(44, true);
+        assert_eq!(
+            view.take_picked(),
+            Some("crates/kratos-app/src/sidebar.rs:43-44".into())
         );
     }
 }

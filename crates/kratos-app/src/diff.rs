@@ -2,13 +2,17 @@
 //! lines over a red wash and added ones over a green wash, and, where a line was changed rather than replaced, the
 //! changed part picked out more strongly.
 
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, ops::Range, rc::Rc};
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{Div, Hsla, ParentElement, Rgba, Styled, div, px, rgba};
+use gpui::{
+    App, Div, Hsla, InteractiveElement, MouseButton, ParentElement, Rgba,
+    StatefulInteractiveElement, Styled, Window, div, px, rgba,
+};
 
 use crate::{
     code::{CodeStyle, Columns},
+    sheet::PickLine,
     theme,
 };
 
@@ -74,6 +78,58 @@ impl Hunk {
             .iter()
             .filter(|line| !matches!(line, Line::Added(_)))
             .count() as u32
+    }
+
+    fn new_length(&self) -> u32 {
+        self.lines
+            .iter()
+            .filter(|line| !matches!(line, Line::Removed(_)))
+            .count() as u32
+    }
+
+    /// The hunk as a patch of the file at `path` that `git apply` reads.
+    pub(crate) fn patch(&self, path: &str) -> String {
+        let mut patch = format!(
+            "--- a/{path}\n+++ b/{path}\n@@ -{},{} +{},{} @@\n",
+            self.old_start,
+            self.old_length(),
+            self.new_start,
+            self.new_length()
+        );
+        for line in self.lines.iter() {
+            let (sign, text) = match line {
+                Line::Same(text) => (' ', text),
+                Line::Removed(text) => ('-', text),
+                Line::Added(text) => ('+', text),
+            };
+            patch.push(sign);
+            patch.push_str(text);
+            patch.push('\n');
+        }
+        patch
+    }
+}
+
+impl Diff {
+    /// A new file, every line of `text` added.
+    pub(crate) fn added_file(path: &str, text: &str) -> Self {
+        let lines: Vec<Line> = text
+            .lines()
+            .map(|line| Line::Added(Cow::Owned(line.to_owned())))
+            .collect();
+        let hunks = if lines.is_empty() {
+            Vec::new()
+        } else {
+            vec![Hunk {
+                old_start: 0,
+                new_start: 1,
+                lines: Cow::Owned(lines),
+            }]
+        };
+        Self {
+            path: Cow::Owned(path.to_owned()),
+            hunks: Cow::Owned(hunks),
+        }
     }
 }
 
@@ -152,48 +208,88 @@ fn look(line: &Line) -> Option<Look> {
     }
 }
 
-/// Every hunk, with a note of how many lines are skipped between them.
-pub(crate) fn body(diff: &Diff, style: &CodeStyle) -> Columns {
+/// Putting back the hunk at an index.
+pub(crate) type UndoHunk = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// What a diff the user can act on does: a click on a new line's number picks it for the chat, and each hunk can be
+/// undone when `undo` is given.
+pub(crate) struct Hooks {
+    pub(crate) picked: Option<(u32, u32)>,
+    pub(crate) pick: PickLine,
+    pub(crate) undo: Option<UndoHunk>,
+}
+
+/// Every hunk, with a note of how many lines are skipped between them. With `hooks` lines can be picked, and a band
+/// over each hunk offers to undo it.
+pub(crate) fn body(diff: &Diff, style: &CodeStyle, hooks: Option<&Hooks>) -> Columns {
     let mut columns = Columns::new(style);
     let mut next_old = None;
-    for hunk in diff.hunks.iter() {
-        if let Some(next) = next_old.filter(|&next| hunk.old_start > next) {
-            columns = skipped(columns, hunk.old_start - next, style);
-        }
-        columns = rows(columns, hunk, style);
+    let undo = hooks.and_then(|hooks| hooks.undo.as_ref());
+    for (index, hunk) in diff.hunks.iter().enumerate() {
+        let skipped = next_old
+            .filter(|&next| hunk.old_start > next)
+            .map(|next| hunk.old_start - next);
+        columns = match (undo, skipped) {
+            (Some(undo), _) => columns.row(undo_band(index, undo, style), note(skipped, style)),
+            (None, Some(_)) => columns.row(
+                band(style)
+                    .w(px(GUTTER))
+                    .justify_end()
+                    .pr(px(SIGN_WIDTH / 2.))
+                    .child("⋯"),
+                note(skipped, style),
+            ),
+            (None, None) => columns,
+        };
+        columns = rows(columns, hunk, style, hooks);
         next_old = Some(hunk.old_start + hunk.old_length());
     }
     columns
 }
 
-/// The note between hunks: how many unchanged lines lie between them.
-fn skipped(columns: Columns, lines: u32, style: &CodeStyle) -> Columns {
-    let band = || {
+/// The band between hunks, faint across the whole line.
+fn band(style: &CodeStyle) -> Div {
+    div()
+        .h(px(30.))
+        .my(px(6.))
+        .flex()
+        .items_center()
+        .bg(theme::ink(0.02))
+        .font_family(theme::UI_FONT)
+        .text_size(px(11.5))
+        .text_color(style.line_number)
+}
+
+/// How many unchanged lines lie before a hunk, if any.
+fn note(skipped: Option<u32>, style: &CodeStyle) -> Div {
+    band(style)
+        .pl(px(4.))
+        .pr(px(16.))
+        .whitespace_nowrap()
+        .children(skipped.map(|lines| format!("{lines} unchanged lines")))
+}
+
+/// The gutter's part of the band over hunk `index`, with the button that puts it back.
+fn undo_band(index: usize, undo: &UndoHunk, style: &CodeStyle) -> Div {
+    let undo = undo.clone();
+    band(style).w(px(GUTTER)).pl(px(8.)).child(
         div()
-            .h(px(30.))
-            .my(px(6.))
+            .id(("undo-hunk", index))
+            .h(px(22.))
+            .px(px(8.))
             .flex()
             .items_center()
-            .bg(theme::ink(0.02))
-            .font_family(theme::UI_FONT)
-            .text_size(px(11.5))
-            .text_color(style.line_number)
-    };
-    columns.row(
-        band()
-            .w(px(GUTTER))
-            .justify_end()
-            .pr(px(SIGN_WIDTH / 2.))
-            .child("⋯"),
-        band()
-            .pl(px(4.))
-            .pr(px(16.))
-            .whitespace_nowrap()
-            .child(format!("{lines} unchanged lines")),
+            .rounded(px(6.))
+            .bg(theme::on_glass())
+            .text_color(theme::text_soft())
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
+            .on_click(move |_, window, cx| undo(index, window, cx))
+            .child("Undo"),
     )
 }
 
-fn rows(mut columns: Columns, hunk: &Hunk, style: &CodeStyle) -> Columns {
+fn rows(mut columns: Columns, hunk: &Hunk, style: &CodeStyle, hooks: Option<&Hooks>) -> Columns {
     let (mut old, mut new) = (hunk.old_start, hunk.new_start);
     for (line, mark) in hunk.lines.iter().zip(emphasis(&hunk.lines)) {
         let numbers = match line {
@@ -204,9 +300,31 @@ fn rows(mut columns: Columns, hunk: &Hunk, style: &CodeStyle) -> Columns {
         old += u32::from(numbers.0.is_some());
         new += u32::from(numbers.1.is_some());
         let (gutter, code) = row(line, numbers, mark, style);
+        let (gutter, code) = match (hooks, numbers.1) {
+            (Some(hooks), Some(number)) => pickable(gutter, code, number, hooks),
+            _ => (gutter, code),
+        };
         columns = columns.row(gutter, code);
     }
     columns
+}
+
+/// A line of the new file the user can pick for the chat, washed while it is picked.
+fn pickable(gutter: Div, code: Div, number: u32, hooks: &Hooks) -> (Div, Div) {
+    let pick = hooks.pick.clone();
+    let wash = hooks
+        .picked
+        .is_some_and(|(first, last)| (first..=last).contains(&number))
+        .then(|| theme::with_alpha(theme::accent(), 0.16));
+    (
+        gutter
+            .cursor_pointer()
+            .when_some(wash, |gutter, wash| gutter.bg(wash))
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                pick(number, event.modifiers.shift, window, cx);
+            }),
+        code.when_some(wash, |code, wash| code.bg(wash)),
+    )
 }
 
 /// One line of the diff: its gutter part (edge bar, old and new numbers, sign) and its code part, both over the line's

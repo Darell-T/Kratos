@@ -164,7 +164,7 @@ impl PullPage {
                 .p(px(20.))
                 .into_any_element()
         } else {
-            diff::body(diff, &self.style)
+            diff::body(diff, &self.style, None)
                 .scrolling(&self.diff_scroll)
                 .into_any_element()
         };
