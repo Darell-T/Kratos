@@ -18,7 +18,8 @@ use crate::{
     theme,
 };
 
-const TEXT_SIZE: f32 = 14.5;
+/// The size of an agent reply's text.
+pub(crate) const TEXT_SIZE: f32 = 14.5;
 const LINE_HEIGHT: f32 = 23.;
 
 /// What a reply is drawn with, and what its buttons do.
@@ -30,6 +31,8 @@ pub(crate) struct Scope<'a> {
     /// The agent's color, for its working ring: that of the company that made the thread's model.
     pub(crate) agent_color: Rgba,
     pub(crate) code: InlineCode,
+    /// The size of plain text. Headings are a step or two bigger.
+    pub(crate) text_size: f32,
 }
 
 /// How code inside a line of text looks. Both use the code font on a faint chip.
@@ -246,13 +249,13 @@ fn block_element(
     let id = format!("md-{}-{}-{}", at.0, at.1, counter);
     match block {
         Block::Paragraph(inline) => {
-            paragraph(inline, id, TEXT_SIZE, FontWeight::NORMAL, scope.code)
+            paragraph(inline, id, scope.text_size, FontWeight::NORMAL, scope.code)
         }
         Block::Heading(level, inline) => {
             let size = match level {
-                HeadingLevel::H1 => 18.,
-                HeadingLevel::H2 => 16.5,
-                _ => 15.,
+                HeadingLevel::H1 => scope.text_size + 3.5,
+                HeadingLevel::H2 => scope.text_size + 2.,
+                _ => scope.text_size + 0.5,
             };
             div()
                 .pt(px(4.))
@@ -285,8 +288,8 @@ fn block_element(
                             .flex()
                             .justify_end()
                             .pr(px(4.))
-                            .text_size(px(TEXT_SIZE))
-                            .line_height(px(LINE_HEIGHT))
+                            .text_size(px(scope.text_size))
+                            .line_height(px(scope.text_size * LINE_HEIGHT / TEXT_SIZE))
                             .text_color(theme::text_muted())
                             .child(marker),
                     )

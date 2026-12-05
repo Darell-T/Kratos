@@ -18,10 +18,9 @@ use crate::{
     keys,
     motion::Glide,
     provider::{AgentColors, Model, Provider, SWATCHES},
-    spiral::spiral,
     theme::{self, Appearance, Glass},
     themes::Mode,
-    working::working,
+    working::{Mark, working},
 };
 
 const WIDTH: f32 = 680.;
@@ -29,7 +28,8 @@ const WIDTH: f32 = 680.;
 /// A change made on the page.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Change {
-    Provider(Provider),
+    /// A model, picked itself or as the first of a provider picked.
+    Model(Model),
     Effort(Effort),
     Access(Access),
     Plan(bool),
@@ -92,9 +92,31 @@ pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoEl
                 .child(provider.mark().render(13., provider.tint()))
                 .child(provider.name()),
         )
-        .on_click(pick(Change::Provider(provider)))
+        .on_click(pick(Change::Model(provider.default_model())))
         .into_any_element()
     });
+    let models = settings
+        .model
+        .subscription
+        .models()
+        .iter()
+        .enumerate()
+        .map(|(index, &model)| {
+            let maker = (model.maker != model.subscription)
+                .then(|| model.maker.mark().render(12., model.maker.tint()));
+            option(
+                ("model", index),
+                model == settings.model,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(maker)
+                    .child(model.name),
+            )
+            .on_click(pick(Change::Model(model)))
+            .into_any_element()
+        });
     let efforts = Effort::offered(settings.model).iter().map(|&effort| {
         option(
             ("effort", effort as usize),
@@ -103,47 +125,6 @@ pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoEl
         )
         .on_click(pick(Change::Effort(effort)))
         .into_any_element()
-    });
-    let accesses = Access::ALL.into_iter().map(|access| {
-        let chosen = access == settings.access;
-        div()
-            .id(("access", access as usize))
-            // Side by side while they fit, and one under another when the page is narrow.
-            .flex_grow(1.)
-            .flex_basis(px(190.))
-            .p(px(12.))
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .rounded(px(10.))
-            .border_1()
-            .cursor_pointer()
-            .map(|card| {
-                if chosen {
-                    card.border_color(theme::ink(0.2)).bg(theme::hover())
-                } else {
-                    card.border_color(theme::ink(0.07))
-                        .hover(|style| style.bg(theme::on_glass()))
-                }
-            })
-            .on_click(pick(Change::Access(access)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .text_color(access.color())
-                    .child(access.icon().render(13., access.color()))
-                    .child(access.name()),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(17.))
-                    .text_color(theme::text_muted())
-                    .child(access.detail()),
-            )
-            .into_any_element()
     });
     let shells = settings.shells.iter().enumerate().map(|(index, name)| {
         option(
@@ -179,14 +160,15 @@ pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoEl
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Settings"),
                 )
-                .child(appearance(&settings, &change))
+                .child(appearance(&settings.themes, &change))
                 .child(section(
                     "New threads",
                     "What a thread starts with. You can change each thread on its own from its composer.",
                     vec![
-                        field("Model", segmented(providers)),
+                        field("Provider", segmented(providers)),
+                        field("Model", segmented(models)),
                         field("Effort", segmented(efforts)),
-                        field("Permissions", div().flex().flex_wrap().gap(px(8.)).children(accesses)),
+                        field("Permissions", permissions(settings.access, &change)),
                         field(
                             "Plan mode",
                             div()
@@ -249,9 +231,56 @@ pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoEl
         .child(settings.scroll.wheel())
 }
 
+/// The permission cards, side by side while they fit and one under another when the page is narrow.
+fn permissions(current: Access, change: &OnChange) -> Div {
+    let cards = Access::ALL.into_iter().map(|access| {
+        let chosen = access == current;
+        let change = change.clone();
+        div()
+            .id(("access", access as usize))
+            .flex_grow(1.)
+            .flex_basis(px(190.))
+            // Without this each card claims its sentence's full width, and Yolo drops under the other two.
+            .min_w_0()
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .rounded(px(10.))
+            .border_1()
+            .cursor_pointer()
+            .map(|card| {
+                if chosen {
+                    card.border_color(theme::ink(0.2)).bg(theme::hover())
+                } else {
+                    card.border_color(theme::ink(0.07))
+                        .hover(|style| style.bg(theme::on_glass()))
+                }
+            })
+            .debug_selector(|| format!("access-{}", access.name()))
+            .on_click(move |_, window, cx| change(Change::Access(access), window, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .text_color(access.color())
+                    .child(access.icon().render(13., access.color()))
+                    .child(access.name()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(theme::text_muted())
+                    .child(access.detail()),
+            )
+    });
+    div().flex().flex_wrap().gap(px(8.)).children(cards)
+}
+
 /// The light, dark or system mode, and the themes for the appearance in use.
-fn appearance(settings: &Settings, change: &OnChange) -> Div {
-    let themes = &settings.themes;
+fn appearance(themes: &ThemeSettings, change: &OnChange) -> Div {
     let modes = Mode::ALL.into_iter().map(|mode| {
         let change = change.clone();
         option(
@@ -277,11 +306,13 @@ fn appearance(settings: &Settings, change: &OnChange) -> Div {
             glass == themes.choice.glass,
             div().child(glass.name()),
         )
+        .debug_selector(|| format!("window-glass-{}", glass.name()))
         .on_click(move |_, window, cx| change(Change::Theme(ThemeChange::Glass(glass)), window, cx))
         .into_any_element()
     });
     let glass_detail = match themes.choice.glass {
         Glass::SeeThrough => "Your desktop shows through, blurred.",
+        Glass::Clear => "Your desktop shows sharp. The sidebar keeps a tint.",
         Glass::Solid => "Filled with the theme's color.",
     };
     let list_label = match themes.showing {
@@ -292,25 +323,9 @@ fn appearance(settings: &Settings, change: &OnChange) -> Div {
         "Appearance",
         "How Kratos looks on this computer. Themes come from Kratos, a few popular ones, and the VS Code and Zed themes you have installed.",
         vec![
-            field(
-                "Mode",
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(segmented(modes))
-                    .child(div().text_color(theme::text_muted()).child(mode_detail)),
-            ),
+            field("Mode", explained(segmented(modes), mode_detail)),
             field(list_label, theme_dropdown(themes, change)),
-            field(
-                "Window",
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(segmented(glasses))
-                    .child(div().text_color(theme::text_muted()).child(glass_detail)),
-            ),
+            field("Window", explained(segmented(glasses), glass_detail)),
         ],
     )
 }
@@ -490,8 +505,8 @@ fn agent_color_row(
                 .text_color(theme::text_soft())
                 .child(provider.name()),
         )
-        .child(working(rgb(color), 16.))
-        .child(spiral(rgb(color), 13.))
+        .child(working(Mark::Atom, rgb(color), 16.))
+        .child(working(Mark::Mori, rgb(color), 13.))
         .child(div().ml(px(6.)).flex().gap(px(8.)).children(swatches))
         .child(div().flex_1())
         .child(
@@ -599,6 +614,23 @@ fn field(label: &'static str, control: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
+/// A switch with a sentence about its choice beside it. The switch keeps its width and the sentence wraps, so a long
+/// sentence never pushes one of the options onto a second line.
+fn explained(switch: Div, detail: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(switch.flex_none())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(theme::text_muted())
+                .child(detail.into()),
+        )
+}
+
 fn segmented(options: impl IntoIterator<Item = AnyElement>) -> Div {
     div()
         .p(px(3.))
@@ -649,4 +681,103 @@ fn button(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stateful
             button.child(Icon::IMAGE.render(13., theme::text_muted()))
         })
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, Render, ScrollHandle, TestAppContext};
+
+    use super::*;
+    use crate::{
+        theme::Palette,
+        themes::{Source, Theme, ThemeChoice},
+    };
+
+    /// Part of the page, drawn at the page's full width.
+    struct Part(fn(&OnChange) -> Div);
+
+    impl Render for Part {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let ignore: OnChange = Rc::new(|_: Change, _: &mut Window, _: &mut App| {});
+            div().w(px(WIDTH)).child((self.0)(&ignore))
+        }
+    }
+
+    fn tops(cx: &mut gpui::VisualTestContext, selectors: &[&'static str]) -> Vec<gpui::Pixels> {
+        selectors
+            .iter()
+            .map(|selector| {
+                cx.debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("{selector} is drawn"))
+                    .origin
+                    .y
+            })
+            .collect()
+    }
+
+    fn appearance_with(glass: Glass, change: &OnChange) -> Div {
+        let themes = ThemeSettings {
+            themes: Rc::new(vec![Theme {
+                name: "Kratos Dark".into(),
+                source: Source::Kratos,
+                palette: Palette::KRATOS_DARK,
+            }]),
+            choice: ThemeChoice {
+                glass,
+                ..ThemeChoice::default()
+            },
+            showing: Appearance::Dark,
+            open: false,
+            scroll: ScrollHandle::new(),
+        };
+        appearance(&themes, change)
+    }
+
+    #[gpui::test]
+    fn the_window_switch_keeps_its_three_options_on_one_line_whichever_is_chosen(
+        cx: &mut TestAppContext,
+    ) {
+        let pages: [fn(&OnChange) -> Div; 3] = [
+            |change| appearance_with(Glass::SeeThrough, change),
+            |change| appearance_with(Glass::Clear, change),
+            |change| appearance_with(Glass::Solid, change),
+        ];
+        for (glass, page) in Glass::ALL.into_iter().zip(pages) {
+            let (_, cx) = cx.add_window_view(|_, _| Part(page));
+            let tops = tops(
+                cx,
+                &[
+                    "window-glass-See-through",
+                    "window-glass-Clear",
+                    "window-glass-Solid",
+                ],
+            );
+            assert!(
+                tops.iter().all(|top| *top == tops[0]),
+                "with {} chosen the options start at {tops:?}",
+                glass.name()
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_permission_cards_sit_side_by_side_at_the_page_width(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| {
+            Part(|change| {
+                section(
+                    "New threads",
+                    "",
+                    vec![field("Permissions", permissions(Access::Ask, change))],
+                )
+            })
+        });
+        let tops = tops(
+            cx,
+            &["access-Ask me", "access-Approve for me", "access-Yolo"],
+        );
+        assert!(
+            tops.iter().all(|top| *top == tops[0]),
+            "the cards start at {tops:?}"
+        );
+    }
 }

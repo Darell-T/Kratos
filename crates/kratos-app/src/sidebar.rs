@@ -14,9 +14,10 @@ use gpui_base::{Textarea, input::TextareaState};
 use crate::{
     assets::Icon,
     keys, menu,
-    spiral::spiral,
+    motion::Glide,
     theme,
     threads::{Place, ThreadId},
+    working::{Mark, working},
 };
 
 pub(crate) const WIDTH: f32 = 248.;
@@ -59,6 +60,17 @@ pub(crate) struct Contents<'a> {
     pub(crate) menu: Option<ThreadId>,
     pub(crate) renaming: Option<(ThreadId, &'a Entity<TextareaState>)>,
     pub(crate) project: SharedString,
+    pub(crate) scroll: &'a Glide,
+    pub(crate) engine: EngineLink,
+}
+
+/// Whether the window has found the engine on this machine, which runs real agents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EngineLink {
+    Looking,
+    On,
+    /// Not running, so threads play sample turns.
+    Off,
 }
 
 /// The sidebar is a flat strip of the composer's glass along the window's left edge.
@@ -73,51 +85,61 @@ pub(crate) fn sidebar(contents: Contents, act: OnSide) -> impl IntoElement {
         let act = act.clone();
         nav_item(icon, label, hint(hint_text))
             .id(label)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::hover()))
             .on_click(move |_, window, cx| act(what, window, cx))
     };
-    div().w(px(WIDTH)).flex_none().flex().child(
-        div()
-            .flex_1()
-            // Without this a long thread name widens the sidebar past its column instead of being cut short.
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .p(px(6.))
-            .child(nav(
-                Icon::PEN,
-                "New thread",
-                keys::label("New thread"),
-                SideAct::NewThread,
-            ))
-            .child(nav(
-                Icon::SEARCH,
-                "Search",
-                keys::label("Search threads, files and actions"),
-                SideAct::Search,
-            ))
-            .child(nav(
-                Icon::PULL_REQUEST,
-                "Pull requests",
-                "",
-                SideAct::Go(Place::PullRequests),
-            ))
-            .child(nav_item(Icon::USERS, "Teams", hint("Soon")))
-            .child(
-                div()
-                    .id("threads")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .when(!pinned.is_empty(), |threads| {
-                        threads
-                            .child(heading("Pinned", None))
-                            .children(list(pinned))
-                    })
-                    .child(heading("Threads", Some(contents.project.clone())))
-                    .children(list(rest)),
-            )
-            .child(machine_footer(act.clone())),
-    )
+    div()
+        .w(px(WIDTH))
+        .flex_none()
+        .flex()
+        .bg(theme::rail())
+        .child(
+            div()
+                .flex_1()
+                // Without this a long thread name widens the sidebar past its column instead of being cut short.
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .p(px(6.))
+                .child(nav(
+                    Icon::PEN,
+                    "New thread",
+                    keys::label("New thread"),
+                    SideAct::NewThread,
+                ))
+                .child(nav(
+                    Icon::SEARCH,
+                    "Search",
+                    keys::label("Search threads, files and actions"),
+                    SideAct::Search,
+                ))
+                .child(nav(
+                    Icon::PULL_REQUEST,
+                    "Pull requests",
+                    "",
+                    SideAct::Go(Place::PullRequests),
+                ))
+                .child(nav_item(Icon::USERS, "Teams", hint("Soon")).opacity(0.55))
+                .child(
+                    contents.scroll.over(
+                        div()
+                            .id("threads")
+                            .track_scroll(&contents.scroll.handle)
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .when(!pinned.is_empty(), |threads| {
+                                threads
+                                    .child(heading("Pinned", None))
+                                    .children(list(pinned))
+                            })
+                            .child(heading("Threads", Some(contents.project.clone())))
+                            .children(list(rest)),
+                    ),
+                )
+                .child(machine_footer(contents.engine, act.clone())),
+        )
 }
 
 fn heading(text: &'static str, trailing: Option<SharedString>) -> Div {
@@ -156,7 +178,6 @@ fn row() -> Div {
         .px(px(10.))
         .rounded(px(7.))
         .text_color(theme::text_soft())
-        .hover(|style| style.bg(theme::hover()))
 }
 
 fn nav_item(icon: Icon, label: &'static str, trailing: Div) -> Div {
@@ -187,7 +208,7 @@ fn thread_row(thread: &Row, contents: &Contents, act: &OnSide) -> AnyElement {
     let menu_open = contents.menu == Some(id);
     let open = act.clone();
     let status = if thread.working {
-        spiral(thread.color, 14.).into_any_element()
+        working(Mark::Mori, thread.color, 16.).into_any_element()
     } else if thread.needs_you {
         div()
             .text_size(px(11.))
@@ -204,6 +225,7 @@ fn thread_row(thread: &Row, contents: &Contents, act: &OnSide) -> AnyElement {
                 .id(("thread", id as usize))
                 .group(group.clone())
                 .cursor_pointer()
+                .hover(|style| style.bg(theme::hover()))
                 .when(thread.current || menu_open, |row| row.bg(theme::hover()))
                 .when(thread.current || thread.needs_you, |row| {
                     row.text_color(theme::text())
@@ -295,7 +317,12 @@ fn thread_menu(thread: &Row, act: &OnSide) -> impl IntoElement {
     ))
 }
 
-fn machine_footer(act: OnSide) -> impl IntoElement {
+fn machine_footer(engine: EngineLink, act: OnSide) -> impl IntoElement {
+    let status = match engine {
+        EngineLink::Looking => hint("this machine · finding the engine…"),
+        EngineLink::On => hint("this machine · engine on"),
+        EngineLink::Off => hint("engine off · showing samples").text_color(theme::coral()),
+    };
     div()
         .flex()
         .items_center()
@@ -329,7 +356,7 @@ fn machine_footer(act: OnSide) -> impl IntoElement {
                         .font_weight(FontWeight::MEDIUM)
                         .child("Local"),
                 )
-                .child(hint("this machine · engine on")),
+                .child(status),
         )
         .child(
             div()

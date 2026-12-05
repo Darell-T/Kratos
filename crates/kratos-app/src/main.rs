@@ -7,27 +7,29 @@ mod access;
 mod agent;
 mod appearance;
 mod assets;
+mod attached;
 mod cli;
 mod code;
 mod composer;
+mod desktop;
 mod dictation;
 mod diff;
 mod editors;
 mod effort;
+mod engine;
 mod environment;
 mod file_icon;
 mod frost;
-#[expect(
-    dead_code,
-    reason = "the git screens that use it wait on the design choice"
-)]
 mod git;
+mod git_tab;
 mod github;
 mod home;
 mod keys;
+mod live;
 mod markdown;
 mod menu;
 mod motion;
+mod notice;
 mod palette;
 mod picker;
 mod provider;
@@ -43,7 +45,7 @@ mod settings_page;
 mod sheet;
 mod shell;
 mod sidebar;
-mod spiral;
+mod stir;
 mod terminal;
 mod terminal_panel;
 mod theme;
@@ -90,12 +92,17 @@ fn main() {
             })
             .detach();
 
+            let settings = saved::path();
+            let saved = settings.as_deref().map(saved::load).unwrap_or_default();
+            let screens: Vec<_> = cx.displays().iter().map(|screen| screen.bounds()).collect();
+            let window_bounds = saved
+                .window
+                .and_then(|place| place.on(&screens))
+                .unwrap_or_else(|| {
+                    WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))
+                });
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1440.), px(900.)),
-                    cx,
-                ))),
+                window_bounds: Some(window_bounds),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Kratos".into()),
                     appears_transparent: true,
@@ -109,8 +116,6 @@ fn main() {
                 ..Default::default()
             };
             let args: Vec<OsString> = env::args_os().skip(1).collect();
-            let settings = saved::path();
-            let saved = settings.as_deref().map(saved::load).unwrap_or_default();
             let wallpaper = load_wallpaper(&args, saved.wallpaper.as_deref());
             let project = project(&args);
             cx.open_window(options, |window, cx| {

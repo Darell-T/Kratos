@@ -41,7 +41,9 @@ pub(crate) struct Thread {
     /// The message being edited, which sending replaces along with everything after it.
     pub(crate) editing: Option<usize>,
     /// Commands always allowed in this thread.
-    pub(crate) allowed: Vec<&'static str>,
+    pub(crate) allowed: Vec<SharedString>,
+    /// The engine's thread, once the engine runs this one.
+    pub(crate) engine: Option<kratos_protocol::ThreadId>,
 }
 
 impl Thread {
@@ -59,6 +61,7 @@ impl Thread {
             queued: Vec::new(),
             editing: None,
             allowed: Vec::new(),
+            engine: None,
         }
     }
 

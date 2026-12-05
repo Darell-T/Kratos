@@ -6,13 +6,17 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Div, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea,
-    div, px,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px,
 };
 
 use crate::{
-    assets::Icon, provider::Provider, pulls_page::DraggedPull, sheet::Action, sidebar,
-    spiral::spiral, theme, usage::UsageStack,
+    assets::Icon,
+    provider::Provider,
+    pulls_page::DraggedPull,
+    sheet::Action,
+    sidebar, theme,
+    usage::UsageStack,
+    working::{breathing, sheen},
 };
 
 pub(crate) const HEIGHT: f32 = 40.;
@@ -20,13 +24,17 @@ pub(crate) const HEIGHT: f32 = 40.;
 const TRAFFIC_LIGHTS_WIDTH: f32 = 72.;
 const LEADING: f32 = 12.;
 const TAB_WIDTH: f32 = 220.;
+/// The provider, settings or pull request icon at a tab's start.
+const TAB_ICON: f32 = 15.;
 
 /// What a tab shows at its start.
 #[derive(Clone, Copy)]
 pub(crate) enum TabMark {
     Provider(Provider),
-    /// The agent is working in the tab's thread; its grid is in this color, its model's maker's agent color.
-    Working(Rgba),
+    /// The agent is working in the tab's thread, which runs on this provider.
+    Working(Provider),
+    /// The tab's thread waits on you to answer.
+    NeedsYou(Provider),
     Settings,
     PullRequests,
 }
@@ -228,14 +236,24 @@ fn tab(index: usize, label: TabLabel, on_tab: &OnTab) -> impl IntoElement {
     let mark = match label.mark {
         TabMark::Provider(provider) => provider
             .mark()
-            .render(13., provider.tint())
+            .render(TAB_ICON, provider.tint())
             .into_any_element(),
-        TabMark::Working(color) => spiral(color, 13.).into_any_element(),
+        TabMark::Working(provider) => sheen(
+            move || provider.mark().render(TAB_ICON, provider.tint()),
+            TAB_ICON,
+            ("tab-working", index),
+        )
+        .into_any_element(),
+        TabMark::NeedsYou(provider) => breathing(
+            provider.mark().render(TAB_ICON, provider.tint()),
+            ("tab-needs-you", index),
+        )
+        .into_any_element(),
         TabMark::Settings => Icon::SETTINGS
-            .render(13., theme::text_muted())
+            .render(TAB_ICON, theme::text_muted())
             .into_any_element(),
         TabMark::PullRequests => Icon::PULL_REQUEST
-            .render(13., theme::text_muted())
+            .render(TAB_ICON, theme::text_muted())
             .into_any_element(),
     };
     div()

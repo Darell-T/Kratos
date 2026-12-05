@@ -3,7 +3,11 @@
 //! the threads, the tabs that show them, and the panes at the right: the session card, the code sheet and the
 //! terminal.
 
-use std::{path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+
+mod attaching;
+mod git_link;
+mod live_link;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -17,12 +21,16 @@ use gpui_base::input::{InputEvent, TextareaState};
 
 use crate::{
     access::{Access, AccessPicker, Pick},
-    agent::{self, Act, OnAct, Status},
+    agent::{self, Act, OnAct, Status, Turn},
     appearance::{self, ThemeSettings},
+    attached,
     code::CodeStyle,
     composer::{self, Controls, SendAction, State, attachment, reply_composer},
+    desktop,
     effort::{self, Colors, Effort, Slot},
+    engine::{self, Engine},
     environment::Environment,
+    git_tab::{GitEvent, GitTab},
     home::{home, wallpaper_focus},
     keys,
     markdown::{InlineCode, Scope},
@@ -33,12 +41,13 @@ use crate::{
     pull_page::PullPage,
     pulls::PullRequest,
     pulls_page::{DraggedPull, OpenPull, Opening, PullsPage},
-    saved::{self, Layout, Saved},
+    saved::{self, Layout, Saved, WindowPlace},
     search::{self, Results},
     session::{self, Section},
     settings_page::{Change, Settings, ThemeChange, settings_page},
-    sheet::{self, Action, Contents, OpenIn, Searched, View, sheet},
-    sidebar::{self, Row, SideAct, sidebar},
+    sheet::{self, Action, Contents, OpenIn, Searched, Side, View, sheet},
+    sidebar::{self, EngineLink, Row, SideAct, sidebar},
+    stir::Stir,
     terminal_panel::{self, TerminalEvent, TerminalPanel},
     theme,
     themes::{self, Theme, ThemeChoice},
@@ -76,9 +85,17 @@ pub(crate) struct Shell {
     message: Entity<TextareaState>,
     reply: Entity<TextareaState>,
     usage: Entity<UsageStack>,
-    transcript: ScrollHandle,
+    transcript: motion::Glide,
     /// Moves the agents' turns on, tick by tick, while any is working.
     playback: Option<Task<()>>,
+    /// The engine on this machine, once it has answered.
+    engine: Option<Engine>,
+    /// Whether the look for the engine has finished, so a missing engine means it isn't running.
+    engine_looked: bool,
+    /// What the engine reports for each thread it runs, folded in as it arrives.
+    following: HashMap<ThreadId, Task<()>>,
+    /// Queued messages that became due while the turns moved on, waiting to go to the engine.
+    outbox: Vec<ThreadId>,
     project: PathBuf,
     tree: FileTree,
     pulls: Entity<PullsPage>,
@@ -86,7 +103,12 @@ pub(crate) struct Shell {
     pull_pages: Vec<Entity<PullPage>>,
     /// The right-hand column: the code sheet and the file it shows, and the terminal under it.
     sheet_open: bool,
+    /// The sheet covers the whole panel, for reading code or a diff at full width.
+    sheet_full: bool,
     view: Option<View>,
+    /// Which list the sheet's side shows, and the Changes tab that lists what git sees.
+    side: Side,
+    git: Entity<GitTab>,
     terminal: Entity<TerminalPanel>,
     terminal_open: bool,
     terminal_height: f32,
@@ -107,7 +129,8 @@ pub(crate) struct Shell {
     query: String,
     results: Option<(String, Results)>,
     searching: Option<Task<()>>,
-    sheet_scroll: ScrollHandle,
+    sheet_scroll: motion::Glide,
+    sidebar_scroll: motion::Glide,
     settings_scroll: motion::Glide,
     theme_list_scroll: ScrollHandle,
     theme_menu_open: bool,
@@ -128,7 +151,7 @@ pub(crate) struct Shell {
     access_picker: Entity<AccessPicker>,
     environment: Entity<Environment>,
     /// The files to send with the next message.
-    attachments: Vec<PathBuf>,
+    attachments: Vec<SharedString>,
     /// The copy button that shows its check, and the timer that clears it.
     copied: Option<SharedString>,
     copied_reset: Option<Task<()>>,
@@ -141,6 +164,8 @@ pub(crate) struct Shell {
     /// What the settings file holds, or will once the write under way lands; the file's place; and that write, which
     /// waits a moment so a drag writes once when it stops rather than on every frame.
     saved: Saved,
+    /// Where the window is, kept for the settings file.
+    window_place: Option<WindowPlace>,
     settings: Option<PathBuf>,
     saving: Option<Task<()>>,
     /// The sidebar, the session card and the right-hand column sliding in and out as they open and close.
@@ -155,6 +180,8 @@ pub(crate) struct Shell {
     theme_choice: ThemeChoice,
     system_appearance: theme::Appearance,
     _appearance_watch: Subscription,
+    /// What the system was last told to show behind the window, so it is told again only when the glass changes.
+    backdrop: Option<gpui::WindowBackgroundAppearance>,
 }
 
 /// A pane edge that can be dragged.
@@ -178,6 +205,8 @@ struct Resizing {
 struct Picture {
     image: Arc<RenderImage>,
     bounds: Bounds<Pixels>,
+    /// What the agents are doing, which moves the picture like paper in the wind.
+    stir: Stir,
 }
 
 impl Shell {
@@ -233,6 +262,10 @@ impl Shell {
             window,
             |shell, _, event: &TerminalEvent, window, cx| match event {
                 TerminalEvent::Empty => shell.hide_terminal(window, cx),
+                TerminalEvent::Open { path, line } => match line {
+                    Some(line) => shell.open_line(path.clone(), *line, cx),
+                    None => shell.open_file(path.clone(), cx),
+                },
             },
         )
         .detach();
@@ -316,6 +349,11 @@ impl Shell {
             shell.open_pull(open.pull.clone(), open.opening, window, cx);
         })
         .detach();
+        let git = cx.new(|cx| GitTab::new(project.clone(), window, cx));
+        cx.subscribe(&git, |shell, _, event: &GitEvent, cx| {
+            shell.show_change(event, cx);
+        })
+        .detach();
         let mut shell = Self {
             wallpaper,
             wallpaper_path,
@@ -326,14 +364,21 @@ impl Shell {
             message,
             reply,
             usage: cx.new(|_| UsageStack::default()),
-            transcript: ScrollHandle::new(),
+            transcript: motion::Glide::new(),
             playback: None,
+            engine: None,
+            engine_looked: false,
+            following: HashMap::new(),
+            outbox: Vec::new(),
             tree: FileTree::new(project.clone()),
             pulls,
             pull_pages: Vec::new(),
             project,
             sheet_open: false,
+            sheet_full: false,
             view: None,
+            side: Side::default(),
+            git,
             terminal,
             terminal_open: false,
             terminal_height: saved.layout.terminal_height,
@@ -349,7 +394,8 @@ impl Shell {
             query: String::new(),
             results: None,
             searching: None,
-            sheet_scroll: ScrollHandle::new(),
+            sheet_scroll: motion::Glide::new(),
+            sidebar_scroll: motion::Glide::new(),
             settings_scroll: motion::Glide::new(),
             theme_list_scroll: ScrollHandle::new(),
             theme_menu_open: false,
@@ -378,6 +424,7 @@ impl Shell {
             card_motion: motion::Presence::new(false),
             column_motion: motion::Presence::new(false),
             column_held: (false, false),
+            window_place: Some(WindowPlace::of(window.window_bounds())),
             saved,
             settings,
             saving: None,
@@ -386,10 +433,18 @@ impl Shell {
             theme_choice,
             system_appearance: appearance_of(window.appearance()),
             _appearance_watch: appearance_watch,
+            backdrop: None,
         };
         shell.apply_theme(cx);
+        shell.find_engine(cx);
+        shell.read_desktop(cx);
         // A sample thread is still working, so the turns play from the start.
         shell.play(cx);
+        cx.observe_window_bounds(window, |shell, window, cx| {
+            shell.window_place = Some(WindowPlace::of(window.window_bounds()));
+            shell.remember(cx);
+        })
+        .detach();
         shell
     }
 
@@ -439,22 +494,25 @@ impl Shell {
             return;
         }
         input.update(cx, |state, cx| state.clean(window, cx));
-        let files: Vec<SharedString> = self
-            .attachments
-            .drain(..)
-            .map(|path| file_name(&path))
-            .collect();
+        let files = std::mem::take(&mut self.attachments);
         match self.place() {
             Place::Thread(id) => {
-                if let Some(thread) = self.thread_mut(id) {
-                    send_in(thread, text, files);
+                let live = self.thread(id).is_some_and(|thread| self.runs_live(thread));
+                let due = self
+                    .thread_mut(id)
+                    .is_some_and(|thread| send_in(thread, text, files, live));
+                if due {
+                    self.send_live(id, cx);
                 }
             }
             Place::Home | Place::Settings | Place::PullRequests | Place::PullRequest(_) => {
                 let id = self.next_id;
                 self.next_id += 1;
                 let title = if text.is_empty() {
-                    files.first().cloned().unwrap_or_default()
+                    files
+                        .first()
+                        .map(|file| attached::label(file))
+                        .unwrap_or_default()
                 } else {
                     title_from(&text)
                 };
@@ -462,8 +520,12 @@ impl Shell {
                 thread.effort = self.effort;
                 thread.access = self.access;
                 thread.plan = self.plan;
-                send_in(&mut thread, text, files);
+                let live = self.runs_live(&thread);
+                let due = send_in(&mut thread, text, files, live);
                 self.threads.insert(0, thread);
+                if due {
+                    self.send_live(id, cx);
+                }
                 self.tabs[self.active].replace(Place::Thread(id));
                 self.session_open = None;
                 self.reply.update(cx, |state, cx| state.focus(window, cx));
@@ -481,6 +543,9 @@ impl Shell {
                 cx.background_executor().timer(agent::TICK).await;
                 let working = shell.update(cx, |shell, cx| {
                     let working = shell.advance();
+                    for id in std::mem::take(&mut shell.outbox) {
+                        shell.send_live(id, cx);
+                    }
                     if shell.current().is_some_and(Thread::is_working) {
                         shell.transcript.scroll_to_bottom();
                     }
@@ -497,11 +562,16 @@ impl Shell {
     /// Moves every working turn on one tick, and sends a thread's next queued message once its turn is done. Says
     /// whether any turn is still working.
     fn advance(&mut self) -> bool {
+        let engine_on = self.engine.is_some();
+        let outbox = &mut self.outbox;
         self.threads.iter_mut().fold(false, |working, thread| {
             let moving = thread.advance();
             if thread.status() == Status::Done && !thread.queued.is_empty() {
                 let (text, files) = thread.queued.remove(0);
-                send_in(thread, text, files);
+                let live = engine_on && engine::order(thread).is_some();
+                if send_in(thread, text, files, live) {
+                    outbox.push(thread.id);
+                }
                 return true;
             }
             moving | working
@@ -509,7 +579,10 @@ impl Shell {
     }
 
     /// Stops the agent in the thread on screen.
-    fn stop(&mut self) {
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.current().map(|thread| thread.id) {
+            self.stop_live(id, cx);
+        }
         if let Some(turn) = self.current_mut().and_then(Thread::last_turn) {
             turn.stop();
         }
@@ -527,7 +600,15 @@ impl Shell {
         if let Some(turn) = thread.last_turn() {
             turn.stop();
         }
-        send_in(thread, text, files);
+        let id = thread.id;
+        self.stop_live(id, cx);
+        let live = self.thread(id).is_some_and(|thread| self.runs_live(thread));
+        let due = self
+            .thread_mut(id)
+            .is_some_and(|thread| send_in(thread, text, files, live));
+        if due {
+            self.send_live(id, cx);
+        }
         self.transcript.scroll_to_bottom();
         self.play(cx);
     }
@@ -558,7 +639,17 @@ impl Shell {
             return;
         };
         if act == Act::Retry {
+            let asked = entry
+                .checked_sub(1)
+                .is_some_and(|at| matches!(thread.entries.get(at), Some(Entry::You { .. })));
             thread.entries.truncate(entry);
+            if thread.engine.is_some() && asked {
+                thread.entries.push(Entry::Agent(Turn::live()));
+                let id = thread.id;
+                self.send_live(id, cx);
+                self.play(cx);
+                return;
+            }
             let turn = thread.turn(agent::SAMPLE);
             thread.entries.push(Entry::Agent(turn));
             self.play(cx);
@@ -570,6 +661,10 @@ impl Shell {
         match act {
             Act::Toggle(step) => turn.toggle(step),
             Act::Fold(run) => turn.fold(run),
+            Act::Answer(answer) if turn.live.is_some() => {
+                let request = turn.live_request();
+                self.answer_live(request, answer, cx);
+            }
             Act::Answer(answer) => {
                 turn.answer(answer);
                 let allowed = turn.allowed.clone();
@@ -655,27 +750,6 @@ impl Shell {
             Some(thread) => thread.plan = on,
             None => self.plan = on,
         }
-    }
-
-    /// Asks the system for files to send with the next message.
-    fn attach(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Attach".into()),
-        });
-        cx.spawn(async move |shell, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await {
-                shell
-                    .update(cx, |shell, cx| {
-                        shell.attachments.extend(paths);
-                        cx.notify();
-                    })
-                    .ok();
-            }
-        })
-        .detach();
     }
 
     /// Asks the system for another project folder, and moves the file tree, search and new terminals to it.
@@ -781,9 +855,9 @@ impl Shell {
 
     fn change_setting(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         match change {
-            Change::Provider(provider) => {
-                self.model = provider.default_model();
-                self.effort = self.effort.within(self.model);
+            Change::Model(model) => {
+                self.model = model;
+                self.effort = self.effort.within(model);
             }
             Change::Effort(effort) => self.effort = effort,
             Change::Access(access) => self.access = access,
@@ -902,13 +976,13 @@ impl Shell {
         self.open_at(path, Some(found), cx);
         let above = found.saturating_sub(6) as f32;
         self.sheet_scroll
-            .set_offset(point(px(0.), -px(above * self.code_style.line_height())));
+            .jump_to(above * self.code_style.line_height());
     }
 
     /// Opens `path` in the code sheet: its diff if the thread changed it, the file otherwise.
     fn open_file(&mut self, path: SharedString, cx: &mut Context<Self>) {
         self.open_at(path, None, cx);
-        self.sheet_scroll.set_offset(point(px(0.), px(0.)));
+        self.sheet_scroll.jump_to(0.);
     }
 
     fn open_at(&mut self, path: SharedString, found: Option<u32>, cx: &mut Context<Self>) {
@@ -965,6 +1039,31 @@ impl Shell {
                     .ok();
             }),
             close: Self::action(cx, |shell, _, _| shell.sheet_open = false),
+            full_screen: Self::action(cx, |shell, _, _| shell.sheet_full = !shell.sheet_full),
+            pick: {
+                let shell = cx.weak_entity();
+                Rc::new(move |line, extend, _, cx| {
+                    shell
+                        .update(cx, |shell, cx| {
+                            if let Some(view) = shell.view.as_mut() {
+                                view.pick(line, extend);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                })
+            },
+            side: Self::side_action(cx),
+            choose_folder: Self::action(cx, |shell, _, cx| shell.choose_folder(cx)),
+            undo: Self::undo_action(cx),
+            add_to_chat: Self::action(cx, |shell, window, cx| {
+                if let Some(lines) = shell.view.as_mut().and_then(View::take_picked) {
+                    shell.attachments.push(lines);
+                    shell
+                        .input()
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }
+            }),
         }
     }
 
@@ -1028,6 +1127,7 @@ impl Shell {
                 let width = drag.from_size + f32::from(drag.from - at.x);
                 let widest = f32::from(panel.width) - READABLE - PANE_GAP * 2.;
                 if self.sheet_open {
+                    self.sheet_full = false;
                     self.column_width = width.clamp(sheet::NARROWEST, widest.max(sheet::NARROWEST));
                 } else {
                     self.terminal_width = width.clamp(
@@ -1106,6 +1206,9 @@ impl Shell {
         let sheet = sheet_open.then(|| {
             div().flex_1().min_h_0().child(sheet(
                 Contents {
+                    side: self.side,
+                    git: &self.git,
+                    changed: self.git.read(cx).count(),
                     view: self.view.as_ref(),
                     rows: self.tree.rows(),
                     changes: &changes,
@@ -1113,6 +1216,7 @@ impl Shell {
                     search_state: self.search_state(),
                     scroll: &self.sheet_scroll,
                     width,
+                    full: self.sheet_full,
                 },
                 self.open_in.clone(),
                 &self.code_style,
@@ -1178,19 +1282,13 @@ impl Shell {
     ) -> AnyElement {
         let changes = self.changes();
         let panel = f32::from(panel_size(window, self.sidebar_open).width);
-        let (wanted, narrowest) = if self.column_held.0 {
+        let wanted = if self.column_held.0 {
             (self.column_width, sheet::NARROWEST)
         } else {
             (self.terminal_width, terminal_panel::NARROWEST)
         };
-        // The column sits beside the conversation when both fit, and otherwise covers all of it, so the conversation
-        // never shows cut off at the column's edge.
-        let beside = wanted.min(panel - READABLE - PANE_GAP * 2.);
-        let column_width = if beside >= narrowest {
-            beside
-        } else {
-            panel - PANE_GAP * 2.
-        };
+        let full = self.sheet_full && self.column_held.0;
+        let column_width = column_width(panel, wanted, full);
         let covered = ((column_width + PANE_GAP * 2.) * column).max((self.card_width + 24.) * card);
         let (left, right) = content_insets(panel, widest(self.place()), covered);
         div()
@@ -1263,7 +1361,7 @@ impl Shell {
         self.session_open = None;
         self.thread_menu = None;
         if let Some(view) = &self.view
-            && matches!(view, View::Diff(_))
+            && matches!(view, View::Diff { .. })
         {
             self.view = None;
         }
@@ -1517,6 +1615,11 @@ impl Shell {
                 Run::ToggleDetails,
             ),
             action(crate::assets::Icon::FILE, "View code", Run::ViewCode),
+            action(
+                crate::assets::Icon::BRANCH,
+                "Review and commit changes",
+                Run::ViewChanges,
+            ),
             action(crate::assets::Icon::SETTINGS, "Settings", Run::Settings),
         ];
         commands.extend(self.threads.iter().map(|thread| Command {
@@ -1615,6 +1718,7 @@ impl Shell {
             Run::ToggleTerminal => self.toggle_terminal(window, cx),
             Run::ToggleDetails => self.toggle_card(),
             Run::ViewCode => self.sheet_open = true,
+            Run::ViewChanges => self.show_changes(),
             Run::Settings => self.go(Place::Settings, window, cx),
             Run::Thread(id) => self.go(Place::Thread(id), window, cx),
             Run::File(path) => self.open_file(path, cx),
@@ -1624,6 +1728,7 @@ impl Shell {
 
     /// Places the wallpaper in the main panel, with its subject looking out above the composer.
     fn picture(&mut self, window: &mut Window) -> Option<Picture> {
+        let stir = Stir::of(&self.threads);
         let wallpaper = self.wallpaper.as_mut()?;
         let panel = panel_size(window, self.sidebar_open);
         let placed = wallpaper.placement(panel, wallpaper_focus(panel));
@@ -1635,6 +1740,7 @@ impl Shell {
             snap(placed.size.height) as u32,
         );
         Some(Picture {
+            stir,
             image: wallpaper.image_at(pixels, window),
             bounds: Bounds::new(
                 point(
@@ -1657,9 +1763,9 @@ impl Shell {
             .attachments
             .iter()
             .enumerate()
-            .map(|(index, path)| {
+            .map(|(index, reference)| {
                 attachment(
-                    file_name(path),
+                    attached::label(reference),
                     index,
                     Self::action(cx, move |shell, _, _| {
                         if index < shell.attachments.len() {
@@ -1679,11 +1785,29 @@ impl Shell {
             send: Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
                 send.update(cx, |shell, cx| shell.send(window, cx)).ok();
             }) as SendAction,
-            stop: Self::action(cx, |shell, _, _| shell.stop()),
+            stop: Self::action(cx, |shell, _, cx| shell.stop(cx)),
             attach: Self::action(cx, |shell, _, cx| shell.attach(cx)),
             picker: self.picker.clone(),
             access: self.access_picker.clone(),
             attachments,
+            drop: {
+                let shell = cx.weak_entity();
+                Rc::new(
+                    move |paths: &gpui::ExternalPaths, _: &mut Window, cx: &mut gpui::App| {
+                        shell
+                            .update(cx, |shell, cx| shell.take_paths(paths.paths(), cx))
+                            .ok();
+                    },
+                )
+            },
+            paste: {
+                let shell = cx.weak_entity();
+                Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
+                    shell
+                        .update(cx, |shell, cx| shell.paste_files(cx))
+                        .unwrap_or(false)
+                })
+            },
         }
     }
 
@@ -1825,6 +1949,7 @@ impl Shell {
                     copied: self.copied.as_ref(),
                     agent_color: self.agent_colors.rgb(current.model.maker),
                     code: InlineCode::Tinted,
+                    text_size: crate::markdown::TEXT_SIZE,
                 };
                 let composer = reply_composer(
                     &self.reply,
@@ -1859,10 +1984,14 @@ impl Shell {
                 TabMark::PullRequests,
             ),
             Place::Thread(id) => match self.thread(id) {
-                Some(thread) if thread.is_working() => {
-                    let color = self.agent_colors.rgb(thread.model.maker);
-                    (thread.title.clone(), TabMark::Working(color))
-                }
+                Some(thread) if thread.is_working() => (
+                    thread.title.clone(),
+                    TabMark::Working(thread.model.subscription),
+                ),
+                Some(thread) if thread.needs_you() => (
+                    thread.title.clone(),
+                    TabMark::NeedsYou(thread.model.subscription),
+                ),
                 Some(thread) => (
                     thread.title.clone(),
                     TabMark::Provider(thread.model.subscription),
@@ -1960,6 +2089,12 @@ impl Shell {
                 menu: self.thread_menu,
                 renaming: self.renaming.as_ref().map(|(id, input)| (*id, input)),
                 project: file_name(&self.project),
+                scroll: &self.sidebar_scroll,
+                engine: match (&self.engine, self.engine_looked) {
+                    (Some(_), _) => EngineLink::On,
+                    (None, false) => EngineLink::Looking,
+                    (None, true) => EngineLink::Off,
+                },
             },
             Rc::new(move |act, window, cx| {
                 shell
@@ -2008,6 +2143,7 @@ impl Shell {
                 .get(terminal.default_shell())
                 .map(|name| (*name).to_owned()),
             theme: self.theme_choice.clone(),
+            window: self.window_place,
             layout: Layout {
                 sidebar_open: self.sidebar_open,
                 card_width: self.card_width,
@@ -2035,6 +2171,21 @@ impl Shell {
         cx.refresh_windows();
     }
 
+    /// Reads the desktop picture off the window's thread, then recolors the window so clear glass tints only as much
+    /// as that picture needs.
+    fn read_desktop(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |shell, cx| {
+            let shade = cx.background_spawn(async { desktop::shade() }).await;
+            shell
+                .update(cx, |shell, cx| {
+                    theme::set_desktop(shade);
+                    shell.apply_theme(cx);
+                })
+                .ok();
+        })
+        .detach();
+    }
+
     /// Writes the settings once they have stayed the same for a moment after a change.
     fn remember(&mut self, cx: &mut Context<Self>) {
         const SETTLE: Duration = Duration::from_millis(400);
@@ -2053,10 +2204,15 @@ impl Shell {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" && self.sheet_open {
-            self.sheet_open = false;
-            cx.notify();
+        if event.keystroke.key != "escape" || !self.sheet_open {
+            return;
         }
+        if self.sheet_full {
+            self.sheet_full = false;
+        } else {
+            self.sheet_open = false;
+        }
+        cx.notify();
     }
 }
 
@@ -2068,9 +2224,15 @@ impl Focusable for Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let backdrop = theme::backdrop();
+        if self.backdrop != Some(backdrop) {
+            window.set_background_appearance(backdrop);
+            self.backdrop = Some(backdrop);
+        }
         self.sync_pickers(cx);
         self.sync_pulls_in_tabs(cx);
         self.remember(cx);
+        self.watch_git(cx);
         // At home the wallpaper fills the main panel; elsewhere the panel is the same frosted glass as the sidebar.
         let at_home = self.place() == Place::Home;
         let picture = if at_home { self.picture(window) } else { None };
@@ -2119,6 +2281,8 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|shell, _: &keys::NewThread, window, cx| shell.new_thread(window, cx)),
             )
+            .on_action(|_: &keys::FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &keys::FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|shell, _: &keys::NewTab, window, cx| shell.new_tab(window, cx)))
             .on_action(cx.listener(|shell, _: &keys::CloseTab, window, cx| {
                 shell.close_tab(shell.active, window, cx);
@@ -2132,6 +2296,10 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &keys::ToggleTerminal, window, cx| {
                 shell.toggle_terminal(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::ViewChanges, _, cx| {
+                shell.show_changes();
+                cx.notify();
             }))
             .on_action(cx.listener(|shell, _: &keys::ToggleDetails, _, cx| {
                 shell.toggle_card();
@@ -2191,17 +2359,24 @@ impl Render for Shell {
 
 /// Adds a message to a thread and starts the agent's answer, or queues it while the agent is busy. A message being
 /// edited replaces the old one and everything after it.
-fn send_in(thread: &mut Thread, text: SharedString, files: Vec<SharedString>) {
+/// Puts your message in `thread`, or in its queue while its agent works. Says whether the message is due to go to the
+/// engine now, for a `live` thread the engine runs.
+fn send_in(thread: &mut Thread, text: SharedString, files: Vec<SharedString>, live: bool) -> bool {
     if let Some(at) = thread.editing.take() {
         thread.entries.truncate(at);
     } else if thread.is_busy() {
         thread.queued.push((text, files));
-        return;
+        return false;
     }
     thread.when = "now";
     thread.entries.push(Entry::You { text, files });
-    let turn = thread.turn(agent::SAMPLE);
+    let turn = if live {
+        Turn::live()
+    } else {
+        thread.turn(agent::SAMPLE)
+    };
     thread.entries.push(Entry::Agent(turn));
+    live
 }
 
 fn file_name(path: &std::path::Path) -> SharedString {
@@ -2275,12 +2450,18 @@ fn input(
 
 impl Picture {
     fn element(self) -> impl IntoElement {
-        img(ImageSource::Render(self.image))
+        div()
             .absolute()
-            .left(self.bounds.origin.x)
-            .top(self.bounds.origin.y)
-            .w(self.bounds.size.width)
-            .h(self.bounds.size.height)
+            .size_full()
+            .child(
+                img(ImageSource::Render(self.image.clone()))
+                    .absolute()
+                    .left(self.bounds.origin.x)
+                    .top(self.bounds.origin.y)
+                    .w(self.bounds.size.width)
+                    .h(self.bounds.size.height),
+            )
+            .children(self.stir.element(self.image, self.bounds))
     }
 }
 
@@ -2341,6 +2522,17 @@ fn content_insets(panel: f32, widest: f32, covered: f32) -> (f32, f32) {
     (natural.min(panel - right - READABLE).max(0.), right)
 }
 
+/// How wide the right-hand column is in a panel `panel` wide: `wanted` while it fits beside the conversation, and the
+/// whole panel when it doesn't or when the sheet is `full` screen, so the conversation never shows cut off at its edge.
+fn column_width(panel: f32, (wanted, narrowest): (f32, f32), full: bool) -> f32 {
+    let beside = wanted.min(panel - READABLE - PANE_GAP * 2.);
+    if full || beside < narrowest {
+        panel - PANE_GAP * 2.
+    } else {
+        beside
+    }
+}
+
 /// The panel beside the sidebar, which is `sidebar` of the way in (0 to 1).
 fn main_panel(
     picture: Option<Picture>,
@@ -2360,7 +2552,7 @@ fn main_panel(
         .border_1()
         .border_color(theme::glass_rim())
         .bg(if solid {
-            theme::window()
+            theme::backing()
         } else {
             theme::glass()
         })
@@ -2504,6 +2696,20 @@ mod tests {
         assert_eq!(
             content_insets(panel, widest(Place::Settings), 0.),
             (416., 416.)
+        );
+    }
+
+    #[test]
+    fn the_column_fills_the_panel_when_full_screen_or_too_wide_to_sit_beside() {
+        let panel = 1600.;
+        let wanted = (700., sheet::NARROWEST);
+        assert_eq!(column_width(panel, wanted, false), 700.);
+        assert_eq!(column_width(panel, wanted, true), panel - PANE_GAP * 2.);
+        let narrow = READABLE + PANE_GAP * 2. + sheet::NARROWEST - 1.;
+        assert_eq!(
+            column_width(narrow, wanted, false),
+            narrow - PANE_GAP * 2.,
+            "no room beside the conversation, so it covers it"
         );
     }
 }

@@ -9,14 +9,22 @@ use gpui::{
 };
 use gpui_base::Textarea;
 
+use std::rc::Rc;
+
 use super::PullPage;
 use crate::{
     assets::Icon,
+    composer::{self, SendAction},
+    frost::frosted,
     menu,
     pulls::{self, MergeMethod, Reply, State},
     pulls_page::button,
     theme,
 };
+
+/// The reply pill's height at one line, and its send button's.
+const PILL: f32 = 48.;
+const SEND: f32 = 32.;
 
 /// Something the page sends through gh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,9 +102,9 @@ impl PullPage {
         }
     }
 
-    /// The box pinned under the conversation, as wide as it, with what it can send. An open pull request someone else
-    /// opened can also be approved or have changes requested, which GitHub refuses on your own; a finished one only takes
-    /// comments.
+    /// The box pinned under the conversation, as wide as it: a pill like the thread's reply, whose round button
+    /// comments. An open pull request someone else opened can also be approved or have changes requested, under the
+    /// pill, which GitHub refuses on your own; a finished one only takes comments.
     pub(super) fn reply_box(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let busy = matches!(self.sending, Sending::Busy);
         let typed = !self.reply.read(cx).value().trim().is_empty();
@@ -133,50 +141,94 @@ impl PullPage {
                 ),
             ]
         });
-        let comment = action("comment", None, "Comment", Reply::Comment, typed);
+        let failure = self.failure(|send| matches!(send, Send::Reply(_) | Send::Delete));
+        let under = reviewable || busy || failure.is_some();
         div()
             .flex_none()
-            .pt(px(14.))
-            .border_t_1()
-            .border_color(theme::divider())
+            .pt(px(12.))
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .child(self.reply_field(typed, window, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().flex_1().min_w_0().children(
-                        self.failure(|send| matches!(send, Send::Reply(_) | Send::Delete)),
-                    ))
-                    .when(busy, |row| {
-                        row.child(div().text_color(theme::text_muted()).child("Sending…"))
-                    })
-                    .children(reviews.into_iter().flatten())
-                    .child(comment),
-            )
+            .gap(px(8.))
+            .child(self.reply_pill(typed && !busy, window, cx))
+            .when(under, |reply| {
+                reply.child(
+                    div()
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(12.))
+                        .child(div().flex_1().min_w_0().children(failure))
+                        .when(busy, |row| {
+                            row.child(div().text_color(theme::text_muted()).child("Sending…"))
+                        })
+                        .children(reviews.into_iter().flatten()),
+                )
+            })
+    }
+
+    /// The pill the reply is written in, with the button that sends it as a comment.
+    fn reply_pill(&self, ready: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.reply.focus_handle(cx).is_focused(window);
+        let page = cx.weak_entity();
+        let comment: SendAction = Rc::new(move |window, cx| {
+            if ready {
+                page.update(cx, |page, cx| {
+                    page.send(Send::Reply(Reply::Comment), window, cx)
+                })
+                .ok();
+            }
+        });
+        let state = composer::State {
+            has_text: ready,
+            focused,
+            working: false,
+        };
+        frosted(
+            PILL / 2.,
+            div()
+                .min_h(px(PILL))
+                .pl(px(18.))
+                .pr(px(8.))
+                .flex()
+                .items_end()
+                .gap(px(8.))
+                .rounded(px(PILL / 2.))
+                .border_1()
+                .border_color(composer::rim(focused))
+                .bg(theme::glass())
+                .shadow(vec![composer::shadow()])
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .py(px(13.))
+                        .text_size(px(13.5))
+                        .line_height(px(20.))
+                        .child(self.reply_field(focused, cx)),
+                )
+                .child(
+                    div()
+                        .h(px(PILL - 2.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .child(composer::send_button(SEND, state, comment.clone(), comment)),
+                ),
+        )
     }
 
     /// The field the reply is written in. Until it is focused or holds words, a stand-in that looks the same takes its
     /// place: gpui-base's field marks itself changed every time it paints, which would draw the whole page again on
     /// every frame any other part of the window animates.
-    fn reply_field(&self, typed: bool, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let live = typed || self.reply.focus_handle(cx).is_focused(window);
-        let field = div()
-            .id("reply-field")
-            .min_h(px(84.))
-            .px(px(12.))
-            .py(px(10.))
-            .rounded(px(8.))
-            .bg(theme::on_glass());
-        if live {
+    fn reply_field(&self, focused: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let field = div().id("reply-field");
+        if focused || !self.reply.read(cx).value().is_empty() {
             return field.child(Textarea::new(&self.reply));
         }
         field
             .cursor_text()
-            .text_color(theme::text_faint())
+            .text_color(theme::text_muted())
             .child("Leave a comment")
             .on_click(cx.listener(|page, _, window, cx| {
                 page.reply.update(cx, |reply, cx| reply.focus(window, cx));

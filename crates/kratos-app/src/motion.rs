@@ -9,8 +9,8 @@ use std::{
 };
 
 use gpui::{
-    Animation, DispatchPhase, HitboxBehavior, IntoElement, ScrollHandle, ScrollWheelEvent, Styled,
-    Window, canvas, ease_in_out, ease_out_quint, point, px,
+    Animation, DispatchPhase, Div, HitboxBehavior, IntoElement, ParentElement, ScrollHandle,
+    ScrollWheelEvent, Styled, Window, canvas, div, ease_in_out, ease_out_quint, point, px,
 };
 
 /// Seconds since the first moving drawing, as of this frame, and a request to paint the next one.
@@ -100,6 +100,30 @@ impl Glide {
         }
     }
 
+    /// Jumps straight to the bottom, dropping any glide on its way somewhere else.
+    pub(crate) fn scroll_to_bottom(&self) {
+        self.to.set(None);
+        self.handle.scroll_to_bottom();
+    }
+
+    /// Jumps straight to `y` pixels down from the top, dropping any glide on its way somewhere else.
+    pub(crate) fn jump_to(&self, y: f32) {
+        self.to.set(None);
+        self.handle.set_offset(point(px(0.), px(-y)));
+    }
+
+    /// `list`, which tracks `handle`, with the layer that makes the wheel glide it laid over it.
+    pub(crate) fn over(&self, list: impl IntoElement) -> Div {
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(list)
+            .child(self.wheel())
+    }
+
     /// Heads `by` pixels further from wherever it was already heading, within the list.
     fn by(&self, by: f32) {
         let from = self
@@ -157,8 +181,14 @@ impl Glide {
                 glide.step(window);
                 let line = window.line_height();
                 window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
-                        glide.by(f32::from(event.delta.pixel_delta(line).y));
+                    let delta = event.delta.pixel_delta(line);
+                    // A sideways scroll goes on to whatever inside scrolls sideways, such as long lines of code.
+                    let upright = delta.y.abs() >= delta.x.abs();
+                    if phase == DispatchPhase::Capture
+                        && upright
+                        && hitbox.should_handle_scroll(window)
+                    {
+                        glide.by(f32::from(delta.y));
                         cx.stop_propagation();
                         window.refresh();
                     }

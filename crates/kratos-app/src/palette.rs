@@ -32,6 +32,7 @@ pub(crate) enum Run {
     ToggleTerminal,
     ToggleDetails,
     ViewCode,
+    ViewChanges,
     Settings,
     Thread(ThreadId),
     File(SharedString),
