@@ -57,9 +57,13 @@ impl Icon {
         path: "icons/folder.svg",
         bytes: include_bytes!("../assets/icons/folder.svg"),
     };
-    pub(crate) const LOCK: Self = Self {
-        path: "icons/lock.svg",
-        bytes: include_bytes!("../assets/icons/lock.svg"),
+    pub(crate) const UNLOCK: Self = Self {
+        path: "icons/unlock.svg",
+        bytes: include_bytes!("../assets/icons/unlock.svg"),
+    };
+    pub(crate) const THOUGHT: Self = Self {
+        path: "icons/thought.svg",
+        bytes: include_bytes!("../assets/icons/thought.svg"),
     };
     pub(crate) const MIC: Self = Self {
         path: "icons/mic.svg",
@@ -221,7 +225,7 @@ impl Icon {
         bytes: include_bytes!("../assets/icons/providers/openai.svg"),
     };
 
-    const ALL: [Self; 47] = [
+    const ALL: [Self; 48] = [
         Self::ARROW_UP,
         Self::BRANCH,
         Self::CHEVRON_DOWN,
@@ -229,8 +233,9 @@ impl Icon {
         Self::CHEVRON_RIGHT,
         Self::FILE,
         Self::FOLDER,
-        Self::LOCK,
+        Self::UNLOCK,
         Self::MIC,
+        Self::THOUGHT,
         Self::MONITOR,
         Self::PANEL_LEFT,
         Self::DETAILS,

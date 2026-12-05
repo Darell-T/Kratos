@@ -602,7 +602,7 @@ mod tests {
 
     #[test]
     fn the_256_colors_are_the_theme_then_a_cube_then_grays() {
-        let ansi = crate::code::CodeStyle::default().ansi;
+        let ansi = crate::code::CodeStyle::kratos(crate::theme::Appearance::Dark).ansi;
         assert_eq!(indexed(3, &ansi), ansi[3]);
         assert_eq!(
             Rgba::from(indexed(16, &ansi)),

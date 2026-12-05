@@ -79,7 +79,7 @@ pub(crate) fn card(contents: &Contents, actions: &Actions) -> impl IntoElement {
             .rounded(px(RADIUS))
             .border_1()
             .border_color(theme::glass_rim())
-            .bg(rgba(0x141413D9))
+            .bg(theme::surface(0.85))
             .shadow(vec![gpui::BoxShadow {
                 color: gpui::Hsla::black().opacity(0.35),
                 offset: point(px(0.), px(12.)),

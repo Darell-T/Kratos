@@ -149,7 +149,7 @@ pub(crate) fn sheet(
             .rounded(px(RADIUS))
             .border_1()
             .border_color(theme::glass_rim())
-            .bg(style.surface.unwrap_or(rgba(0x101010EE).into()))
+            .bg(style.surface.unwrap_or(theme::surface(0.93).into()))
             .shadow(vec![gpui::BoxShadow {
                 color: gpui::Hsla::black().opacity(0.4),
                 offset: point(px(0.), px(18.)),
@@ -208,7 +208,7 @@ fn files(
         .flex()
         .flex_col()
         .border_r_1()
-        .border_color(rgba(0xFFFFFF0F))
+        .border_color(theme::ink(0.06))
         .child(
             div()
                 .h(px(HEADER))
@@ -477,7 +477,7 @@ fn header(view: Option<&View>, open_in: Entity<OpenIn>, actions: &Actions) -> im
         .items_center()
         .gap(px(8.))
         .border_b_1()
-        .border_color(rgba(0xFFFFFF0F))
+        .border_color(theme::ink(0.06))
         .text_size(px(12.5))
         .children(view.map(|view| title(view, open_in)))
         .when(view.is_none(), |header| header.child(div().flex_1()))
@@ -627,7 +627,7 @@ impl Render for OpenIn {
             .flex()
             .items_center()
             .border_l_1()
-            .border_color(rgba(0xFFFFFF14))
+            .border_color(theme::ink(0.08))
             .hover(|style| style.bg(theme::hover()))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open = !this.open;
@@ -696,7 +696,7 @@ impl OpenIn {
                         .rounded(px(9.))
                         .border_1()
                         .border_color(theme::glass_rim())
-                        .bg(rgba(0x161614FF))
+                        .bg(theme::surface(1.))
                         .text_size(px(12.5))
                         .text_color(theme::text_soft())
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {

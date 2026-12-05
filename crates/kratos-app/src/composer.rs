@@ -14,7 +14,7 @@ use gpui_base::{
 };
 
 use crate::{
-    access::AccessPicker, assets::Icon, environment::Environment, file_icon::FileIcon,
+    access::AccessPicker, assets::Icon, dictation, environment::Environment, file_icon::FileIcon,
     frost::frosted, picker::ModelPicker, ring::context_ring, theme,
 };
 
@@ -71,7 +71,7 @@ pub(crate) fn editor_style() -> InputEditorStyle {
         foreground: theme::text().into(),
         muted_foreground: theme::text_muted().into(),
         caret: theme::text().into(),
-        selection: rgba(0xFFFFFF33).into(),
+        selection: theme::ink(0.2).into(),
         ..InputEditorStyle::default()
     }
 }
@@ -135,6 +135,7 @@ fn surface(message: &Entity<TextareaState>, controls: Controls) -> impl IntoElem
                     .child(controls.access)
                     .child(div().flex_1())
                     .child(controls.picker)
+                    .children(mic_button("dictate", CONTROL, message.clone()))
                     .child(send_button(CONTROL, state, controls.send, controls.stop)),
             ),
     )
@@ -155,18 +156,41 @@ fn attach_button(id: &'static str, size: f32, attach: SendAction) -> impl IntoEl
         .child(Icon::PLUS.render(size / 2., theme::text_soft()))
 }
 
+/// The side of the stop button's square, and how round its corners are.
+const STOP_SQUARE: f32 = 12.;
+const STOP_CORNER: f32 = 3.;
+
+/// Starts the operating system's voice typing in `message`, so what the user says is typed there. Absent where Kratos
+/// cannot start voice typing.
+fn mic_button(
+    id: &'static str,
+    size: f32,
+    message: Entity<TextareaState>,
+) -> Option<impl IntoElement> {
+    dictation::AVAILABLE.then(|| {
+        div()
+            .id(id)
+            .size(px(size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::hover()))
+            .on_click(move |_, window, cx| {
+                message.update(cx, |state, cx| state.focus(window, cx));
+                dictation::start();
+            })
+            .child(Icon::MIC.render(size / 2., theme::text_soft()))
+    })
+}
+
 /// Send is dimmed until there is a message to send. While the agent works and the message is empty, it stops the
 /// agent instead.
 fn send_button(size: f32, state: State, send: SendAction, stop: SendAction) -> impl IntoElement {
     let stopping = state.working && !state.has_text;
-    let (fill, icon, mark): (Rgba, Icon, Rgba) = if stopping {
-        (theme::text(), Icon::STOP, rgba(0x14130FFF))
-    } else if state.has_text {
-        (theme::text(), Icon::ARROW_UP, rgba(0x14130FFF))
-    } else {
-        (rgba(0xFFFFFF14), Icon::ARROW_UP, theme::text_faint())
-    };
-    div()
+    let button = div()
         .id("send")
         .size(px(size))
         .ml(px(4.))
@@ -174,17 +198,30 @@ fn send_button(size: f32, state: State, send: SendAction, stop: SendAction) -> i
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .rounded_full();
+    if stopping {
+        // A plain square with nothing behind it, until the pointer comes over it.
+        return button
+            .cursor_pointer()
+            .hover(|button| button.bg(theme::ink(0.08)))
+            .on_click(move |_, window, cx| stop(window, cx))
+            .child(
+                div()
+                    .size(px(STOP_SQUARE))
+                    .rounded(px(STOP_CORNER))
+                    .bg(theme::text()),
+            );
+    }
+    let (fill, mark): (Rgba, Rgba) = if state.has_text {
+        (theme::text(), theme::window())
+    } else {
+        (theme::ink(0.08), theme::text_faint())
+    };
+    button
         .bg(fill)
-        .when(stopping || state.has_text, |button| button.cursor_pointer())
-        .on_click(move |_, window, cx| {
-            if stopping {
-                stop(window, cx);
-            } else {
-                send(window, cx);
-            }
-        })
-        .child(icon.render(if stopping { 14. } else { 16. }, mark))
+        .when(state.has_text, |button| button.cursor_pointer())
+        .on_click(move |_, window, cx| send(window, cx))
+        .child(Icon::ARROW_UP.render(16., mark))
 }
 
 fn shadow() -> BoxShadow {
@@ -260,6 +297,7 @@ pub(crate) fn reply_composer(
                         .line_height(px(22.))
                         .child(Textarea::new(reply)),
                 )
+                .children(mic_button("dictate-reply", 40., reply.clone()))
                 .child(send_button(40., state, send, stop)),
         ))
         .child(
@@ -292,7 +330,7 @@ pub(crate) fn attachment(name: SharedString, index: usize, remove: SendAction) -
         .gap(px(6.))
         .rounded(px(8.))
         .border_1()
-        .border_color(rgba(0xFFFFFF14))
+        .border_color(theme::ink(0.08))
         .bg(theme::on_glass())
         .text_size(px(12.))
         .text_color(theme::text_soft())

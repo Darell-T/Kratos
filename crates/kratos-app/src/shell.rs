@@ -18,6 +18,7 @@ use gpui_base::input::{InputEvent, TextareaState};
 use crate::{
     access::{Access, AccessPicker, Pick},
     agent::{self, Act, OnAct, Status},
+    appearance::{self, ThemeSettings},
     code::CodeStyle,
     composer::{self, Controls, SendAction, State, attachment, reply_composer},
     effort::{self, Colors, Effort, Slot},
@@ -28,15 +29,16 @@ use crate::{
     motion,
     palette::{self, Command, Mark, Palette, Run},
     picker::{Choice, ModelPicker, PickerEvent},
-    provider::Model,
+    provider::{AgentColors, Model, Provider},
     saved::{self, Layout, Saved},
     search::{self, Results},
     session::{self, Section},
-    settings_page::{Change, Settings, settings_page},
+    settings_page::{Change, Settings, ThemeChange, settings_page},
     sheet::{self, Action, Contents, OpenIn, Searched, View, sheet},
     sidebar::{self, Row, SideAct, sidebar},
     terminal_panel::{self, TerminalEvent, TerminalPanel},
     theme,
+    themes::{self, Theme, ThemeChoice},
     thread::{thread, title_from},
     threads::{self, Entry, Place, Tab, Thread, ThreadId},
     title_bar::{self, Bar, TabAct, TabLabel, TabMark, title_bar},
@@ -101,6 +103,8 @@ pub(crate) struct Shell {
     searching: Option<Task<()>>,
     sheet_scroll: ScrollHandle,
     settings_scroll: motion::Glide,
+    theme_list_scroll: ScrollHandle,
+    theme_menu_open: bool,
     sidebar_open: bool,
     /// What a new thread starts with.
     model: Model,
@@ -111,6 +115,9 @@ pub(crate) struct Shell {
     /// The meter color the settings page is changing, and the box its hex is typed in.
     color_slot: Slot,
     color_hex: Entity<TextareaState>,
+    agent_colors: AgentColors,
+    /// The boxes each company's agent color is typed in, in the order of `Provider::ALL`.
+    agent_hex: [Entity<TextareaState>; Provider::ALL.len()],
     picker: Entity<ModelPicker>,
     access_picker: Entity<AccessPicker>,
     environment: Entity<Environment>,
@@ -138,6 +145,10 @@ pub(crate) struct Shell {
     column_held: (bool, bool),
     /// Hears keys before any binding does; dropping it stops that.
     _intercept: Subscription,
+    themes: Rc<Vec<Theme>>,
+    theme_choice: ThemeChoice,
+    system_appearance: theme::Appearance,
+    _appearance_watch: Subscription,
 }
 
 /// A pane edge that can be dragged.
@@ -198,7 +209,8 @@ impl Shell {
             }
         })
         .detach();
-        let code_style = zed::code_style().unwrap_or_default();
+        let code_style =
+            zed::code_style(saved.theme.appearance(appearance_of(window.appearance())));
         let terminal = cx.new(|cx| {
             let mut terminal = TerminalPanel::new(project.clone(), &code_style, cx);
             let shell = terminal
@@ -255,6 +267,7 @@ impl Shell {
             }
         })
         .detach();
+        let agent_hex = Self::agent_hex_inputs(saved.agent_colors, window, cx);
         let weak = cx.weak_entity();
         let access_picker = cx.new(|_| {
             AccessPicker::new(Rc::new(move |pick, _, cx| {
@@ -286,7 +299,12 @@ impl Shell {
                 .ok();
         });
         let (wallpaper, wallpaper_path) = wallpaper.unzip();
+        let appearance_watch = cx.observe_window_appearance(window, |shell, window, cx| {
+            shell.system_appearance = appearance_of(window.appearance());
+            shell.apply_theme(cx);
+        });
         let threads = threads::samples();
+        let theme_choice = saved.theme.clone();
         let mut shell = Self {
             wallpaper,
             wallpaper_path,
@@ -320,6 +338,8 @@ impl Shell {
             searching: None,
             sheet_scroll: ScrollHandle::new(),
             settings_scroll: motion::Glide::new(),
+            theme_list_scroll: ScrollHandle::new(),
+            theme_menu_open: false,
             sidebar_open: saved.layout.sidebar_open,
             model: saved.model,
             effort: saved.effort,
@@ -328,6 +348,8 @@ impl Shell {
             effort_colors: saved.colors,
             color_slot: Slot::Level(0),
             color_hex,
+            agent_colors: saved.agent_colors,
+            agent_hex,
             picker,
             access_picker,
             environment,
@@ -347,7 +369,12 @@ impl Shell {
             settings,
             saving: None,
             _intercept: intercept,
+            themes: Rc::new(themes::all()),
+            theme_choice,
+            system_appearance: appearance_of(window.appearance()),
+            _appearance_watch: appearance_watch,
         };
+        shell.apply_theme(cx);
         // A sample thread is still working, so the turns play from the start.
         shell.play(cx);
         shell
@@ -504,7 +531,9 @@ impl Shell {
                 self.copy(agent::copy_key(entry), text, cx);
             }
             Act::Edit => self.edit(entry, window, cx),
-            Act::Toggle(_) | Act::Answer(_) | Act::Retry => self.act_on_turn(entry, act, cx),
+            Act::Toggle(_) | Act::Fold(_) | Act::Answer(_) | Act::Retry => {
+                self.act_on_turn(entry, act, cx)
+            }
         }
         cx.notify();
     }
@@ -525,6 +554,7 @@ impl Shell {
         };
         match act {
             Act::Toggle(step) => turn.toggle(step),
+            Act::Fold(run) => turn.fold(run),
             Act::Answer(answer) => {
                 turn.answer(answer);
                 let allowed = turn.allowed.clone();
@@ -598,7 +628,7 @@ impl Shell {
         };
         thread.access = access;
         if let Some(turn) = thread.last_turn() {
-            turn.allow_all = access == Access::Full;
+            turn.allow_all = access == Access::Yolo;
         }
     }
 
@@ -699,6 +729,36 @@ impl Shell {
         .detach();
     }
 
+    /// A box for each company's agent color, showing it as hex. A color typed in it takes effect as soon as it is six
+    /// hex digits.
+    fn agent_hex_inputs(
+        colors: AgentColors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Entity<TextareaState>; Provider::ALL.len()] {
+        Provider::ALL.map(|provider| {
+            let input = cx.new(|cx| {
+                let mut state = TextareaState::new(window, cx)
+                    .auto_grow(1, 1)
+                    .placeholder("D97757");
+                state.set_editor_style(composer::editor_style());
+                state.set_value(format!("{:06X}", colors.get(provider)), window, cx);
+                state
+            });
+            cx.subscribe(&input, move |shell, input, event: &InputEvent, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                if let Some(color) = effort::parse_hex(&input.read(cx).value()) {
+                    shell.agent_colors.set(provider, color);
+                    cx.notify();
+                }
+            })
+            .detach();
+            input
+        })
+    }
+
     fn change_setting(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         match change {
             Change::Provider(provider) => {
@@ -716,15 +776,61 @@ impl Shell {
             Change::Shell(index) => self
                 .terminal
                 .update(cx, |terminal, _| terminal.set_default(index)),
-            Change::Palette(index) => self.effort_colors = effort::PRESETS[index].colors,
-            Change::ColorSlot(slot) => self.color_slot = slot,
-        }
-        if matches!(change, Change::Palette(_) | Change::ColorSlot(_)) {
-            let hex = format!("{:06X}", self.effort_colors.get(self.color_slot));
-            self.color_hex
-                .update(cx, |state, cx| state.set_value(hex, window, cx));
+            Change::Palette(index) => {
+                self.effort_colors = effort::PRESETS[index].colors;
+                self.show_slot_hex(window, cx);
+            }
+            Change::ColorSlot(slot) => {
+                self.color_slot = slot;
+                self.show_slot_hex(window, cx);
+            }
+            Change::Theme(change) => self.change_theme(change, cx),
+            Change::AgentColor(provider, color) => {
+                self.agent_colors.set(provider, color);
+                self.agent_hex[provider as usize].update(cx, |state, cx| {
+                    state.set_value(format!("{color:06X}"), window, cx);
+                });
+            }
         }
         cx.notify();
+    }
+
+    /// Takes a change to the theme. The dropdown opens scrolled to the chosen theme, and closes on a pick.
+    fn change_theme(&mut self, change: ThemeChange, cx: &mut Context<Self>) {
+        match change {
+            ThemeChange::Menu(open) => {
+                self.theme_menu_open = open;
+                if open {
+                    let showing = self.theme_choice.appearance(self.system_appearance);
+                    self.theme_list_scroll
+                        .scroll_to_item(appearance::chosen_line(
+                            &self.themes,
+                            &self.theme_choice,
+                            showing,
+                        ));
+                }
+            }
+            ThemeChange::Mode(mode) => {
+                self.theme_choice.mode = mode;
+                self.apply_theme(cx);
+            }
+            ThemeChange::Glass(glass) => {
+                self.theme_choice.glass = glass;
+                self.apply_theme(cx);
+            }
+            ThemeChange::Theme(index) => {
+                self.theme_menu_open = false;
+                self.theme_choice.choose(&self.themes[index]);
+                self.apply_theme(cx);
+            }
+        }
+    }
+
+    /// Puts the chosen effort color's hex in the box it is typed in.
+    fn show_slot_hex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hex = format!("{:06X}", self.effort_colors.get(self.color_slot));
+        self.color_hex
+            .update(cx, |state, cx| state.set_value(hex, window, cx));
     }
 
     /// The files the thread on screen changed, each with its latest diff.
@@ -1595,12 +1701,21 @@ impl Shell {
                         colors: self.effort_colors,
                         color_slot: self.color_slot,
                         color_hex: self.color_hex.clone(),
+                        agent_colors: self.agent_colors,
+                        agent_hex: self.agent_hex.clone(),
                         access: self.access,
                         plan: self.plan,
                         wallpaper: self.wallpaper_path.as_deref().map(file_name),
                         shells: names,
                         shell: self.terminal.read(cx).default_shell(),
                         scroll: self.settings_scroll.clone(),
+                        themes: ThemeSettings {
+                            themes: self.themes.clone(),
+                            choice: self.theme_choice.clone(),
+                            showing: self.theme_choice.appearance(self.system_appearance),
+                            open: self.theme_menu_open,
+                            scroll: self.theme_list_scroll.clone(),
+                        },
                     },
                     Rc::new(move |change, window, cx| {
                         weak.update(cx, |shell, cx| shell.change_setting(change, window, cx))
@@ -1618,6 +1733,7 @@ impl Shell {
                     style: &self.code_style,
                     act: &act,
                     copied: self.copied.as_ref(),
+                    agent_color: self.agent_colors.rgb(current.model.maker),
                 };
                 let composer = reply_composer(
                     &self.reply,
@@ -1649,7 +1765,8 @@ impl Shell {
                     Place::Settings => ("Settings".into(), TabMark::Settings),
                     Place::Thread(id) => match self.thread(id) {
                         Some(thread) if thread.is_working() => {
-                            (thread.title.clone(), TabMark::Working)
+                            let color = self.agent_colors.rgb(thread.model.maker);
+                            (thread.title.clone(), TabMark::Working(color))
                         }
                         Some(thread) => (
                             thread.title.clone(),
@@ -1715,6 +1832,7 @@ impl Shell {
                 title: thread.title.clone(),
                 when: thread.when,
                 working: thread.is_working(),
+                color: self.agent_colors.rgb(thread.model.maker),
                 needs_you: thread.needs_you(),
                 pinned: thread.pinned,
                 current: current == Some(thread.id),
@@ -1767,12 +1885,14 @@ impl Shell {
             access: self.access,
             plan: self.plan,
             colors: self.effort_colors,
+            agent_colors: self.agent_colors,
             favorites: self.picker.read(cx).favorites.clone(),
             wallpaper: self.wallpaper_path.clone(),
             shell: terminal
                 .shell_names()
                 .get(terminal.default_shell())
                 .map(|name| (*name).to_owned()),
+            theme: self.theme_choice.clone(),
             layout: Layout {
                 sidebar_open: self.sidebar_open,
                 card_width: self.card_width,
@@ -1781,6 +1901,20 @@ impl Shell {
                 terminal_height: self.terminal_height,
             },
         }
+    }
+
+    /// Colors the window in the chosen theme for the appearance in use.
+    fn apply_theme(&mut self, cx: &mut Context<Self>) {
+        let appearance = self.theme_choice.appearance(self.system_appearance);
+        let name = self.theme_choice.name(appearance);
+        theme::set(
+            themes::find(&self.themes, name, appearance).palette,
+            self.theme_choice.glass,
+        );
+        self.code_style = zed::code_style(appearance);
+        self.terminal
+            .update(cx, |terminal, _| terminal.set_style(&self.code_style));
+        cx.refresh_windows();
     }
 
     /// Writes the settings once they have stayed the same for a moment after a change.
@@ -1970,7 +2104,7 @@ fn strip() -> Div {
         .rounded(px(10.))
         .border_1()
         .border_color(theme::glass_rim())
-        .bg(gpui::rgba(0x161615D9))
+        .bg(theme::surface(0.85))
         .text_size(px(12.5))
         .text_color(theme::text_muted())
 }
@@ -2094,6 +2228,17 @@ fn panel_size(window: &Window, sidebar_open: bool) -> Size<Pixels> {
         viewport.width - px(beside + PANEL_MARGIN + 2.),
         viewport.height - px(title_bar::HEIGHT + PANEL_MARGIN + 2.),
     )
+}
+
+fn appearance_of(appearance: gpui::WindowAppearance) -> theme::Appearance {
+    match appearance {
+        gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight => {
+            theme::Appearance::Light
+        }
+        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => {
+            theme::Appearance::Dark
+        }
+    }
 }
 
 #[cfg(test)]

@@ -4,11 +4,11 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, App, Context, InteractiveElement, IntoElement, ParentElement, Render, Rgba,
-    StatefulInteractiveElement, Styled, Window, div, point, px, rgb, rgba,
+    Anchor, AnimationExt as _, App, Context, InteractiveElement, IntoElement, ParentElement,
+    Render, Rgba, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
-use crate::{assets::Icon, menu, theme};
+use crate::{assets::Icon, menu, motion, theme};
 
 /// A thread's permission, with Kratos's names for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,17 +19,17 @@ pub(crate) enum Access {
     #[default]
     Approve,
     /// No sandbox. Still asks before a dangerous command.
-    Full,
+    Yolo,
 }
 
 impl Access {
-    pub(crate) const ALL: [Self; 3] = [Self::Ask, Self::Approve, Self::Full];
+    pub(crate) const ALL: [Self; 3] = [Self::Ask, Self::Approve, Self::Yolo];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Ask => "Ask me",
             Self::Approve => "Approve for me",
-            Self::Full => "Full access",
+            Self::Yolo => "Yolo",
         }
     }
 
@@ -37,7 +37,7 @@ impl Access {
         match self {
             Self::Ask => "Asks before every edit and command.",
             Self::Approve => "Edits the workspace on its own. Asks before risky commands.",
-            Self::Full => "No sandbox. Still asks before a dangerous command.",
+            Self::Yolo => "No sandbox. Still asks before a dangerous command.",
         }
     }
 
@@ -45,22 +45,22 @@ impl Access {
         match self {
             Self::Ask => Icon::HAND,
             Self::Approve => Icon::SHIELD_CHECK,
-            Self::Full => Icon::LOCK,
+            Self::Yolo => Icon::UNLOCK,
         }
     }
 
-    /// Full access has the most reach, so it is the one shown in a warning color.
+    /// Yolo has the most reach, so it is the one shown in a warning color.
     pub(crate) fn color(self) -> Rgba {
         match self {
-            Self::Full => rgba(0xF0A23CFF),
+            Self::Yolo => theme::dark_or_light(0xF0A23C, 0xB5650A),
             Self::Ask | Self::Approve => theme::text_soft(),
         }
     }
 }
 
-/// The color of plan mode, calm next to Full access's warning.
+/// The color of plan mode, calm next to Yolo's warning.
 pub(crate) fn plan_color() -> Rgba {
-    rgb(0x8FB3E8)
+    theme::dark_or_light(0x8FB3E8, 0x3366B0)
 }
 
 /// What plan mode does, as the menu and the settings page say it.
@@ -205,7 +205,11 @@ impl Render for AccessPicker {
                     .when(!self.compact, |button| {
                         button.child(current.icon().render(12., current.color()))
                     })
-                    .child(current.name()),
+                    .child(div().child(current.name()).with_animation(
+                        current.name(),
+                        motion::appear(motion::QUICK),
+                        |label, shown| label.opacity(shown),
+                    )),
             )
             .when(self.open, |button| {
                 button.child(
@@ -243,9 +247,9 @@ pub(crate) fn switch(on: bool) -> impl IntoElement {
         .flex()
         .rounded_full()
         .when(on, |track| track.justify_end().bg(plan_color()))
-        .when(!on, |track| track.bg(rgba(0xFFFFFF1F)))
+        .when(!on, |track| track.bg(theme::ink(0.12)))
         .child(div().size(px(11.)).rounded_full().bg(if on {
-            rgb(0x161614)
+            theme::surface(1.)
         } else {
             theme::text_muted()
         }))

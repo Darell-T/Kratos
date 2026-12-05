@@ -6,8 +6,8 @@ use std::ops::Range;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Div, FontStyle, FontWeight, Hsla, InteractiveElement, InteractiveText, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled,
-    StyledText, TextRun, UnderlineStyle, div, font, px, rgb, rgba,
+    ParentElement, Rgba, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled,
+    StyledText, TextRun, UnderlineStyle, div, font, px,
 };
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -27,6 +27,8 @@ pub(crate) struct Scope<'a> {
     pub(crate) act: &'a OnAct,
     /// The copy button that was just pressed, which shows a check for a moment.
     pub(crate) copied: Option<&'a SharedString>,
+    /// The agent's color, for its working ring: that of the company that made the thread's model.
+    pub(crate) agent_color: Rgba,
 }
 
 /// A block of a reply.
@@ -281,7 +283,7 @@ fn block_element(
         Block::Quote(inner) => div()
             .pl(px(12.))
             .border_l_2()
-            .border_color(rgba(0xFFFFFF26))
+            .border_color(theme::ink(0.15))
             .text_color(theme::text_soft())
             .child(column(inner, at, counter, scope))
             .into_any_element(),
@@ -365,8 +367,8 @@ fn apply(run: &mut TextRun, mark: &Mark) {
         }
         Mark::Code => {
             run.font = font(theme::MONO_FONT);
-            run.color = rgb(0xE9CFA6).into();
-            run.background_color = Some(rgba(0xFFFFFF12).into());
+            run.color = theme::mix(theme::text(), theme::accent(), 0.25).into();
+            run.background_color = Some(theme::ink(0.07).into());
         }
         Mark::Link(_) => {
             run.underline = Some(UnderlineStyle {
@@ -409,8 +411,8 @@ fn code(language: &str, text: &str, id: SharedString, scope: &Scope) -> impl Int
     div()
         .rounded(px(10.))
         .border_1()
-        .border_color(rgba(0xFFFFFF14))
-        .bg(rgba(0x0000004D))
+        .border_color(theme::ink(0.08))
+        .bg(theme::well(0.65))
         .overflow_hidden()
         .child(
             div()
@@ -420,7 +422,7 @@ fn code(language: &str, text: &str, id: SharedString, scope: &Scope) -> impl Int
                 .flex()
                 .items_center()
                 .border_b_1()
-                .border_color(rgba(0xFFFFFF0D))
+                .border_color(theme::ink(0.05))
                 .text_size(px(11.5))
                 .text_color(theme::text_muted())
                 .child(div().flex_1().child(if language.is_empty() {

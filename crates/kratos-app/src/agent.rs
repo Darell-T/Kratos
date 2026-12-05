@@ -5,17 +5,16 @@ use std::{rc::Rc, time::Duration};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, rgba,
+    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::{
     assets::Icon,
     diff::{self, Diff},
     markdown::{self, Scope},
-    orb::orb,
-    ring::spinner,
     theme,
+    working::working,
 };
 
 /// How often a playing turn moves on.
@@ -268,6 +267,28 @@ enum Shown {
     Text(&'static str),
 }
 
+impl Shown {
+    /// Whether the step is part of the agent's work on the way to its reply: thinking or a tool call.
+    fn is_work(&self) -> bool {
+        matches!(self, Self::Thinking { .. } | Self::Call { .. })
+    }
+}
+
+/// The shown steps in runs, each with the place of its first step: thinking and tool calls in a row make one run,
+/// and every other step is a run of its own.
+fn runs(shown: Vec<Shown>) -> Vec<(usize, Vec<Shown>)> {
+    let mut runs: Vec<(usize, Vec<Shown>)> = Vec::new();
+    for (index, step) in shown.into_iter().enumerate() {
+        match runs.last_mut() {
+            Some((_, run)) if step.is_work() && run.last().is_some_and(Shown::is_work) => {
+                run.push(step);
+            }
+            _ => runs.push((index, vec![step])),
+        }
+    }
+    runs
+}
+
 /// An agent's turn: its steps, how far it has played, and what you did to it.
 pub(crate) struct Turn {
     steps: &'static [Step],
@@ -275,11 +296,13 @@ pub(crate) struct Turn {
     stopped: bool,
     /// The answers to the commands it asked to run, in order.
     answers: Vec<Answer>,
-    /// Commands the thread runs without asking: all of them under Full access, or the ones always allowed.
+    /// Commands the thread runs without asking: all of them under Yolo, or the ones always allowed.
     pub(crate) allow_all: bool,
     pub(crate) allowed: Vec<&'static str>,
     /// The tool calls whose output is open.
     open: Vec<usize>,
+    /// The runs of steps folded to their summary, by the place of their first step.
+    folded: Vec<usize>,
 }
 
 impl Turn {
@@ -292,6 +315,7 @@ impl Turn {
             allow_all: false,
             allowed: Vec::new(),
             open: Vec::new(),
+            folded: Vec::new(),
         }
     }
 
@@ -398,6 +422,16 @@ impl Turn {
         }
     }
 
+    /// Folds a run of steps to its summary, or unfolds it.
+    pub(crate) fn fold(&mut self, run: usize) {
+        match self.folded.iter().position(|&folded| folded == run) {
+            Some(at) => {
+                self.folded.remove(at);
+            }
+            None => self.folded.push(run),
+        }
+    }
+
     /// The diff of each edit that has finished, in order.
     pub(crate) fn edits(&self) -> impl Iterator<Item = &'static Diff> {
         self.progress()
@@ -450,6 +484,8 @@ pub(crate) enum Act {
     Open(SharedString),
     /// Open or close a tool call's output.
     Toggle(usize),
+    /// Fold or unfold a run of steps, named by the place of its first step.
+    Fold(usize),
     Answer(Answer),
     /// Copy an entry's text.
     Copy,
@@ -474,46 +510,21 @@ pub(crate) type OnAct = Rc<dyn Fn(usize, Act, &mut Window, &mut App)>;
 /// over. `entry` is the turn's place in the thread; `last` says whether it is the newest turn, whose actions always
 /// show.
 pub(crate) fn turn(turn: &Turn, entry: usize, last: bool, scope: &Scope) -> impl IntoElement {
-    let act = scope.act;
     let (shown, status) = turn.progress();
-    // A stopped turn's unfinished step stays where it stopped, without a spinner.
+    // A stopped turn's unfinished step stays where it stopped, its icon still.
     let moving = status == Status::Working;
     let group: SharedString = format!("turn-{entry}").into();
-    let parts: Vec<AnyElement> = shown
+    let parts: Vec<AnyElement> = runs(shown)
         .into_iter()
-        .enumerate()
-        .map(|(index, shown)| match shown {
-            Shown::Thinking { seconds, done } => {
-                thinking(seconds, done || !moving).into_any_element()
+        .flat_map(|(start, run)| {
+            if run.iter().any(|step| matches!(step, Shown::Call { .. })) {
+                vec![steps(start, run, turn, entry, moving, scope)]
+            } else {
+                run.into_iter()
+                    .enumerate()
+                    .map(|(offset, step)| part(step, start + offset, turn, entry, moving, scope))
+                    .collect()
             }
-            Shown::Call {
-                step,
-                tool,
-                target,
-                done,
-                output,
-            } => call(
-                Call {
-                    tool,
-                    target,
-                    done,
-                    moving,
-                    output,
-                    open: turn.open.contains(&step),
-                },
-                (entry, step),
-                act,
-            )
-            .into_any_element(),
-            Shown::Ask {
-                command,
-                reason,
-                answer,
-            } => ask(command, reason, answer, (entry, index), act),
-            Shown::Text(text) => div()
-                .py(px(4.))
-                .child(markdown::render(text, (entry, index), scope))
-                .into_any_element(),
         })
         .collect();
     let over = matches!(status, Status::Done | Status::Stopped | Status::Denied);
@@ -540,6 +551,129 @@ pub(crate) fn turn(turn: &Turn, entry: usize, last: bool, scope: &Scope) -> impl
                 scope,
             ))
         })
+}
+
+/// One step of a turn as it shows. `index` is its place among the shown steps.
+fn part(
+    shown: Shown,
+    index: usize,
+    turn: &Turn,
+    entry: usize,
+    moving: bool,
+    scope: &Scope,
+) -> AnyElement {
+    match shown {
+        Shown::Thinking { seconds, done } => {
+            thinking(seconds, done || !moving, scope.agent_color).into_any_element()
+        }
+        Shown::Call {
+            step,
+            tool,
+            target,
+            done,
+            output,
+        } => call(
+            Call {
+                tool,
+                target,
+                done,
+                moving,
+                output,
+                open: turn.open.contains(&step),
+                color: scope.agent_color,
+            },
+            (entry, step),
+            scope.act,
+        )
+        .into_any_element(),
+        Shown::Ask {
+            command,
+            reason,
+            answer,
+        } => ask(command, reason, answer, (entry, index), scope.act),
+        Shown::Text(text) => div()
+            .py(px(4.))
+            .child(markdown::render(text, (entry, index), scope))
+            .into_any_element(),
+    }
+}
+
+/// A run of thinking and tool calls: a line saying how many steps it took, which folds the run away when clicked, and
+/// the steps under it, their icons strung on a thin line like beads.
+fn steps(
+    start: usize,
+    run: Vec<Shown>,
+    turn: &Turn,
+    entry: usize,
+    moving: bool,
+    scope: &Scope,
+) -> AnyElement {
+    let open = !turn.folded.contains(&start);
+    let count = run.len();
+    let act = scope.act.clone();
+    let summary = status_row(
+        if open {
+            Icon::CHEVRON_DOWN
+        } else {
+            Icon::CHEVRON_RIGHT
+        }
+        .render(12., theme::text_muted()),
+    )
+    .id((SharedString::from(format!("steps-{entry}")), start))
+    .text_color(theme::text_muted())
+    .cursor_pointer()
+    .hover(|style| style.text_color(theme::text_soft()))
+    .on_click(move |_, window, cx| act(entry, Act::Fold(start), window, cx))
+    .child(steps_summary(count));
+    let rows: Vec<AnyElement> = run
+        .into_iter()
+        .enumerate()
+        .map(|(offset, step)| {
+            let row = part(step, start + offset, turn, entry, moving, scope);
+            bead(row, (false, offset + 1 == count)).into_any_element()
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .child(bead(summary.into_any_element(), (true, !open)))
+        .when(open, |run| run.children(rows))
+        .into_any_element()
+}
+
+/// What a run's summary line says.
+fn steps_summary(count: usize) -> String {
+    match count {
+        1 => "1 step".to_owned(),
+        _ => format!("{count} steps"),
+    }
+}
+
+/// The line that strings a run's icons together.
+fn bead_line() -> Rgba {
+    theme::rule()
+}
+
+/// How far the line reaches into a row, above and below its icon: it stops short of the icon by a small gap.
+const BEAD_REACH: f32 = (ROW_HEIGHT - ICON_SIDE) / 2. - 3.;
+
+/// A row of a run with its piece of the line: up from its icon unless it is `first`, and down from it unless it is
+/// `last`.
+fn bead(row: AnyElement, (first, last): (bool, bool)) -> Div {
+    let line = || {
+        div()
+            .absolute()
+            .left(px(ICON_COLUMN / 2. - 0.5))
+            .w(px(1.))
+            .bg(bead_line())
+    };
+    div()
+        .relative()
+        .when(!first, |bead| bead.child(line().top_0().h(px(BEAD_REACH))))
+        .when(!last, |bead| {
+            bead.child(line().top(px(ROW_HEIGHT - BEAD_REACH)).bottom_0())
+        })
+        .child(row)
 }
 
 /// A row of small buttons under an entry: always shown when `pinned`, and otherwise while the pointer is over
@@ -585,24 +719,36 @@ pub(crate) fn actions(
         )
 }
 
-/// A row of the turn's quieter parts: an icon or spinner, then words.
+/// A row of the turn's quieter parts: an icon or the working ring, then words.
 fn status_row(icon: impl IntoElement) -> Div {
     div()
-        .h(px(26.))
+        .h(px(ROW_HEIGHT))
         .flex()
         .items_center()
         .gap(px(8.))
         .text_size(px(13.))
-        .child(div().w(px(14.)).flex().justify_center().child(icon))
+        .child(
+            div()
+                .w(px(ICON_COLUMN))
+                .flex()
+                .justify_center()
+                .items_center()
+                .child(icon),
+        )
 }
 
-fn thinking(seconds: u32, done: bool) -> impl IntoElement {
+/// A row's height, the column its icon or ring sits in, and the icon's size.
+const ROW_HEIGHT: f32 = 26.;
+const ICON_COLUMN: f32 = 18.;
+const ICON_SIDE: f32 = 13.;
+
+fn thinking(seconds: u32, done: bool, color: Rgba) -> impl IntoElement {
     if done {
-        status_row(Icon::CHEVRON_RIGHT.render(12., theme::text_muted()))
+        status_row(Icon::THOUGHT.render(ICON_SIDE, theme::text_muted()))
             .text_color(theme::text_muted())
             .child(format!("Thought for {seconds}s"))
     } else {
-        status_row(orb())
+        status_row(working(color, ICON_SIDE))
             .text_color(theme::text_muted())
             .child("Thinking")
     }
@@ -617,6 +763,8 @@ struct Call {
     moving: bool,
     output: &'static str,
     open: bool,
+    /// The agent's color, for the working ring.
+    color: Rgba,
 }
 
 /// A tool call: what it does to what. A file it read or edited opens in the side panel when clicked, as its diff if the
@@ -629,12 +777,13 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
         moving,
         output,
         open,
+        color,
     } = call;
     let (running, finished) = tool.verbs();
-    let icon = tool.icon().render(13., theme::text_muted());
+    let icon = tool.icon().render(ICON_SIDE, theme::text_muted());
     let row = match (done, moving) {
         (true, _) => status_row(icon).child(finished),
-        (false, true) => status_row(spinner()).child(running),
+        (false, true) => status_row(working(color, ICON_SIDE)).child(running),
         (false, false) => status_row(icon).child(running),
     };
     let is_file = matches!(tool, Tool::Read | Tool::Edit(_));
@@ -698,8 +847,8 @@ fn output_block(output: &'static str, (entry, step): (usize, usize)) -> impl Int
             .py(px(10.))
             .rounded(px(8.))
             .border_1()
-            .border_color(rgba(0xFFFFFF0D))
-            .bg(rgba(0x00000040))
+            .border_color(theme::ink(0.05))
+            .bg(theme::well(0.6))
             .font_family(theme::MONO_FONT)
             .text_size(px(12.))
             .line_height(px(18.))
@@ -757,7 +906,7 @@ fn ask(
                 if primary {
                     button
                         .bg(theme::text())
-                        .text_color(rgba(0x14130FFF))
+                        .text_color(theme::window())
                         .hover(|style| style.bg(theme::text_soft()))
                 } else {
                     button
@@ -777,8 +926,8 @@ fn ask(
         .gap(px(10.))
         .rounded(px(12.))
         .border_1()
-        .border_color(rgba(0xFFFFFF1F))
-        .bg(rgba(0x1A1917CC))
+        .border_color(theme::ink(0.12))
+        .bg(theme::surface(0.8))
         .child(
             div()
                 .flex()
@@ -794,7 +943,7 @@ fn ask(
                 .px(px(12.))
                 .py(px(9.))
                 .rounded(px(8.))
-                .bg(rgba(0x00000052))
+                .bg(theme::well(0.7))
                 .font_family(theme::MONO_FONT)
                 .text_size(px(12.5))
                 .text_color(theme::text())
@@ -845,6 +994,37 @@ mod tests {
             turn.advance();
         }
         turn.progress().0
+    }
+
+    #[test]
+    fn thinking_and_tool_calls_in_a_row_make_one_run() {
+        let starts = |steps| -> Vec<(usize, usize)> {
+            runs(Turn::finished(steps).progress().0)
+                .iter()
+                .map(|(start, run)| (*start, run.len()))
+                .collect()
+        };
+        assert_eq!(
+            starts(STEPS),
+            [(0, 2), (2, 1)],
+            "thinking, a call, then the reply"
+        );
+        assert_eq!(
+            starts(SAMPLE),
+            [(0, 4), (4, 1), (5, 2), (7, 1)],
+            "the reply breaks the run, and the edit and test after it make a second run"
+        );
+    }
+
+    #[test]
+    fn a_run_folds_and_unfolds() {
+        let mut turn = Turn::finished(STEPS);
+        turn.fold(0);
+        assert_eq!(turn.folded, [0]);
+        turn.fold(0);
+        assert!(turn.folded.is_empty());
+        assert_eq!(steps_summary(1), "1 step");
+        assert_eq!(steps_summary(4), "4 steps");
     }
 
     #[test]

@@ -5,7 +5,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnchoredPositionMode, AnimationExt as _, Context, Div, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, anchored,
-    deferred, div, point, px, rgb, rgba,
+    deferred, div, point, px,
 };
 
 use crate::{frost::frosted, motion, provider::Provider, theme};
@@ -216,8 +216,8 @@ fn card_face(size: f32, provider: Provider, logo: f32) -> Div {
         .justify_center()
         .rounded(px(6.))
         .border_1()
-        .border_color(rgba(0xFFFFFF2E))
-        .bg(rgb(0x1E1D1A))
+        .border_color(theme::ink(0.18))
+        .bg(theme::surface(1.))
         .child(provider.mark().render(logo, provider.tint()))
 }
 
@@ -253,7 +253,7 @@ fn panel() -> impl IntoElement {
             .rounded(px(14.))
             .border_1()
             .border_color(theme::glass_rim())
-            .bg(rgba(0x161614E6))
+            .bg(theme::surface(0.9))
             .shadow(vec![gpui::BoxShadow {
                 color: gpui::Hsla::black().opacity(0.45),
                 offset: point(px(0.), px(14.)),

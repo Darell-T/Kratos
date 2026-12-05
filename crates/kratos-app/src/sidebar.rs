@@ -6,15 +6,14 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, App, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point,
-    px,
+    ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    point, px,
 };
 use gpui_base::{Textarea, input::TextareaState};
 
-use crate::{assets::Icon, keys, menu, orb::orb, theme, threads::ThreadId};
+use crate::{assets::Icon, keys, menu, spiral::spiral, theme, threads::ThreadId};
 
 pub(crate) const WIDTH: f32 = 248.;
-const CARD_RADIUS: f32 = 12.;
 
 /// A thread as the sidebar lists it.
 pub(crate) struct Row {
@@ -22,6 +21,8 @@ pub(crate) struct Row {
     pub(crate) title: SharedString,
     pub(crate) when: &'static str,
     pub(crate) working: bool,
+    /// The color of its working grid: its model's maker's agent color.
+    pub(crate) color: Rgba,
     pub(crate) needs_you: bool,
     pub(crate) pinned: bool,
     /// Whether it is the thread on screen.
@@ -54,7 +55,7 @@ pub(crate) struct Contents<'a> {
     pub(crate) project: SharedString,
 }
 
-/// The sidebar is a card of the composer's glass, set on the window's see-through frame.
+/// The sidebar is a flat strip of the composer's glass along the window's left edge.
 pub(crate) fn sidebar(contents: Contents, act: OnSide) -> impl IntoElement {
     let (pinned, rest): (Vec<&Row>, Vec<&Row>) = contents.rows.iter().partition(|row| row.pinned);
     let list = |rows: Vec<&Row>| -> Vec<AnyElement> {
@@ -68,54 +69,47 @@ pub(crate) fn sidebar(contents: Contents, act: OnSide) -> impl IntoElement {
             .id(label)
             .on_click(move |_, window, cx| act(what, window, cx))
     };
-    div()
-        .w(px(WIDTH))
-        .flex_none()
-        .flex()
-        .px(px(8.))
-        .pb(px(8.))
-        .child(
-            div()
-                .flex_1()
-                // Without this a long thread name widens the card past its column instead of being cut short.
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .p(px(6.))
-                .rounded(px(CARD_RADIUS))
-                .border_1()
-                .border_color(theme::glass_rim())
-                .bg(theme::glass())
-                .child(nav(
-                    Icon::PEN,
-                    "New thread",
-                    keys::label("New thread"),
-                    SideAct::NewThread,
-                ))
-                .child(nav(
-                    Icon::SEARCH,
-                    "Search",
-                    keys::label("Search threads, files and actions"),
-                    SideAct::Search,
-                ))
-                .child(nav_item(Icon::PULL_REQUEST, "Pull requests", div()))
-                .child(nav_item(Icon::USERS, "Teams", hint("Soon")))
-                .child(
-                    div()
-                        .id("threads")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .when(!pinned.is_empty(), |threads| {
-                            threads
-                                .child(heading("Pinned", None))
-                                .children(list(pinned))
-                        })
-                        .child(heading("Threads", Some(contents.project.clone())))
-                        .children(list(rest)),
-                )
-                .child(machine_footer(act.clone())),
-        )
+    div().w(px(WIDTH)).flex_none().flex().child(
+        div()
+            .flex_1()
+            // Without this a long thread name widens the sidebar past its column instead of being cut short.
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .p(px(6.))
+            .border_r_1()
+            .border_color(theme::divider())
+            .bg(theme::glass())
+            .child(nav(
+                Icon::PEN,
+                "New thread",
+                keys::label("New thread"),
+                SideAct::NewThread,
+            ))
+            .child(nav(
+                Icon::SEARCH,
+                "Search",
+                keys::label("Search threads, files and actions"),
+                SideAct::Search,
+            ))
+            .child(nav_item(Icon::PULL_REQUEST, "Pull requests", div()))
+            .child(nav_item(Icon::USERS, "Teams", hint("Soon")))
+            .child(
+                div()
+                    .id("threads")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .when(!pinned.is_empty(), |threads| {
+                        threads
+                            .child(heading("Pinned", None))
+                            .children(list(pinned))
+                    })
+                    .child(heading("Threads", Some(contents.project.clone())))
+                    .children(list(rest)),
+            )
+            .child(machine_footer(act.clone())),
+    )
 }
 
 fn heading(text: &'static str, trailing: Option<SharedString>) -> Div {
@@ -185,7 +179,7 @@ fn thread_row(thread: &Row, contents: &Contents, act: &OnSide) -> AnyElement {
     let menu_open = contents.menu == Some(id);
     let open = act.clone();
     let status = if thread.working {
-        orb().into_any_element()
+        spiral(thread.color, 14.).into_any_element()
     } else if thread.needs_you {
         div()
             .text_size(px(11.))
@@ -311,7 +305,7 @@ fn machine_footer(act: OnSide) -> impl IntoElement {
                 .border_1()
                 .border_color(theme::badge_border())
                 .bg(theme::badge())
-                .text_color(theme::amber())
+                .text_color(theme::accent())
                 .font_family(theme::MONO_FONT)
                 .text_size(px(11.))
                 .child("K"),

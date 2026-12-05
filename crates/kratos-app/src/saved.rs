@@ -6,6 +6,7 @@
 //! Kratos no longer knows, or a file it cannot read, falls back to the default rather than stopping the window.
 
 use std::{
+    collections::BTreeMap,
     env, fs, io,
     path::{Path, PathBuf},
 };
@@ -16,8 +17,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     access::Access,
     effort::{self, Colors, Effort},
-    provider::{Model, Provider},
+    provider::{AgentColors, Model, Provider},
     session, sheet, terminal_panel,
+    theme::Glass,
+    themes::{Mode, ThemeChoice},
 };
 
 const FILE_NAME: &str = "app-settings.json";
@@ -29,11 +32,13 @@ pub(crate) struct Saved {
     pub(crate) access: Access,
     pub(crate) plan: bool,
     pub(crate) colors: Colors,
+    pub(crate) agent_colors: AgentColors,
     pub(crate) favorites: Vec<Model>,
     pub(crate) wallpaper: Option<PathBuf>,
     /// The default shell's name, since which shells exist differs from one machine to the next.
     pub(crate) shell: Option<String>,
     pub(crate) layout: Layout,
+    pub(crate) theme: ThemeChoice,
 }
 
 /// The window's panes as the user last left them.
@@ -106,6 +111,8 @@ struct File {
     access: Option<String>,
     plan: bool,
     effort_colors: Option<FileColors>,
+    /// Each company's agent color as hex, by the company's name.
+    agent_colors: BTreeMap<String, String>,
     favorites: Vec<ModelName>,
     wallpaper: Option<PathBuf>,
     shell: Option<String>,
@@ -114,6 +121,10 @@ struct File {
     column_width: Option<f32>,
     terminal_width: Option<f32>,
     terminal_height: Option<f32>,
+    theme_mode: Option<String>,
+    light_theme: Option<String>,
+    dark_theme: Option<String>,
+    window_glass: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -143,6 +154,13 @@ impl File {
                 lobes: saved.colors.lobes.map(hex).to_vec(),
                 spark: hex(saved.colors.spark),
             }),
+            agent_colors: Provider::ALL
+                .iter()
+                .map(|provider| {
+                    let color = saved.agent_colors.get(*provider);
+                    (provider.name().to_owned(), hex(color))
+                })
+                .collect(),
             favorites: saved.favorites.iter().copied().map(ModelName::of).collect(),
             wallpaper: saved.wallpaper.clone(),
             shell: saved.shell.clone(),
@@ -151,11 +169,16 @@ impl File {
             column_width: Some(saved.layout.column_width),
             terminal_width: Some(saved.layout.terminal_width),
             terminal_height: Some(saved.layout.terminal_height),
+            theme_mode: Some(saved.theme.mode.name().to_owned()),
+            light_theme: Some(saved.theme.light.to_string()),
+            dark_theme: Some(saved.theme.dark.to_string()),
+            window_glass: Some(saved.theme.glass.name().to_owned()),
         }
     }
 
     fn into_saved(self) -> Saved {
         let layout = Layout::default();
+        let theme = self.theme_choice();
         let model = self.model.and_then(|name| name.find()).unwrap_or_default();
         let effort = self
             .effort
@@ -173,6 +196,7 @@ impl File {
                 .effort_colors
                 .and_then(FileColors::parse)
                 .unwrap_or_default(),
+            agent_colors: agent_colors(&self.agent_colors),
             favorites: self
                 .favorites
                 .into_iter()
@@ -187,6 +211,27 @@ impl File {
                 terminal_width: self.terminal_width.unwrap_or(layout.terminal_width),
                 terminal_height: self.terminal_height.unwrap_or(layout.terminal_height),
             },
+            theme,
+        }
+    }
+}
+
+impl File {
+    fn theme_choice(&self) -> ThemeChoice {
+        let default = ThemeChoice::default();
+        ThemeChoice {
+            mode: self
+                .theme_mode
+                .as_deref()
+                .and_then(|name| named(&Mode::ALL, name, Mode::name))
+                .unwrap_or(default.mode),
+            light: self.light_theme.clone().map_or(default.light, Into::into),
+            dark: self.dark_theme.clone().map_or(default.dark, Into::into),
+            glass: self
+                .window_glass
+                .as_deref()
+                .and_then(|name| named(&Glass::ALL, name, Glass::name))
+                .unwrap_or(default.glass),
         }
     }
 }
@@ -224,6 +269,21 @@ impl FileColors {
     }
 }
 
+/// The agent colors the file names, each company falling back to its own color when the file has none or a color
+/// that isn't hex.
+fn agent_colors(named: &BTreeMap<String, String>) -> AgentColors {
+    let mut colors = AgentColors::default();
+    for provider in Provider::ALL {
+        if let Some(color) = named
+            .get(provider.name())
+            .and_then(|text| effort::parse_hex(text))
+        {
+            colors.set(provider, color);
+        }
+    }
+    colors
+}
+
 /// The one of `all` called `name`.
 fn named<T: Copy>(all: &[T], name: &str, name_of: fn(T) -> &'static str) -> Option<T> {
     all.iter().copied().find(|each| name_of(*each) == name)
@@ -236,12 +296,15 @@ mod tests {
     fn changed() -> Saved {
         let mut colors = Colors::default();
         colors.lobes[2] = 0x123456;
+        let mut agent_colors = AgentColors::default();
+        agent_colors.set(Provider::Grok, 0x123ABC);
         Saved {
             model: Provider::OpenAi.models()[1],
             effort: Effort::Ultracode,
-            access: Access::Full,
+            access: Access::Yolo,
             plan: true,
             colors,
+            agent_colors,
             favorites: vec![Provider::Cursor.models()[1], Provider::Grok.models()[0]],
             wallpaper: Some(PathBuf::from("pictures/wall.jpg")),
             shell: Some("PowerShell".to_owned()),
@@ -251,6 +314,12 @@ mod tests {
                 column_width: 777.,
                 terminal_width: 444.,
                 terminal_height: 222.,
+            },
+            theme: ThemeChoice {
+                mode: Mode::System,
+                light: "GitHub Light".into(),
+                dark: "Tokyo Night".into(),
+                glass: Glass::Solid,
             },
         }
     }
@@ -285,8 +354,9 @@ mod tests {
             r##"{
                 "model": { "subscription": "Grok", "name": "Grok 9" },
                 "effort": "Ultrathink",
-                "access": "Full access",
+                "access": "Yolo",
                 "effortColors": { "levels": ["#000000"], "lobes": [], "spark": "#FFFFFF" },
+                "agentColors": { "Claude": "orange", "Grok": "#00ff00", "Gone": "#123456" },
                 "favorites": [{ "subscription": "Claude", "name": "Opus 5.5" }, { "subscription": "Gone", "name": "X" }],
                 "cardWidth": 300
             }"##,
@@ -299,8 +369,19 @@ mod tests {
             Effort::Ultrathink,
             "the default model offers it"
         );
-        assert_eq!(saved.access, Access::Full);
+        assert_eq!(saved.access, Access::Yolo);
         assert_eq!(saved.colors, Colors::default(), "too few colors");
+        assert_eq!(
+            saved.agent_colors.get(Provider::Claude),
+            Provider::Claude.color(),
+            "a color that isn't hex"
+        );
+        assert_eq!(saved.agent_colors.get(Provider::Grok), 0x00FF00);
+        assert_eq!(
+            saved.agent_colors.get(Provider::Cursor),
+            Provider::Cursor.color(),
+            "a company the file leaves out"
+        );
         assert_eq!(saved.favorites, [Provider::Claude.models()[0]]);
         assert_eq!(saved.layout.card_width, 300.);
         assert_eq!(saved.layout.terminal_height, terminal_panel::HEIGHT);

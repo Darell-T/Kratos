@@ -3,7 +3,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, div, px, rgba,
+    StatefulInteractiveElement, Styled, div, px,
 };
 
 use crate::{
@@ -134,7 +134,7 @@ fn bubble(
                 .py(px(10.))
                 .rounded(px(BUBBLE_RADIUS))
                 .border_1()
-                .border_color(rgba(0xFFFFFF1A))
+                .border_color(theme::ink(0.1))
                 .bg(theme::glass())
                 .text_size(px(14.))
                 .line_height(px(21.))

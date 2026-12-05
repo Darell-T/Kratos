@@ -6,18 +6,22 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, rgb, rgba,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, rgb,
 };
 use gpui_base::{Textarea, input::TextareaState};
 
 use crate::{
     access::{self, Access},
+    appearance::{ThemeSettings, theme_dropdown},
     assets::Icon,
     effort::{self, Colors, Effort, Slot},
     keys,
     motion::Glide,
-    provider::{Model, Provider},
-    theme,
+    provider::{AgentColors, Model, Provider, SWATCHES},
+    spiral::spiral,
+    theme::{self, Appearance, Glass},
+    themes::Mode,
+    working::working,
 };
 
 const WIDTH: f32 = 680.;
@@ -35,6 +39,19 @@ pub(crate) enum Change {
     /// One of the effort meter's preset palettes, by its place in the list.
     Palette(usize),
     ColorSlot(Slot),
+    /// A company's agent color, from a swatch or Reset.
+    AgentColor(Provider, u32),
+    Theme(ThemeChange),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ThemeChange {
+    Mode(Mode),
+    Glass(Glass),
+    /// A theme, by its place in the list of every theme.
+    Theme(usize),
+    /// The theme dropdown opening or closing.
+    Menu(bool),
 }
 
 pub(crate) type OnChange = Rc<dyn Fn(Change, &mut Window, &mut App)>;
@@ -46,6 +63,9 @@ pub(crate) struct Settings {
     pub(crate) colors: Colors,
     pub(crate) color_slot: Slot,
     pub(crate) color_hex: Entity<TextareaState>,
+    pub(crate) agent_colors: AgentColors,
+    /// The boxes each company's agent color is typed in, in the order of `Provider::ALL`.
+    pub(crate) agent_hex: [Entity<TextareaState>; Provider::ALL.len()],
     pub(crate) access: Access,
     pub(crate) plan: bool,
     /// The wallpaper's file name, if there is one.
@@ -53,6 +73,7 @@ pub(crate) struct Settings {
     pub(crate) shells: Vec<&'static str>,
     pub(crate) shell: usize,
     pub(crate) scroll: Glide,
+    pub(crate) themes: ThemeSettings,
 }
 
 pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoElement {
@@ -99,9 +120,9 @@ pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoEl
             .cursor_pointer()
             .map(|card| {
                 if chosen {
-                    card.border_color(rgba(0xFFFFFF33)).bg(theme::hover())
+                    card.border_color(theme::ink(0.2)).bg(theme::hover())
                 } else {
-                    card.border_color(rgba(0xFFFFFF12))
+                    card.border_color(theme::ink(0.07))
                         .hover(|style| style.bg(theme::on_glass()))
                 }
             })
@@ -158,6 +179,7 @@ pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoEl
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Settings"),
                 )
+                .child(appearance(&settings, &change))
                 .child(section(
                     "New threads",
                     "What a thread starts with. You can change each thread on its own from its composer.",
@@ -180,6 +202,7 @@ pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoEl
                     ],
                 ))
                 .child(effort_colors(&settings, &change))
+                .child(agent_colors(&settings, &change))
                 .child(section(
                     "Wallpaper",
                     "The picture behind the new-thread composer. Threads sit on frosted glass instead.",
@@ -224,6 +247,72 @@ pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoEl
         .size_full()
         .child(page)
         .child(settings.scroll.wheel())
+}
+
+/// The light, dark or system mode, and the themes for the appearance in use.
+fn appearance(settings: &Settings, change: &OnChange) -> Div {
+    let themes = &settings.themes;
+    let modes = Mode::ALL.into_iter().map(|mode| {
+        let change = change.clone();
+        option(
+            ("theme-mode", mode as usize),
+            mode == themes.choice.mode,
+            div().child(mode.name()),
+        )
+        .on_click(move |_, window, cx| change(Change::Theme(ThemeChange::Mode(mode)), window, cx))
+        .into_any_element()
+    });
+    let showing = match themes.showing {
+        Appearance::Light => "light",
+        Appearance::Dark => "dark",
+    };
+    let mode_detail: SharedString = match themes.choice.mode {
+        Mode::System => format!("Follows your system, which is {showing} now.").into(),
+        Mode::Light | Mode::Dark => format!("Always {showing}.").into(),
+    };
+    let glasses = Glass::ALL.into_iter().map(|glass| {
+        let change = change.clone();
+        option(
+            ("window-glass", glass as usize),
+            glass == themes.choice.glass,
+            div().child(glass.name()),
+        )
+        .on_click(move |_, window, cx| change(Change::Theme(ThemeChange::Glass(glass)), window, cx))
+        .into_any_element()
+    });
+    let glass_detail = match themes.choice.glass {
+        Glass::SeeThrough => "Your desktop shows through, blurred.",
+        Glass::Solid => "Filled with the theme's color.",
+    };
+    let list_label = match themes.showing {
+        Appearance::Light => "Light theme",
+        Appearance::Dark => "Dark theme",
+    };
+    section(
+        "Appearance",
+        "How Kratos looks on this computer. Themes come from Kratos, a few popular ones, and the VS Code and Zed themes you have installed.",
+        vec![
+            field(
+                "Mode",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(segmented(modes))
+                    .child(div().text_color(theme::text_muted()).child(mode_detail)),
+            ),
+            field(list_label, theme_dropdown(themes, change)),
+            field(
+                "Window",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(segmented(glasses))
+                    .child(div().text_color(theme::text_muted()).child(glass_detail)),
+            ),
+        ],
+    )
 }
 
 /// The effort meter's palette: the presets, a still brain at each level in the chosen colors, and every color on its
@@ -290,11 +379,11 @@ fn effort_colors(settings: &Settings, change: &OnChange) -> Div {
             .cursor_pointer()
             .map(|chip| {
                 if chosen {
-                    chip.border_color(rgba(0xFFFFFF40))
+                    chip.border_color(theme::ink(0.25))
                         .bg(theme::hover())
                         .text_color(theme::text())
                 } else {
-                    chip.border_color(rgba(0xFFFFFF12))
+                    chip.border_color(theme::ink(0.07))
                         .text_color(theme::text_muted())
                         .hover(|style| style.text_color(theme::text()))
                 }
@@ -345,6 +434,87 @@ fn effort_colors(settings: &Settings, change: &OnChange) -> Div {
     )
 }
 
+/// Each company's agent color: a moving preview of its working ring and grid, the swatches, and the color as hex, where
+/// any color can be typed.
+fn agent_colors(settings: &Settings, change: &OnChange) -> Div {
+    let rows = Provider::ALL
+        .into_iter()
+        .zip(&settings.agent_hex)
+        .map(|(provider, hex)| {
+            agent_color_row(provider, settings.agent_colors.get(provider), hex, change)
+        })
+        .collect();
+    section(
+        "Agent colors",
+        "The color of each company's working ring in chat and its working grid in the sidebar and on tabs. Pick one, or type \
+         any color as hex.",
+        rows,
+    )
+}
+
+fn agent_color_row(
+    provider: Provider,
+    color: u32,
+    hex: &Entity<TextareaState>,
+    change: &OnChange,
+) -> AnyElement {
+    let pick = |color: u32| {
+        let change = change.clone();
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            change(Change::AgentColor(provider, color), window, cx)
+        }
+    };
+    let ids = SharedString::from(format!("agent-swatch-{}", provider.name()));
+    let swatches = SWATCHES.iter().enumerate().map(|(index, &swatch)| {
+        div()
+            .id((ids.clone(), index))
+            .size(px(18.))
+            .rounded(px(5.))
+            .bg(rgb(swatch))
+            .cursor_pointer()
+            .when(swatch == color, |chosen| {
+                chosen.border_2().border_color(theme::text())
+            })
+            .on_click(pick(swatch))
+    });
+    div()
+        .h(px(40.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .border_b_1()
+        .border_color(theme::divider())
+        .child(
+            div()
+                .w(px(64.))
+                .text_color(theme::text_soft())
+                .child(provider.name()),
+        )
+        .child(working(rgb(color), 16.))
+        .child(spiral(rgb(color), 13.))
+        .child(div().ml(px(6.)).flex().gap(px(8.)).children(swatches))
+        .child(div().flex_1())
+        .child(
+            div()
+                .w(px(96.))
+                .h(px(28.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .rounded(px(7.))
+                .bg(theme::on_glass())
+                .font_family(theme::MONO_FONT)
+                .child(div().text_color(theme::text_muted()).child("#"))
+                .child(div().flex_1().child(Textarea::new(hex))),
+        )
+        .when(color != provider.color(), |row| {
+            let reset = SharedString::from(format!("agent-reset-{}", provider.name()));
+            row.child(button(reset, "Reset").on_click(pick(provider.color())))
+        })
+        .into_any_element()
+}
+
 fn shortcut(keys: &'static str, what: &'static str) -> AnyElement {
     div()
         .h(px(32.))
@@ -359,7 +529,7 @@ fn shortcut(keys: &'static str, what: &'static str) -> AnyElement {
                 .py(px(2.))
                 .rounded(px(5.))
                 .border_1()
-                .border_color(rgba(0xFFFFFF1A))
+                .border_color(theme::ink(0.1))
                 .bg(theme::on_glass())
                 .font_family(theme::MONO_FONT)
                 .text_size(px(11.5))
@@ -408,7 +578,7 @@ fn section(title: &'static str, detail: &'static str, rows: Vec<AnyElement>) -> 
                 .rounded(px(12.))
                 .border_1()
                 .border_color(theme::glass_rim())
-                .bg(rgba(0x14141399))
+                .bg(theme::surface(0.6))
                 .text_size(px(13.))
                 .children(rows),
         )
@@ -461,7 +631,7 @@ fn option(id: (&'static str, usize), chosen: bool, label: Div) -> gpui::Stateful
         .child(label)
 }
 
-fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
+fn button(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .h(px(30.))

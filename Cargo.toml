@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "tools/*"]
+# Third-party code copied in; see each folder's README. Built as a dependency, not linted as Kratos code.
+exclude = ["third_party"]
 
 [workspace.package]
 edition = "2024"

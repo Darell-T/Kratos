@@ -3,29 +3,41 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnchoredPositionMode, AnimationExt as _, App, Div, ElementId, InteractiveElement,
-    IntoElement, MouseDownEvent, ParentElement, Pixels, Point, Rgba, SharedString, Stateful,
-    Styled, Window, anchored, deferred, div, px, rgba,
+    Anchor, AnchoredPositionMode, Animation, AnimationExt as _, AnyElement, App, Div, ElementId,
+    InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels, Point, Rgba,
+    SharedString, Stateful, Styled, Window, anchored, deferred, div, ease_out_quint, px,
 };
+
+use std::time::Duration;
 
 use crate::{assets::Icon, motion, theme};
 
 const ROW: f32 = 30.;
 
+const OPEN: Duration = Duration::from_millis(180);
+const ROW_IN: f32 = 0.16;
+const ROW_STAGGER: f32 = 0.025;
+const RISE: f32 = 6.;
+
 fn surface() -> Rgba {
-    rgba(0x161614FF)
+    theme::surface(1.)
 }
 
 /// A menu `width` wide, whose `anchor` corner sits `offset` from its parent's top left. Its parent should be
-/// `relative`. It fades in as it settles into place, and a click anywhere outside it calls `dismiss`.
+/// `relative`. It fades in moving away from the control, up when it opens above and down when it opens below, and its
+/// rows follow one after another. A click anywhere outside it calls `dismiss`.
 pub(crate) fn popover(
     id: impl Into<ElementId>,
     anchor: Anchor,
     offset: Point<Pixels>,
     width: f32,
     dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    items: impl IntoIterator<Item = gpui::AnyElement>,
+    items: impl IntoIterator<Item = AnyElement>,
 ) -> impl IntoElement {
+    let from = match anchor {
+        Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => RISE,
+        _ => -RISE,
+    };
     deferred(
         anchored()
             .position_mode(AnchoredPositionMode::Local)
@@ -54,13 +66,38 @@ pub(crate) fn popover(
                     .text_size(px(12.5))
                     .text_color(theme::text_soft())
                     .on_mouse_down_out(dismiss)
-                    .children(items)
-                    .with_animation("appear", motion::appear(motion::QUICK), |menu, shown| {
-                        menu.opacity(shown).mt(px(-4. * (1. - shown)))
+                    .children(
+                        items
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, row)| cascade(index, row, from)),
+                    )
+                    .with_animation("appear", motion::appear(OPEN), move |menu, shown| {
+                        menu.opacity(shown).relative().top(px(from * (1. - shown)))
                     }),
             ),
     )
     .with_priority(1)
+}
+
+/// Row `index` of a menu, fading in a moment after the one above it, from a little nearer the control.
+fn cascade(index: usize, row: AnyElement, from: f32) -> AnyElement {
+    let delay = ROW_STAGGER * index as f32;
+    let total = delay + ROW_IN;
+    let ease = ease_out_quint();
+    div()
+        .child(row)
+        .with_animation(
+            ("menu-row-in", index),
+            Animation::new(Duration::from_secs_f32(total)),
+            move |row, done| {
+                let shown = ease(((done * total - delay) / ROW_IN).clamp(0., 1.));
+                row.opacity(shown)
+                    .relative()
+                    .top(px(from * 0.7 * (1. - shown)))
+            },
+        )
+        .into_any_element()
 }
 
 /// A menu row: the pointer lights it, and a click runs it.

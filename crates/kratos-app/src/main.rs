@@ -5,9 +5,11 @@
 
 mod access;
 mod agent;
+mod appearance;
 mod assets;
 mod code;
 mod composer;
+mod dictation;
 mod diff;
 mod editors;
 mod effort;
@@ -19,7 +21,6 @@ mod keys;
 mod markdown;
 mod menu;
 mod motion;
-mod orb;
 mod palette;
 mod picker;
 mod provider;
@@ -31,15 +32,18 @@ mod settings_page;
 mod sheet;
 mod shell;
 mod sidebar;
+mod spiral;
 mod terminal;
 mod terminal_panel;
 mod theme;
+mod themes;
 mod thread;
 mod threads;
 mod title_bar;
 mod tree;
 mod usage;
 mod wallpaper;
+mod working;
 mod zed;
 
 use std::{
@@ -82,8 +86,13 @@ fn main() {
                     traffic_light_position: Some(point(px(14.), px(13.))),
                 }),
                 window_decorations: Some(WindowDecorations::Client),
-                // The system blurs what is behind the window; the frame's tint shows it as frosted glass.
-                window_background: WindowBackgroundAppearance::Blurred,
+                // Frosted glass: the desktop's colors come through, too blurred to make out. On Windows that is Mica,
+                // which blurs only the wallpaper; the other blur shows the windows behind.
+                window_background: if cfg!(windows) {
+                    WindowBackgroundAppearance::MicaBackdrop
+                } else {
+                    WindowBackgroundAppearance::Blurred
+                },
                 window_min_size: Some(size(px(720.), px(480.))),
                 ..Default::default()
             };
