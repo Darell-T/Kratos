@@ -22,6 +22,13 @@ kratos-store = { path = "crates/kratos-store" }
 
 # The client token's 256 random bits (D19). The version uuid already uses.
 getrandom = "0.4.3"
+# GPUI from Darell-T/zui: Zeron's zui 15ee708 plus a device-loss recovery that retries for 30 s instead of panicking.
+# gpui-base comes from the matching Darell-T/gpui-component, which pins the same zui rev, so both use one GPUI.
+gpui = { git = "https://github.com/Darell-T/zui", rev = "7b78bd0c25c2ec62697a6ba7fb1d422032f046ed" }
+gpui_platform = { git = "https://github.com/Darell-T/zui", rev = "7b78bd0c25c2ec62697a6ba7fb1d422032f046ed", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+gpui-base = { git = "https://github.com/Darell-T/gpui-component", rev = "e4e55e0af39f5d25dfea35693cce68afb537e8cb" }
+# Decodes the wallpaper picture. The version and formats GPUI already builds, so the app adds no second copy.
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png"] }
 # The HTTP and WebSocket server. Only the features the engine serves: HTTP/1.1, query strings, sockets.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "query", "tokio", "ws"] }
 # stream::unfold turns a follower into the stream a socket task waits on.
