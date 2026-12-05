@@ -138,7 +138,7 @@ pub(crate) fn order(thread: &Thread) -> Option<Order> {
     let permission = match thread.access {
         Access::Ask => Permission::AskMe,
         Access::Approve => Permission::ApproveForMe,
-        Access::Yolo => Permission::FullAccess,
+        Access::Full => Permission::FullAccess,
     };
     let model = model_alias(provider, thread.model.name).and_then(RequiredText::new);
     Some(Order {

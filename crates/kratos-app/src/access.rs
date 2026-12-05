@@ -13,17 +13,17 @@ pub(crate) enum Access {
     Ask,
     #[default]
     Approve,
-    Yolo,
+    Full,
 }
 
 impl Access {
-    pub(crate) const ALL: [Self; 3] = [Self::Ask, Self::Approve, Self::Yolo];
+    pub(crate) const ALL: [Self; 3] = [Self::Ask, Self::Approve, Self::Full];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Ask => "Ask me",
             Self::Approve => "Approve for me",
-            Self::Yolo => "Yolo",
+            Self::Full => "Full access",
         }
     }
 
@@ -31,7 +31,7 @@ impl Access {
         match self {
             Self::Ask => "Asks before every edit and command.",
             Self::Approve => "Edits the workspace on its own. Asks before risky commands.",
-            Self::Yolo => "No sandbox. Still asks before a dangerous command.",
+            Self::Full => "No sandbox. Still asks before a dangerous command.",
         }
     }
 
@@ -39,13 +39,13 @@ impl Access {
         match self {
             Self::Ask => Icon::HAND,
             Self::Approve => Icon::SHIELD_CHECK,
-            Self::Yolo => Icon::UNLOCK,
+            Self::Full => Icon::UNLOCK,
         }
     }
 
     pub(crate) fn color(self) -> Rgba {
         match self {
-            Self::Yolo => theme::dark_or_light(0xF0A23C, 0xB5650A),
+            Self::Full => theme::dark_or_light(0xF0A23C, 0xB5650A),
             Self::Ask | Self::Approve => theme::text_soft(),
         }
     }

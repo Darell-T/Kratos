@@ -237,6 +237,14 @@ impl SettingsFile {
             effort: effort.within(model),
             access: self
                 .access
+                // Full access was called Yolo for a while, and settings saved then still say so.
+                .map(|name| {
+                    if name == "Yolo" {
+                        Access::Full.name().to_owned()
+                    } else {
+                        name
+                    }
+                })
                 .and_then(|name| find_by_name(&Access::ALL, &name, Access::name))
                 .unwrap_or_default(),
             plan: self.plan,
@@ -350,7 +358,7 @@ mod tests {
         Saved {
             model: Provider::OpenAi.models()[1],
             effort: Effort::Ultracode,
-            access: Access::Yolo,
+            access: Access::Full,
             plan: true,
             colors,
             agent_colors,
@@ -424,7 +432,7 @@ mod tests {
         let saved = file.into_saved();
         assert_eq!(saved.model, Model::default());
         assert_eq!(saved.effort, Effort::Ultrathink);
-        assert_eq!(saved.access, Access::Yolo);
+        assert_eq!(saved.access, Access::Full);
         assert_eq!(saved.colors, Colors::default());
         assert_eq!(
             saved.agent_colors.get(Provider::Claude),
