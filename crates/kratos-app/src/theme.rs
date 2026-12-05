@@ -246,6 +246,11 @@ pub(crate) fn floating() -> Rgba {
     }
 }
 
+pub(crate) fn floating_hover() -> Rgba {
+    let base = floating();
+    with_alpha(mix(base, ink(1.), 0.07), base.a)
+}
+
 pub(crate) fn card() -> Rgba {
     legible_tint(current().panel, CARD_TINT_ALPHA)
 }

@@ -3,7 +3,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Div, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px,
+    Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea,
+    div, px,
 };
 
 use crate::{
@@ -283,17 +284,11 @@ fn tab_element(
                     .text_color(theme::text())
                     .font_weight(FontWeight::MEDIUM)
             } else {
-                let inactive_bg = if over_wallpaper {
-                    Some(theme::floating())
-                } else if !theme::uses_backdrop_blur() {
-                    Some(theme::ink(0.04))
-                } else {
-                    None
-                };
+                let (inactive_bg, hover_bg) = inactive_tab_backgrounds(backdrop);
                 tab.border_color(gpui::transparent_black())
                     .when_some(inactive_bg, |tab, fill| tab.bg(fill))
                     .text_color(theme::text_muted())
-                    .hover(|style| style.bg(theme::hover()).text_color(theme::text_soft()))
+                    .hover(move |style| style.bg(hover_bg).text_color(theme::text_soft()))
             }
         })
         .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
@@ -324,6 +319,14 @@ fn tab_element(
                 })
                 .child(Icon::X.render(11., theme::text_muted()))
         })
+}
+
+fn inactive_tab_backgrounds(backdrop: Backdrop) -> (Option<Rgba>, Rgba) {
+    if backdrop == Backdrop::Wallpaper {
+        return (Some(theme::floating()), theme::floating_hover());
+    }
+    let rest = (!theme::uses_backdrop_blur()).then(|| theme::ink(0.04));
+    (rest, theme::hover())
 }
 
 #[derive(Clone, Copy)]
@@ -361,6 +364,32 @@ impl CaptionButton {
                 Self::Maximize => window.zoom_window(),
                 Self::Close => window.remove_window(),
             })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{Glass, Palette};
+
+    #[test]
+    fn inactive_tab_hover_over_wallpaper_preserves_floating_backing() {
+        for palette in [Palette::KRATOS_DARK, Palette::KRATOS_LIGHT] {
+            for glass in Glass::ALL {
+                theme::set(palette, glass);
+                let floating = theme::floating();
+                let (rest, hover) = inactive_tab_backgrounds(Backdrop::Wallpaper);
+                assert_eq!(rest, Some(floating));
+                assert!(
+                    hover.a >= floating.a,
+                    "hover alpha {} dropped below floating alpha {} for {:?}",
+                    hover.a,
+                    floating.a,
+                    glass
+                );
+                assert_ne!(hover, floating);
+            }
         }
     }
 }

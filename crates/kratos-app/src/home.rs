@@ -7,6 +7,8 @@ use crate::{
 };
 
 const COMPOSER_WIDTH: f32 = 744.;
+const HORIZONTAL_PADDING: f32 = 34.;
+pub(crate) const MAX_PANEL_WIDTH: f32 = COMPOSER_WIDTH + HORIZONTAL_PADDING * 2.;
 const WALLPAPER_FOCUS_Y_OFFSET: f32 = 176.;
 const TOP_SPACER_GROW: f32 = 4.;
 const BOTTOM_SPACER_GROW: f32 = 1.;
@@ -31,7 +33,7 @@ pub(crate) fn home(
         .flex()
         .flex_col()
         .items_center()
-        .px(px(34.))
+        .px(px(HORIZONTAL_PADDING))
         .pb(px(MIN_BOTTOM_PADDING))
         .child(div().flex_grow(TOP_SPACER_GROW))
         .child(div().w_full().max_w(px(COMPOSER_WIDTH)).child(composer(

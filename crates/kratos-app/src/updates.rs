@@ -1,6 +1,6 @@
 mod check;
 
-use std::f32::consts::PI;
+use std::{collections::VecDeque, f32::consts::PI};
 
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -13,6 +13,7 @@ use gpui::{
 use self::check::{AgentCli, VersionPair, check_all_agents};
 use crate::{
     assets::Icon,
+    cli::CommandError,
     frost::{floating_card, floating_shadow},
     motion::Presence,
     theme,
@@ -35,6 +36,12 @@ enum InstallStatus {
     Failed(SharedString),
 }
 
+impl InstallStatus {
+    fn is_ready(&self) -> bool {
+        matches!(self, Self::Available | Self::Failed(_))
+    }
+}
+
 #[derive(Clone, Debug)]
 struct UpdateEntry {
     agent: AgentCli,
@@ -52,12 +59,15 @@ pub(crate) struct UpdateBanner {
     entries: Vec<UpdateEntry>,
     expand_transition: Presence,
     dismissed: bool,
-    active_task: Option<Task<()>>,
+    _check_task: Option<Task<()>>,
+    pending_installs: VecDeque<AgentCli>,
+    install_task: Option<Task<()>>,
+    installer: fn(AgentCli) -> Result<(), CommandError>,
 }
 
 impl UpdateBanner {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
-        let task = cx.spawn(async move |banner, cx| {
+        let check_task = cx.spawn(async move |banner, cx| {
             let found = cx.background_spawn(async { check_all_agents() }).await;
             banner
                 .update(cx, |banner, cx| {
@@ -77,22 +87,61 @@ impl UpdateBanner {
             entries: Vec::new(),
             expand_transition: Presence::new(false),
             dismissed: false,
-            active_task: Some(task),
+            _check_task: Some(check_task),
+            pending_installs: VecDeque::new(),
+            install_task: None,
+            installer: AgentCli::install_update,
         }
     }
 
-    fn install_agents(&mut self, agents: Vec<AgentCli>, cx: &mut Context<Self>) {
-        for entry in &mut self.entries {
-            if agents.contains(&entry.agent) {
-                entry.status = InstallStatus::Installing;
+    fn install_all(&mut self, cx: &mut Context<Self>) {
+        let ready = self.ready_agents();
+        self.enqueue_agents(ready, cx);
+    }
+
+    fn enqueue_agents(
+        &mut self,
+        agents: impl IntoIterator<Item = AgentCli>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut added = false;
+        for agent in agents {
+            let Some(entry) = self.entries.iter_mut().find(|entry| entry.agent == agent) else {
+                continue;
+            };
+            if !entry.status.is_ready() {
+                continue;
             }
+            entry.status = InstallStatus::Installing;
+            if !self.pending_installs.contains(&agent) {
+                self.pending_installs.push_back(agent);
+            }
+            added = true;
+        }
+        if !added {
+            return;
         }
         cx.notify();
-        self.active_task = Some(cx.spawn(async move |banner, cx| {
-            for agent in agents {
-                let result = cx
-                    .background_spawn(async move { agent.install_update() })
-                    .await;
+        if self.install_task.is_none() {
+            self.run_install_queue(cx);
+        }
+    }
+
+    fn run_install_queue(&mut self, cx: &mut Context<Self>) {
+        let installer = self.installer;
+        self.install_task = Some(cx.spawn(async move |banner, cx| {
+            loop {
+                let next = banner
+                    .update(cx, |banner, _| banner.pending_installs.pop_front())
+                    .ok()
+                    .flatten();
+                let Some(agent) = next else {
+                    banner
+                        .update(cx, |banner, _| banner.install_task = None)
+                        .ok();
+                    return;
+                };
+                let result = cx.background_spawn(async move { installer(agent) }).await;
                 let status = match result {
                     Ok(()) => InstallStatus::Installed,
                     Err(error) => InstallStatus::Failed(error.to_string().into()),
@@ -115,25 +164,30 @@ impl UpdateBanner {
     fn ready_agents(&self) -> Vec<AgentCli> {
         self.entries
             .iter()
-            .filter(|entry| {
-                matches!(
-                    entry.status,
-                    InstallStatus::Available | InstallStatus::Failed(_)
-                )
-            })
+            .filter(|entry| entry.status.is_ready())
             .map(|entry| entry.agent)
             .collect()
     }
 
+    fn remaining_entries(&self) -> impl Iterator<Item = &UpdateEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.status != InstallStatus::Installed)
+    }
+
+    fn remaining_count(&self) -> usize {
+        self.remaining_entries().count()
+    }
+
     fn render_header(&self, expand_progress: f32, cx: &mut Context<Self>) -> Div {
-        let count = self.entries.len();
+        let count = self.remaining_count();
         let title = if count == 1 {
             "1 agent update".to_owned()
         } else {
             format!("{count} agent updates")
         };
-        let ready = self.ready_agents();
-        let badges = self.entries.iter().enumerate().map(|(index, entry)| {
+        let has_ready = self.entries.iter().any(|entry| entry.status.is_ready());
+        let badges = self.remaining_entries().enumerate().map(|(index, entry)| {
             let provider = entry.agent.provider();
             div()
                 .when(index > 0, |badge| badge.ml(px(-BADGE_OVERLAP)))
@@ -150,7 +204,9 @@ impl UpdateBanner {
         let badges_width = (BADGE_SIZE - BADGE_OVERLAP) * count as f32 + BADGE_OVERLAP + 8.;
         let chevron = Icon::CHEVRON_DOWN
             .render(12., theme::text_muted())
-            .with_transformation(Transformation::rotate(radians(PI * (1. - expand_progress))));
+            .with_transformation(Transformation::rotate(radians(chevron_rotation(
+                expand_progress,
+            ))));
         div()
             .h(px(HEADER_HEIGHT))
             .flex_none()
@@ -177,13 +233,10 @@ impl UpdateBanner {
                     .font_weight(FontWeight::MEDIUM)
                     .child(title),
             )
-            .when(!ready.is_empty(), |header| {
+            .when(has_ready, |header| {
                 header.child(
-                    action_button("update-all", "Update all", ButtonEmphasis::Secondary).on_click(
-                        cx.listener(move |banner, _, _, cx| {
-                            banner.install_agents(ready.clone(), cx);
-                        }),
-                    ),
+                    action_button("update-all", "Update all", ButtonEmphasis::Secondary)
+                        .on_click(cx.listener(|banner, _, _, cx| banner.install_all(cx))),
                 )
             })
             .child(
@@ -208,11 +261,7 @@ impl UpdateBanner {
 
 impl Render for UpdateBanner {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_unfinished = self
-            .entries
-            .iter()
-            .any(|entry| entry.status != InstallStatus::Installed);
-        if self.dismissed || !has_unfinished {
+        if self.dismissed || self.remaining_count() == 0 {
             return div();
         }
         let expand_progress = self.expand_transition.progress(window);
@@ -304,9 +353,8 @@ fn render_row(index: usize, entry: &UpdateEntry, cx: &mut Context<UpdateBanner>)
                 ),
         )
         .children(button_label.map(|label| {
-            action_button(("update", index), label, ButtonEmphasis::Primary).on_click(
-                cx.listener(move |banner, _, _, cx| banner.install_agents(vec![agent], cx)),
-            )
+            action_button(("update", index), label, ButtonEmphasis::Primary)
+                .on_click(cx.listener(move |banner, _, _, cx| banner.enqueue_agents([agent], cx)))
         }))
 }
 
@@ -338,33 +386,108 @@ fn action_button(
         .child(label)
 }
 
+fn chevron_rotation(expand_progress: f32) -> f32 {
+    PI * expand_progress
+}
+
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
     use super::*;
 
-    #[test]
-    fn ready_agents_includes_available_and_failed_only() {
-        let entry = |agent, status| UpdateEntry {
+    fn sample_entry(agent: AgentCli, status: InstallStatus) -> UpdateEntry {
+        UpdateEntry {
             agent,
             versions: VersionPair {
                 installed: "1.0.0".into(),
                 latest: "1.1.0".into(),
             },
             status,
-        };
-        let banner = UpdateBanner {
-            entries: vec![
-                entry(AgentCli::ClaudeCode, InstallStatus::Available),
-                entry(AgentCli::Codex, InstallStatus::Installing),
-                entry(AgentCli::Grok, InstallStatus::Failed("network".into())),
-            ],
+        }
+    }
+
+    fn test_banner(entries: Vec<UpdateEntry>) -> UpdateBanner {
+        UpdateBanner {
+            entries,
             expand_transition: Presence::new(false),
             dismissed: false,
-            active_task: None,
-        };
+            _check_task: None,
+            pending_installs: VecDeque::new(),
+            install_task: None,
+            installer: |_| Ok(()),
+        }
+    }
+
+    #[test]
+    fn ready_agents_includes_available_and_failed_only() {
+        let banner = test_banner(vec![
+            sample_entry(AgentCli::ClaudeCode, InstallStatus::Available),
+            sample_entry(AgentCli::Codex, InstallStatus::Installing),
+            sample_entry(AgentCli::Grok, InstallStatus::Failed("network".into())),
+        ]);
         assert_eq!(
             banner.ready_agents(),
             vec![AgentCli::ClaudeCode, AgentCli::Grok]
         );
+    }
+
+    #[test]
+    fn remaining_count_excludes_installed_entries() {
+        let banner = test_banner(vec![
+            sample_entry(AgentCli::ClaudeCode, InstallStatus::Installed),
+            sample_entry(AgentCli::Codex, InstallStatus::Available),
+        ]);
+        assert_eq!(banner.remaining_count(), 1);
+    }
+
+    #[test]
+    fn chevron_points_down_when_closed_and_up_when_open() {
+        assert_eq!(chevron_rotation(0.), 0.);
+        assert!((chevron_rotation(1.) - PI).abs() < f32::EPSILON);
+    }
+
+    #[gpui::test]
+    fn starting_second_update_does_not_cancel_in_flight_update(cx: &mut TestAppContext) {
+        let banner = cx.new(|_| {
+            test_banner(vec![
+                sample_entry(AgentCli::ClaudeCode, InstallStatus::Available),
+                sample_entry(AgentCli::Codex, InstallStatus::Available),
+            ])
+        });
+        banner.update(cx, |banner, cx| {
+            banner.enqueue_agents([AgentCli::ClaudeCode], cx);
+            banner.enqueue_agents([AgentCli::Codex], cx);
+        });
+        cx.run_until_parked();
+        banner.read_with(cx, |banner, _| {
+            assert_eq!(banner.entries[0].status, InstallStatus::Installed);
+            assert_eq!(banner.entries[1].status, InstallStatus::Installed);
+            assert!(banner.install_task.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn install_all_queues_only_ready_entries_without_reinstalling_done_ones(
+        cx: &mut TestAppContext,
+    ) {
+        let banner = cx.new(|_| {
+            test_banner(vec![
+                sample_entry(AgentCli::ClaudeCode, InstallStatus::Available),
+                sample_entry(AgentCli::Codex, InstallStatus::Failed("timeout".into())),
+                sample_entry(AgentCli::Grok, InstallStatus::Installed),
+            ])
+        });
+        banner.update(cx, |banner, cx| {
+            banner.enqueue_agents([AgentCli::ClaudeCode], cx);
+            banner.install_all(cx);
+        });
+        cx.run_until_parked();
+        banner.read_with(cx, |banner, _| {
+            assert_eq!(banner.entries[0].status, InstallStatus::Installed);
+            assert_eq!(banner.entries[1].status, InstallStatus::Installed);
+            assert_eq!(banner.entries[2].status, InstallStatus::Installed);
+            assert_eq!(banner.remaining_count(), 0);
+        });
     }
 }

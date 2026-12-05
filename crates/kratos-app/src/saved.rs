@@ -453,8 +453,8 @@ mod tests {
                 dither: true,
                 brightness: 50,
                 blur: 20,
-                fade: 45,
-                dim: 35,
+                fade: 48,
+                dim: 32,
             }
         );
     }

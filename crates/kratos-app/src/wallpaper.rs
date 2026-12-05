@@ -34,8 +34,8 @@ impl Default for WallpaperSettings {
             dither: true,
             brightness: 100,
             blur: 0,
-            fade: 45,
-            dim: 35,
+            fade: 48,
+            dim: 32,
         }
     }
 }
@@ -480,5 +480,19 @@ mod tests {
         assert!((focus.x - target.x).abs() < px(0.01) && (focus.y - target.y).abs() < px(0.01));
         assert!(placed.origin.x <= px(0.) && placed.origin.y <= px(0.));
         assert!(placed.right() >= panel.width && placed.bottom() >= panel.height);
+    }
+
+    #[test]
+    fn default_settings_align_to_every_slider_stop() {
+        let defaults = WallpaperSettings::default();
+        for slider in WallpaperSlider::ALL {
+            let value = slider.value(defaults);
+            assert!(
+                slider.range().contains_stop(value),
+                "{} default {value} is off-grid for {:?}",
+                slider.label(),
+                slider.range()
+            );
+        }
     }
 }

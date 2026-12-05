@@ -576,7 +576,8 @@ pub(super) fn panel_size(window: &Window, sidebar_open: bool) -> Size<Pixels> {
 fn max_content_width(place: Place) -> f32 {
     match place {
         Place::PullRequests | Place::PullRequest(_) => f32::INFINITY,
-        Place::Home | Place::Settings | Place::Thread(_) => MAX_CONVERSATION_WIDTH,
+        Place::Home => crate::home::MAX_PANEL_WIDTH,
+        Place::Settings | Place::Thread(_) => MAX_CONVERSATION_WIDTH,
     }
 }
 
@@ -644,6 +645,13 @@ mod tests {
             content_insets(1600., max_content_width(Place::Settings), 0.),
             (416., 416.)
         );
+    }
+
+    #[test]
+    fn home_screen_allows_full_composer_width_with_padding() {
+        let panel_width = 1600.;
+        let (left, right) = content_insets(panel_width, max_content_width(Place::Home), 0.);
+        assert_eq!(panel_width - left - right, crate::home::MAX_PANEL_WIDTH);
     }
 
     #[test]
