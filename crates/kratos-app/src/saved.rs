@@ -1,5 +1,5 @@
 //! What Kratos remembers between launches: what a new thread starts with, the effort meter's colors, the favorite
-//! models, the wallpaper, the terminal's default shell, and the window's layout. It lives in `app-settings.json` in
+//! models, the wallpaper, the terminal's default shell, and the window's place and layout. It lives in `app-settings.json` in
 //! Kratos's data folder, the engine's `KRATOS_HOME` (`.kratos` in the user's home folder unless set).
 //!
 //! The file names things by name ("Opus 5.5", "Extra high", "#61AFEF") so a person can read and edit it. A value
@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use gpui::{Bounds, Pixels, WindowBounds, point, px, size};
 use kratos_protocol::{HOME_VAR, engine_home};
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +40,56 @@ pub(crate) struct Saved {
     pub(crate) shell: Option<String>,
     pub(crate) layout: Layout,
     pub(crate) theme: ThemeChoice,
+    pub(crate) window: Option<WindowPlace>,
+}
+
+/// Where the window was on the screen and how big, in points, and whether it was maximized. A maximized window keeps
+/// the size it goes back to.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowPlace {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) maximized: bool,
+}
+
+impl WindowPlace {
+    /// How much of the window must show on some screen to open it where it was, in points each way.
+    const SHOWING: f32 = 120.;
+
+    pub(crate) fn of(bounds: WindowBounds) -> Self {
+        let (restore, maximized) = match bounds {
+            WindowBounds::Windowed(restore) => (restore, false),
+            WindowBounds::Maximized(restore) | WindowBounds::Fullscreen(restore) => (restore, true),
+        };
+        Self {
+            x: restore.origin.x.into(),
+            y: restore.origin.y.into(),
+            width: restore.size.width.into(),
+            height: restore.size.height.into(),
+            maximized,
+        }
+    }
+
+    /// The window opened where it was, unless no screen in `screens` would show enough of it, as when the screen it
+    /// was on has been unplugged.
+    pub(crate) fn on(self, screens: &[Bounds<Pixels>]) -> Option<WindowBounds> {
+        let restore = Bounds::new(
+            point(px(self.x), px(self.y)),
+            size(px(self.width), px(self.height)),
+        );
+        let shown = screens.iter().any(|screen| {
+            let seen = screen.intersect(&restore).size;
+            f32::from(seen.width) >= Self::SHOWING && f32::from(seen.height) >= Self::SHOWING
+        });
+        shown.then_some(if self.maximized {
+            WindowBounds::Maximized(restore)
+        } else {
+            WindowBounds::Windowed(restore)
+        })
+    }
 }
 
 /// The window's panes as the user last left them.
@@ -125,6 +176,7 @@ struct File {
     light_theme: Option<String>,
     dark_theme: Option<String>,
     window_glass: Option<String>,
+    window: Option<WindowPlace>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -173,6 +225,7 @@ impl File {
             light_theme: Some(saved.theme.light.to_string()),
             dark_theme: Some(saved.theme.dark.to_string()),
             window_glass: Some(saved.theme.glass.name().to_owned()),
+            window: saved.window,
         }
     }
 
@@ -212,6 +265,7 @@ impl File {
                 terminal_height: self.terminal_height.unwrap_or(layout.terminal_height),
             },
             theme,
+            window: self.window,
         }
     }
 }
@@ -321,6 +375,13 @@ mod tests {
                 dark: "Tokyo Night".into(),
                 glass: Glass::Solid,
             },
+            window: Some(WindowPlace {
+                x: 40.,
+                y: 30.,
+                width: 1200.,
+                height: 800.,
+                maximized: true,
+            }),
         }
     }
 
@@ -385,6 +446,42 @@ mod tests {
         assert_eq!(saved.favorites, [Provider::Claude.models()[0]]);
         assert_eq!(saved.layout.card_width, 300.);
         assert_eq!(saved.layout.terminal_height, terminal_panel::HEIGHT);
+    }
+
+    #[test]
+    fn the_window_opens_where_it_was_only_if_a_screen_still_shows_it() {
+        let screen = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+        let left = Bounds::new(point(px(-1920.), px(0.)), size(px(1920.), px(1080.)));
+        let place = |x: f32, maximized| WindowPlace {
+            x,
+            y: 100.,
+            width: 1000.,
+            height: 700.,
+            maximized,
+        };
+        let restore = Bounds::new(point(px(-1500.), px(100.)), size(px(1000.), px(700.)));
+        assert_eq!(
+            place(-1500., false).on(&[screen, left]),
+            Some(WindowBounds::Windowed(restore))
+        );
+        assert_eq!(
+            place(-1500., true).on(&[screen, left]),
+            Some(WindowBounds::Maximized(restore))
+        );
+        assert_eq!(
+            place(-1500., false).on(&[screen]),
+            None,
+            "its screen is gone"
+        );
+        assert_eq!(
+            place(1850., false).on(&[screen]),
+            None,
+            "only a sliver would show"
+        );
+        assert_eq!(
+            WindowPlace::of(WindowBounds::Maximized(restore)),
+            place(-1500., true)
+        );
     }
 
     #[test]

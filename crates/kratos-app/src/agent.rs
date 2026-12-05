@@ -872,7 +872,10 @@ fn status_row(icon: impl IntoElement) -> Div {
 
 /// A row's height, the column its icon or ring sits in, and the icon's size.
 const ROW_HEIGHT: f32 = 26.;
-const ICON_COLUMN: f32 = 18.;
+const ICON_COLUMN: f32 = 24.;
+/// The working mark's square. It is wider than the icon column and spills evenly past both sides, so the words
+/// beside it stay lined up with the other rows.
+const MARK_SIDE: f32 = 30.;
 const ICON_SIDE: f32 = 13.;
 
 fn thinking(seconds: u32, done: bool, color: Rgba, key: (usize, usize)) -> impl IntoElement {
@@ -881,7 +884,7 @@ fn thinking(seconds: u32, done: bool, color: Rgba, key: (usize, usize)) -> impl 
             .text_color(theme::text_muted())
             .child(format!("Thought for {seconds}s"))
     } else {
-        status_row(working(Mark::random(key), color, ICON_COLUMN)).child(shimmer("Thinking", color))
+        status_row(working(Mark::random(key), color, MARK_SIDE)).child(shimmer("Thinking", color))
     }
 }
 
@@ -914,7 +917,7 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
     let icon = tool.icon().render(ICON_SIDE, theme::text_muted());
     let row = match (done, moving) {
         (true, _) => status_row(icon).child(finished),
-        (false, true) => status_row(working(Mark::random((entry, step)), color, ICON_COLUMN))
+        (false, true) => status_row(working(Mark::random((entry, step)), color, MARK_SIDE))
             .child(shimmer(running, color)),
         (false, false) => status_row(icon).child(running),
     };
@@ -973,7 +976,7 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
 
 /// What a tool gave back, in a quiet scrolling block under its row.
 fn output_block(output: SharedString, (entry, step): (usize, usize)) -> impl IntoElement {
-    div().pl(px(22.)).child(
+    div().pl(px(ICON_COLUMN + 4.)).child(
         div()
             .id((SharedString::from(format!("output-{entry}")), step))
             .max_h(px(OUTPUT_HEIGHT))

@@ -41,7 +41,7 @@ use crate::{
     pull_page::PullPage,
     pulls::PullRequest,
     pulls_page::{DraggedPull, OpenPull, Opening, PullsPage},
-    saved::{self, Layout, Saved},
+    saved::{self, Layout, Saved, WindowPlace},
     search::{self, Results},
     session::{self, Section},
     settings_page::{Change, Settings, ThemeChange, settings_page},
@@ -164,6 +164,8 @@ pub(crate) struct Shell {
     /// What the settings file holds, or will once the write under way lands; the file's place; and that write, which
     /// waits a moment so a drag writes once when it stops rather than on every frame.
     saved: Saved,
+    /// Where the window is, kept for the settings file.
+    window_place: Option<WindowPlace>,
     settings: Option<PathBuf>,
     saving: Option<Task<()>>,
     /// The sidebar, the session card and the right-hand column sliding in and out as they open and close.
@@ -422,6 +424,7 @@ impl Shell {
             card_motion: motion::Presence::new(false),
             column_motion: motion::Presence::new(false),
             column_held: (false, false),
+            window_place: Some(WindowPlace::of(window.window_bounds())),
             saved,
             settings,
             saving: None,
@@ -437,6 +440,11 @@ impl Shell {
         shell.read_desktop(cx);
         // A sample thread is still working, so the turns play from the start.
         shell.play(cx);
+        cx.observe_window_bounds(window, |shell, window, cx| {
+            shell.window_place = Some(WindowPlace::of(window.window_bounds()));
+            shell.remember(cx);
+        })
+        .detach();
         shell
     }
 
@@ -2135,6 +2143,7 @@ impl Shell {
                 .get(terminal.default_shell())
                 .map(|name| (*name).to_owned()),
             theme: self.theme_choice.clone(),
+            window: self.window_place,
             layout: Layout {
                 sidebar_open: self.sidebar_open,
                 card_width: self.card_width,
@@ -2272,6 +2281,8 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|shell, _: &keys::NewThread, window, cx| shell.new_thread(window, cx)),
             )
+            .on_action(|_: &keys::FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &keys::FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|shell, _: &keys::NewTab, window, cx| shell.new_tab(window, cx)))
             .on_action(cx.listener(|shell, _: &keys::CloseTab, window, cx| {
                 shell.close_tab(shell.active, window, cx);

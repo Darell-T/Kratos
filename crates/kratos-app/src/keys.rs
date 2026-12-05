@@ -16,6 +16,8 @@ actions!(
         GoForward,
         OpenSettings,
         ViewChanges,
+        FocusNext,
+        FocusPrevious,
     ]
 );
 
@@ -73,6 +75,9 @@ pub(crate) fn bind(cx: &mut App) {
         KeyBinding::new(forward, GoForward, context(forward)),
         KeyBinding::new(settings, OpenSettings, context(settings)),
         KeyBinding::new(changes, ViewChanges, context(changes)),
+        // A shell completes with Tab, and text boxes bind their own.
+        KeyBinding::new("tab", FocusNext, Some("!Terminal")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("!Terminal")),
     ]);
 }
 
@@ -102,5 +107,43 @@ pub(crate) fn label(what: &str) -> &'static str {
         }
     } else {
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{KeyContext, Keystroke, TestAppContext};
+
+    use super::*;
+
+    /// Whether `keys`, pressed with focus inside `contexts` from the window's root down, runs `action`.
+    fn runs<A: gpui::Action>(cx: &mut TestAppContext, keys: &str, contexts: &[&str]) -> bool {
+        cx.update(|cx| {
+            bind(cx);
+            let stack: Vec<KeyContext> = contexts
+                .iter()
+                .map(|context| KeyContext::parse(context).expect("a real context"))
+                .collect();
+            let keystroke = Keystroke::parse(keys).expect("a real key");
+            let (bindings, _) = cx
+                .key_bindings()
+                .borrow()
+                .bindings_for_input(&[keystroke], &stack);
+            bindings
+                .first()
+                .is_some_and(|binding| binding.action().as_any().is::<A>())
+        })
+    }
+
+    #[gpui::test]
+    fn tab_and_shift_tab_walk_the_window_but_not_the_terminal(cx: &mut TestAppContext) {
+        assert!(runs::<FocusNext>(cx, "tab", &["Kratos"]));
+        assert!(runs::<FocusPrevious>(cx, "shift-tab", &["Kratos"]));
+        assert!(!runs::<FocusNext>(cx, "tab", &["Kratos", "Terminal"]));
+        assert!(!runs::<FocusPrevious>(
+            cx,
+            "shift-tab",
+            &["Kratos", "Terminal"]
+        ));
     }
 }

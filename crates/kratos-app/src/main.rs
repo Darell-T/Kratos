@@ -92,12 +92,17 @@ fn main() {
             })
             .detach();
 
+            let settings = saved::path();
+            let saved = settings.as_deref().map(saved::load).unwrap_or_default();
+            let screens: Vec<_> = cx.displays().iter().map(|screen| screen.bounds()).collect();
+            let window_bounds = saved
+                .window
+                .and_then(|place| place.on(&screens))
+                .unwrap_or_else(|| {
+                    WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))
+                });
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1440.), px(900.)),
-                    cx,
-                ))),
+                window_bounds: Some(window_bounds),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Kratos".into()),
                     appears_transparent: true,
@@ -111,8 +116,6 @@ fn main() {
                 ..Default::default()
             };
             let args: Vec<OsString> = env::args_os().skip(1).collect();
-            let settings = saved::path();
-            let saved = settings.as_deref().map(saved::load).unwrap_or_default();
             let wallpaper = load_wallpaper(&args, saved.wallpaper.as_deref());
             let project = project(&args);
             cx.open_window(options, |window, cx| {
