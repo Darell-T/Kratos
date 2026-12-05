@@ -1,27 +1,26 @@
-//! The shell's link to the engine: it looks for the engine once at start, sends a thread whose agent the engine
-//! drives there, and folds what the engine reports into the thread's live turns as it arrives.
-
 use gpui::{AppContext as _, Context, SharedString};
 use kratos_api_client::Followed;
-use kratos_protocol::ApprovalId;
+use kratos_protocol::{ApprovalDecision, ApprovalId};
 
-use super::Shell;
+use super::{EngineState, Shell};
 use crate::{
     agent::{Answer, Turn},
     attached,
     engine::{self, Engine},
+    live::Live,
     threads::{Entry, Thread, ThreadId},
 };
 
 impl Shell {
-    /// Looks for the engine off the window's thread. Until it answers, threads run the sample turn.
     pub(super) fn find_engine(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |shell, cx| {
             let engine = cx.background_spawn(async { Engine::local() }).await;
             shell
                 .update(cx, |shell, cx| {
-                    shell.engine = engine;
-                    shell.engine_looked = true;
+                    shell.engine = match engine {
+                        Some(engine) => EngineState::Connected(engine),
+                        None => EngineState::Unavailable,
+                    };
                     cx.notify();
                 })
                 .ok();
@@ -29,15 +28,13 @@ impl Shell {
         .detach();
     }
 
-    /// Whether `thread`'s next turn runs on the engine.
     pub(super) fn runs_live(&self, thread: &Thread) -> bool {
-        self.engine.is_some() && engine::order(thread).is_some()
+        self.engine.is_connected() && engine::order(thread).is_some()
     }
 
-    /// Sends thread `id`'s latest message and what is attached to it to the engine, starting its engine thread the
-    /// first time, and follows it.
     pub(super) fn send_live(&mut self, id: ThreadId, cx: &mut Context<Self>) {
-        let (Some(engine), Some(thread)) = (self.engine.clone(), self.thread(id)) else {
+        let (Some(engine), Some(thread)) = (self.engine.connected().cloned(), self.thread(id))
+        else {
             return;
         };
         let Some(text) = thread.entries.iter().rev().find_map(|entry| match entry {
@@ -72,7 +69,7 @@ impl Shell {
                                 thread.engine = Some(started.clone());
                             }
                             let followed = engine.follow(started);
-                            shell.follow(id, followed, cx);
+                            shell.follow_live(id, followed, cx);
                         }
                         Ok(None) => {}
                         Err(error) => shell.fail_live(id, error.to_string().into()),
@@ -84,8 +81,7 @@ impl Shell {
         .detach();
     }
 
-    /// Folds what the engine reports for thread `id` into its turns. Pieces that arrived together land in one redraw.
-    fn follow(
+    fn follow_live(
         &mut self,
         id: ThreadId,
         followed: async_channel::Receiver<Followed>,
@@ -97,11 +93,11 @@ impl Shell {
                 while let Ok(more) = followed.try_recv() {
                     batch.push(more);
                 }
-                let landed = shell.update(cx, |shell, cx| {
-                    shell.land(id, batch);
+                let updated = shell.update(cx, |shell, cx| {
+                    shell.apply_live_events(id, batch);
                     cx.notify();
                 });
-                if landed.is_err() {
+                if updated.is_err() {
                     return;
                 }
             }
@@ -109,48 +105,34 @@ impl Shell {
         self.following.insert(id, task);
     }
 
-    fn land(&mut self, id: ThreadId, batch: Vec<Followed>) {
+    fn apply_live_events(&mut self, id: ThreadId, batch: Vec<Followed>) {
         let on_screen = self.current().is_some_and(|thread| thread.id == id);
         let Some(thread) = self.thread_mut(id) else {
             return;
         };
-        let mut moved = false;
-        for followed in batch {
-            // The engine runs a thread's messages one at a time, so what it reports belongs to the oldest turn still
-            // going.
-            if let Some(live) = thread.entries.iter_mut().find_map(|entry| match entry {
-                Entry::Agent(Turn {
-                    live: Some(live), ..
-                }) if live.end.is_none() => Some(live),
-                _ => None,
-            }) {
-                moved |= live.apply(followed);
+        let mut changed = false;
+        for event in batch {
+            if let Some(live) = active_live_turn(thread) {
+                changed |= live.apply(event);
             }
         }
-        if moved && on_screen {
+        if changed && on_screen {
             self.transcript.scroll_to_bottom();
         }
     }
 
-    /// Ends thread `id`'s oldest running live turn, as when the engine refused the message.
     fn fail_live(&mut self, id: ThreadId, reason: SharedString) {
         let Some(thread) = self.thread_mut(id) else {
             return;
         };
-        if let Some(live) = thread.entries.iter_mut().find_map(|entry| match entry {
-            Entry::Agent(Turn {
-                live: Some(live), ..
-            }) if live.end.is_none() => Some(live),
-            _ => None,
-        }) {
+        if let Some(live) = active_live_turn(thread) {
             live.fail(reason);
         }
     }
 
-    /// Asks the engine to stop thread `id`'s turn.
     pub(super) fn stop_live(&self, id: ThreadId, cx: &mut Context<Self>) {
         let (Some(engine), Some(thread)) = (
-            self.engine.clone(),
+            self.engine.connected().cloned(),
             self.thread(id).and_then(|thread| thread.engine.clone()),
         ) else {
             return;
@@ -161,24 +143,32 @@ impl Shell {
         .detach();
     }
 
-    /// Sends the user's answer to `request`, the one a live turn waits on.
     pub(super) fn answer_live(
         &self,
         request: Option<ApprovalId>,
         answer: Answer,
         cx: &mut Context<Self>,
     ) {
-        let (Some(engine), Some(approval)) = (self.engine.clone(), request) else {
+        let (Some(engine), Some(approval)) = (self.engine.connected().cloned(), request) else {
             return;
         };
         let decision = match answer {
-            Answer::Allow => kratos_protocol::ApprovalDecision::Accept,
-            Answer::AlwaysAllow => kratos_protocol::ApprovalDecision::AcceptForSession,
-            Answer::Deny => kratos_protocol::ApprovalDecision::Decline,
+            Answer::Allow => ApprovalDecision::Accept,
+            Answer::AlwaysAllow => ApprovalDecision::AcceptForSession,
+            Answer::Deny => ApprovalDecision::Decline,
         };
         cx.background_spawn(async move {
             engine.decide(&approval, decision).ok();
         })
         .detach();
     }
+}
+
+fn active_live_turn(thread: &mut Thread) -> Option<&mut Live> {
+    thread.entries.iter_mut().find_map(|entry| match entry {
+        Entry::Agent(Turn {
+            live: Some(live), ..
+        }) if live.end.is_none() => Some(live),
+        _ => None,
+    })
 }

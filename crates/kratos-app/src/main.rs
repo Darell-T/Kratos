@@ -1,6 +1,3 @@
-//! The Kratos desktop window.
-
-// A release build opened from a shortcut gets no console window beside it.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod access;
@@ -45,6 +42,7 @@ mod settings_page;
 mod sheet;
 mod shell;
 mod sidebar;
+mod slider;
 mod stir;
 mod terminal;
 mod terminal_panel;
@@ -54,6 +52,8 @@ mod thread;
 mod threads;
 mod title_bar;
 mod tree;
+mod ui;
+mod updates;
 mod usage;
 mod wallpaper;
 mod working;
@@ -78,13 +78,12 @@ use crate::{assets::Assets, shell::Shell, wallpaper::Wallpaper};
 fn main() {
     gpui_platform::application()
         .with_assets(Assets)
-        // Pictures from the web, such as GitHub profile pictures, load through it.
         .with_http_client(Arc::new(ReqwestClient::new()))
         .run(|cx: &mut App| {
             gpui_base::init(cx);
             keys::bind(cx);
             assets::load_fonts(cx);
-            // GPUI keeps running with no windows open; Kratos has one window, so closing it ends the app.
+            cx.set_hover_fade(motion::HOVER);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -92,12 +91,19 @@ fn main() {
             })
             .detach();
 
-            let settings = saved::path();
-            let saved = settings.as_deref().map(saved::load).unwrap_or_default();
-            let screens: Vec<_> = cx.displays().iter().map(|screen| screen.bounds()).collect();
+            let settings_path = saved::path();
+            let saved = settings_path
+                .as_deref()
+                .map(saved::load)
+                .unwrap_or_default();
+            let displays: Vec<_> = cx
+                .displays()
+                .iter()
+                .map(|display| display.bounds())
+                .collect();
             let window_bounds = saved
                 .window
-                .and_then(|place| place.on(&screens))
+                .and_then(|place| place.on(&displays))
                 .unwrap_or_else(|| {
                     WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))
                 });
@@ -109,42 +115,35 @@ fn main() {
                     traffic_light_position: Some(point(px(14.), px(13.))),
                 }),
                 window_decorations: Some(WindowDecorations::Client),
-                // Frosted glass as Zeron has it on zui: the system blurs what is behind the window, Acrylic on
-                // Windows. Mica only takes the desktop's color and blurs nothing, so the glass looked solid.
                 window_background: WindowBackgroundAppearance::Blurred,
                 window_min_size: Some(size(px(720.), px(480.))),
                 ..Default::default()
             };
             let args: Vec<OsString> = env::args_os().skip(1).collect();
             let wallpaper = load_wallpaper(&args, saved.wallpaper.as_deref());
-            let project = project(&args);
+            let project = project_dir(&args);
             cx.open_window(options, |window, cx| {
-                cx.new(|cx| Shell::new(wallpaper, project, (saved, settings), window, cx))
+                cx.new(|cx| Shell::new(wallpaper, project, (saved, settings_path), window, cx))
             })
             .expect("open the Kratos window");
             cx.activate(true);
         });
 }
 
-/// The folder the threads work in, which file paths in a thread are relative to: `--project <path>`, else
-/// `KRATOS_PROJECT`, else the folder Kratos was started in.
-fn project(args: &[OsString]) -> PathBuf {
-    flag(args, "--project")
+fn project_dir(args: &[OsString]) -> PathBuf {
+    flag_value(args, "--project")
         .or_else(|| env::var_os("KRATOS_PROJECT"))
         .map(PathBuf::from)
         .or_else(|| env::current_dir().ok())
         .unwrap_or_default()
 }
 
-/// The panel's wallpaper, from the picture `--wallpaper <path>` or else `KRATOS_WALLPAPER` names, or else the one picked
-/// in Settings last time. A picture that cannot be read leaves the panel plain: the wallpaper never stops the app from
-/// opening.
 fn load_wallpaper(args: &[OsString], saved: Option<&Path>) -> Option<(Wallpaper, PathBuf)> {
-    let path = flag(args, "--wallpaper")
+    let path = flag_value(args, "--wallpaper")
         .or_else(|| env::var_os("KRATOS_WALLPAPER"))
         .map(PathBuf::from)
         .or_else(|| saved.map(Path::to_path_buf))?;
-    let picture = wallpaper::load(&path)
+    let image = wallpaper::load(&path)
         .inspect_err(|error| {
             eprintln!(
                 "kratos: no wallpaper, {} could not be read: {error}",
@@ -152,13 +151,12 @@ fn load_wallpaper(args: &[OsString], saved: Option<&Path>) -> Option<(Wallpaper,
             )
         })
         .ok()?;
-    Some((picture, path))
+    Some((image, path))
 }
 
-/// The value after `name` in the arguments, which a shortcut can pass.
-fn flag(args: &[OsString], name: &str) -> Option<OsString> {
-    let at = args.iter().position(|arg| arg == name)?;
-    args.get(at + 1).cloned()
+fn flag_value(args: &[OsString], name: &str) -> Option<OsString> {
+    let index = args.iter().position(|arg| arg == name)?;
+    args.get(index + 1).cloned()
 }
 
 #[cfg(test)]
@@ -170,11 +168,11 @@ mod tests {
     }
 
     #[test]
-    fn a_flag_gives_the_argument_after_it() {
+    fn flag_value_returns_following_argument() {
         let given = args(&["--other", "x", "--wallpaper", "a.png"]);
-        assert_eq!(flag(&given, "--wallpaper"), Some("a.png".into()));
-        assert_eq!(flag(&given, "--other"), Some("x".into()));
-        assert_eq!(flag(&args(&["--wallpaper"]), "--wallpaper"), None);
-        assert_eq!(flag(&args(&[]), "--wallpaper"), None);
+        assert_eq!(flag_value(&given, "--wallpaper"), Some("a.png".into()));
+        assert_eq!(flag_value(&given, "--other"), Some("x".into()));
+        assert_eq!(flag_value(&args(&["--wallpaper"]), "--wallpaper"), None);
+        assert_eq!(flag_value(&args(&[]), "--wallpaper"), None);
     }
 }
