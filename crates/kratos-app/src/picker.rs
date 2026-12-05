@@ -1,11 +1,11 @@
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, Div, ElementId,
-    Entity, EventEmitter, InteractiveElement, IntoElement, Keystroke, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
+    Anchor, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase,
+    Div, ElementId, Entity, EventEmitter, InteractiveElement, IntoElement, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
 };
 use gpui_base::{
     Textarea,
@@ -26,6 +26,15 @@ const RAIL_TILE_SIZE: f32 = 30.;
 const RAIL_INSET: f32 = 7.;
 const ROW_HEIGHT: f32 = 32.;
 const MAX_VISIBLE_ROWS: f32 = 6.;
+/// How long the rail's marker takes to slide and a newly picked subscription's models take to come in.
+const SWITCH: Duration = Duration::from_millis(220);
+/// How far the models slide in from, toward the side the pick came from.
+const SWITCH_RISE: f32 = 8.;
+/// The rail's padding above its first tile, its gap between tiles, and the height of the line under Favorites.
+const RAIL_PADDING: f32 = 4.;
+const RAIL_GAP: f32 = 4.;
+const RAIL_SEPARATOR: f32 = 5.;
+const MARKER_HEIGHT: f32 = 14.;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Choice {
@@ -47,11 +56,22 @@ enum ModelTab {
     Subscription(Provider),
 }
 
+/// A move from one rail tile to another, by their places on the rail. `serial` tells each move's animation apart, so
+/// picking again before one ends starts it over.
+#[derive(Clone, Copy, Debug)]
+struct TabSwitch {
+    from: usize,
+    to: usize,
+    serial: u64,
+}
+
 pub(crate) struct ModelPicker {
     pub(crate) current: (Model, Effort),
     open: bool,
     over_button: bool,
     tab: ModelTab,
+    switch: Option<TabSwitch>,
+    switches: u64,
     pub(crate) favorites: Vec<Model>,
     search: Entity<TextareaState>,
     highlighted: usize,
@@ -83,6 +103,8 @@ impl ModelPicker {
             open: false,
             over_button: false,
             tab: ModelTab::Subscription(Provider::default()),
+            switch: None,
+            switches: 0,
             favorites: Vec::new(),
             search,
             highlighted: 0,
@@ -105,6 +127,8 @@ impl ModelPicker {
             window,
             cx,
         );
+        // The menu opens on the current subscription; only a pick inside it moves the marker.
+        self.switch = None;
         self.search.update(cx, |state, cx| state.focus(window, cx));
     }
 
@@ -115,6 +139,16 @@ impl ModelPicker {
     }
 
     fn show_tab(&mut self, tab: ModelTab, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(from), Some(to)) = (rail_slot(self.tab), rail_slot(tab))
+            && from != to
+        {
+            self.switches += 1;
+            self.switch = Some(TabSwitch {
+                from,
+                to,
+                serial: self.switches,
+            });
+        }
         self.tab = tab;
         self.search.update(cx, |state, cx| state.clean(window, cx));
         self.reset_highlight(cx);
@@ -247,8 +281,19 @@ impl Render for ModelPicker {
                         picker.over_button = *hovered;
                     }))
                     .on_click(cx.listener(|picker, _, window, cx| picker.toggle(window, cx)))
-                    .child(subscription.mark().render(13., subscription.tint()))
-                    .child(model.name)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(subscription.mark().render(13., subscription.tint()))
+                            .child(model.name)
+                            .with_animation(
+                                ("picked-subscription", subscription as usize),
+                                motion::appear(SWITCH),
+                                |label, shown| label.opacity(shown).ml(px((1. - shown) * -4.)),
+                            ),
+                    )
                     .child(
                         div()
                             .text_color(theme::text_muted())
@@ -276,8 +321,17 @@ impl ModelPicker {
                 .flex()
                 .flex_col()
                 .child(self.search_box())
-                .child(self.model_list(searching, cx))
-                .children(usage::subscription(active_provider).map(subscription_limits))
+                .child(
+                    self.switched_in(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(self.model_list(searching, cx))
+                            .children(
+                                usage::subscription(active_provider).map(subscription_limits),
+                            ),
+                    ),
+                )
                 .child(self.effort_section(cx)),
         );
         let (anchor, offset) = if self.opens_down {
@@ -299,6 +353,57 @@ impl ModelPicker {
         )
     }
 
+    /// The models and limits of a newly picked tab, fading in and sliding from the side of the rail the pick came
+    /// from.
+    fn switched_in(&self, content: Div) -> AnyElement {
+        let Some(switch) = self.switch else {
+            return content.into_any_element();
+        };
+        let from_below = if switch.to > switch.from { 1. } else { -1. };
+        content
+            .relative()
+            .with_animation(
+                ("switched-in", switch.serial),
+                motion::appear(SWITCH),
+                move |content, shown| {
+                    content
+                        .opacity(shown)
+                        .top(px((1. - shown) * SWITCH_RISE * from_below))
+                },
+            )
+            .into_any_element()
+    }
+
+    /// The marker beside the open tab, which slides there from the last tab picked.
+    fn rail_marker(&self, searching: bool) -> Option<AnyElement> {
+        let at = rail_slot(self.tab).filter(|_| !searching)?;
+        let marker = |top: f32| {
+            div()
+                .absolute()
+                .right(px(-1.))
+                .top(px(top))
+                .w(px(2.))
+                .h(px(MARKER_HEIGHT))
+                .rounded_full()
+                .bg(theme::text_soft())
+        };
+        Some(match self.switch.filter(|switch| switch.to == at) {
+            Some(switch) => {
+                let (from, to) = (marker_top(switch.from), marker_top(switch.to));
+                marker(to)
+                    .with_animation(
+                        ("rail-marker", switch.serial),
+                        motion::appear(SWITCH),
+                        move |marker, shown| marker.top(px(from + (to - from) * shown)),
+                    )
+                    .into_any_element()
+            }
+            None => marker(marker_top(at))
+                .debug_selector(|| "rail-marker".to_owned())
+                .into_any_element(),
+        })
+    }
+
     fn rail(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let favorites_active = !searching && self.tab == ModelTab::Favorites;
         let star = if favorites_active {
@@ -307,36 +412,44 @@ impl ModelPicker {
             Icon::STAR.render(14., theme::text_soft())
         };
         div()
+            .relative()
             .flex_none()
             .w(px(RAIL_TILE_SIZE + RAIL_INSET * 2.))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(4.))
-            .py(px(4.))
+            .gap(px(RAIL_GAP))
+            .py(px(RAIL_PADDING))
             .border_r_1()
             .border_color(theme::divider())
             .child(
                 rail_button("favorites", favorites_active)
+                    .debug_selector(|| "rail-tile-0".to_owned())
                     .on_click(cx.listener(|picker, _, window, cx| {
                         picker.show_tab(ModelTab::Favorites, window, cx);
                     }))
                     .child(star),
             )
-            .child(div().w(px(16.)).h(px(1.)).my(px(2.)).bg(theme::divider()))
-            .children(
-                Provider::ALL
-                    .into_iter()
-                    .filter(|provider| usage::subscription(*provider).is_some())
-                    .map(|provider| {
-                        let active = !searching && self.tab == ModelTab::Subscription(provider);
-                        rail_button(("subscription", provider as usize), active)
-                            .on_click(cx.listener(move |picker, _, window, cx| {
-                                picker.show_tab(ModelTab::Subscription(provider), window, cx);
-                            }))
-                            .child(provider.mark().render(15., provider.tint()))
-                    }),
+            .child(
+                div()
+                    .w(px(16.))
+                    .h(px(1.))
+                    .my(px((RAIL_SEPARATOR - 1.) / 2.))
+                    .bg(theme::divider()),
             )
+            .children(rail_providers().map(|provider| {
+                let active = !searching && self.tab == ModelTab::Subscription(provider);
+                rail_button(("subscription", provider as usize), active)
+                    .debug_selector(move || {
+                        let slot = rail_slot(ModelTab::Subscription(provider)).unwrap_or_default();
+                        format!("rail-tile-{slot}")
+                    })
+                    .on_click(cx.listener(move |picker, _, window, cx| {
+                        picker.show_tab(ModelTab::Subscription(provider), window, cx);
+                    }))
+                    .child(provider.mark().render(15., provider.tint()))
+            }))
+            .children(self.rail_marker(searching))
     }
 
     fn search_box(&self) -> impl IntoElement + use<> {
@@ -547,22 +660,46 @@ fn rail_button(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
         .cursor_pointer()
         .map(|button| {
             if active {
-                button.bg(theme::hover()).child(
-                    div()
-                        .absolute()
-                        .right(px(-RAIL_INSET - 1.))
-                        .top(px((RAIL_TILE_SIZE - 14.) / 2.))
-                        .w(px(2.))
-                        .h(px(14.))
-                        .rounded_full()
-                        .bg(theme::text_soft()),
-                )
+                button.bg(theme::hover())
             } else {
                 button
                     .opacity(0.55)
                     .hover(|style| style.opacity(1.).bg(theme::on_glass()))
             }
         })
+}
+
+/// The subscriptions with a rail tile, in rail order.
+fn rail_providers() -> impl Iterator<Item = Provider> {
+    Provider::ALL
+        .into_iter()
+        .filter(|provider| usage::subscription(*provider).is_some())
+}
+
+/// A tab's place on the rail: Favorites first, then each subscription with a tile.
+fn rail_slot(tab: ModelTab) -> Option<usize> {
+    match tab {
+        ModelTab::Favorites => Some(0),
+        ModelTab::Subscription(provider) => rail_providers()
+            .position(|each| each == provider)
+            .map(|place| place + 1),
+    }
+}
+
+/// How far down the rail the marker sits beside the tile in `slot`. Favorites has the line under it before the
+/// subscriptions start.
+fn marker_top(slot: usize) -> f32 {
+    let tile_top = match slot {
+        0 => RAIL_PADDING,
+        _ => {
+            RAIL_PADDING
+                + RAIL_TILE_SIZE
+                + RAIL_SEPARATOR
+                + RAIL_GAP * 2.
+                + (slot - 1) as f32 * (RAIL_TILE_SIZE + RAIL_GAP)
+        }
+    };
+    tile_top + (RAIL_TILE_SIZE - MARKER_HEIGHT) / 2.
 }
 
 fn subscription_limits(subscription: &Subscription) -> impl IntoElement {
@@ -601,7 +738,62 @@ fn matches_query(model: &Model, query: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
     use super::*;
+
+    #[gpui::test]
+    fn the_rail_marker_sits_beside_each_tile(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let (picker, cx) = cx.add_window_view(ModelPicker::new);
+        picker.update_in(cx, |picker, window, cx| picker.toggle(window, cx));
+        let tabs = std::iter::once(ModelTab::Favorites)
+            .chain(rail_providers().map(ModelTab::Subscription));
+        for (slot, tab) in tabs.enumerate() {
+            picker.update_in(cx, |picker, window, cx| {
+                picker.show_tab(tab, window, cx);
+                picker.switch = None;
+            });
+            cx.run_until_parked();
+            let tile = cx
+                .debug_bounds(format!("rail-tile-{slot}").leak())
+                .expect("the tile is drawn");
+            let marker = cx.debug_bounds("rail-marker").expect("the marker is drawn");
+            assert_eq!(
+                marker.center().y,
+                tile.center().y,
+                "the marker is level with tile {slot}"
+            );
+        }
+    }
+
+    #[test]
+    fn tabs_take_their_place_on_the_rail_in_order() {
+        assert_eq!(rail_slot(ModelTab::Favorites), Some(0));
+        let first = rail_providers().next().expect("a subscription has a tile");
+        assert_eq!(rail_slot(ModelTab::Subscription(first)), Some(1));
+        assert!(marker_top(2) > marker_top(1) && marker_top(1) > marker_top(0));
+    }
+
+    #[gpui::test]
+    fn a_pick_slides_the_marker_and_opening_the_menu_does_not(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let (picker, cx) = cx.add_window_view(ModelPicker::new);
+        let last = rail_providers().last().expect("a subscription has a tile");
+        picker.update_in(cx, |picker, window, cx| {
+            picker.toggle(window, cx);
+            picker.show_tab(ModelTab::Subscription(last), window, cx);
+        });
+        let switch = picker
+            .read_with(cx, |picker, _| picker.switch)
+            .expect("the pick slid the marker");
+        assert_eq!(Some(switch.to), rail_slot(ModelTab::Subscription(last)));
+        picker.update_in(cx, |picker, window, cx| {
+            picker.toggle(window, cx);
+            picker.toggle(window, cx);
+        });
+        assert!(picker.read_with(cx, |picker, _| picker.switch).is_none());
+    }
 
     #[test]
     fn search_matches_whole_words_across_subscriptions() {
