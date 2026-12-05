@@ -132,10 +132,15 @@ fn label(section: Section, shown: bool, actions: &Actions) -> gpui::Stateful<Div
         .text_color(theme::text_muted())
         .on_click(move |_, window, cx| toggle(section, window, cx))
         .child(section.label())
+        // "Show" stays in sight on a hidden section, so it reads as folded away rather than gone.
         .child(
             div()
-                .text_color(rgba(0x00000000))
-                .group_hover(group, |style| style.text_color(theme::text_faint()))
+                .text_color(if shown {
+                    rgba(0x00000000)
+                } else {
+                    theme::text_faint()
+                })
+                .group_hover(group, |style| style.text_color(theme::text_muted()))
                 .child(if shown { "Hide" } else { "Show" }),
         )
         .child(div().flex_1())

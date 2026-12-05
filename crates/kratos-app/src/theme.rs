@@ -134,6 +134,9 @@ impl Palette {
 const CLEAR_DESKTOP: f32 = 0.25;
 /// The least a code or terminal well covers under clear glass, so it still reads as a well over a dark desktop.
 const CLEAR_WELL: f32 = 0.45;
+/// The least the composer and floating cards cover under clear glass. Nothing blurs behind them there, so a busy, bright
+/// picture shows through its every edge and color unless they are close to solid.
+const CLEAR_TEXT_SURFACE: f32 = 0.9;
 
 thread_local! {
     static CURRENT: Cell<Palette> = const { Cell::new(Palette::KRATOS_DARK) };
@@ -241,6 +244,29 @@ pub(crate) fn chrome_glass() -> Rgba {
     legible(current().background, WINDOW_TINT)
 }
 
+/// The tint over the whole window. Clear glass has none: the title bar and each surface tint only themselves, so the
+/// desktop between them shows as it is.
+pub(crate) fn window_tint() -> Rgba {
+    match GLASS.get() {
+        Glass::Clear => with_alpha(current().background, 0.),
+        Glass::SeeThrough | Glass::Solid => chrome_glass(),
+    }
+}
+
+/// The composer's fill. Clear glass blurs nothing behind it, so it is nearly solid there.
+pub(crate) fn composer_glass() -> Rgba {
+    match GLASS.get() {
+        Glass::Clear => floating(),
+        Glass::SeeThrough | Glass::Solid => glass(),
+    }
+}
+
+/// The title bar's own tint under clear glass: as much as its text needs over the desktop picture, more over a
+/// brighter one.
+pub(crate) fn clear_title_bar() -> Rgba {
+    clear_tint(current().background)
+}
+
 /// The sidebar's own tint, which it needs only when the rest of the window is clear.
 pub(crate) fn rail() -> Rgba {
     match GLASS.get() {
@@ -264,7 +290,10 @@ pub(crate) fn glass() -> Rgba {
 
 /// The fill of a floating card (a menu, the palette, a popover) over the blur it paints.
 pub(crate) fn floating() -> Rgba {
-    readable(current().panel, FLOATING_TINT)
+    match GLASS.get() {
+        Glass::Clear => readable(current().panel, CLEAR_TEXT_SURFACE),
+        Glass::SeeThrough | Glass::Solid => readable(current().panel, FLOATING_TINT),
+    }
 }
 
 /// The fill of a card inside the main panel over the blur it paints.
@@ -449,7 +478,12 @@ mod tests {
         assert_eq!(glass().a, 0.);
         assert_eq!(card().a, 0.);
         assert_eq!(chrome_glass().a, 0.);
+        assert_eq!(window_tint().a, 0.);
         assert_eq!(backing().a, 0.);
+        assert!(
+            composer_glass().a >= CLEAR_TEXT_SURFACE,
+            "the composer stays nearly solid"
+        );
         assert!(rail().a >= WINDOW_TINT, "the sidebar keeps its tint");
         assert!(floating().a >= FLOATING_TINT, "menus stay readable");
         assert_eq!(backdrop(), WindowBackgroundAppearance::Transparent);

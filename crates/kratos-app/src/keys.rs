@@ -18,12 +18,13 @@ actions!(
         ViewChanges,
         FocusNext,
         FocusPrevious,
+        ToggleFullscreen,
     ]
 );
 
 /// Each shortcut: its keys as GPUI reads them, then as people read them, and what it does. "secondary" is Cmd on a
 /// Mac and Ctrl elsewhere.
-pub(crate) const SHORTCUTS: [(&str, &str, &str); 11] = [
+pub(crate) const SHORTCUTS: [(&str, &str, &str); 12] = [
     ("secondary-n", "Ctrl N", "New thread"),
     ("secondary-t", "Ctrl T", "New tab"),
     ("secondary-w", "Ctrl W", "Close tab"),
@@ -43,6 +44,7 @@ pub(crate) const SHORTCUTS: [(&str, &str, &str); 11] = [
         "Ctrl Shift G",
         "Review and commit changes",
     ),
+    ("f11", "F11", "Full screen"),
 ];
 
 /// Keys the composer reads itself rather than through a binding, since its text box would take them first.
@@ -62,6 +64,7 @@ pub(crate) fn bind(cx: &mut App) {
         forward,
         settings,
         changes,
+        fullscreen,
     ] = SHORTCUTS.map(|(keys, ..)| keys);
     cx.bind_keys([
         KeyBinding::new(n, NewThread, context(n)),
@@ -75,6 +78,7 @@ pub(crate) fn bind(cx: &mut App) {
         KeyBinding::new(forward, GoForward, context(forward)),
         KeyBinding::new(settings, OpenSettings, context(settings)),
         KeyBinding::new(changes, ViewChanges, context(changes)),
+        KeyBinding::new(fullscreen, ToggleFullscreen, None),
         // A shell completes with Tab, and text boxes bind their own.
         KeyBinding::new("tab", FocusNext, Some("!Terminal")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("!Terminal")),
@@ -140,6 +144,7 @@ mod tests {
         assert!(runs::<FocusNext>(cx, "tab", &["Kratos"]));
         assert!(runs::<FocusPrevious>(cx, "shift-tab", &["Kratos"]));
         assert!(!runs::<FocusNext>(cx, "tab", &["Kratos", "Terminal"]));
+        assert!(runs::<ToggleFullscreen>(cx, "f11", &["Kratos", "Terminal"]));
         assert!(!runs::<FocusPrevious>(
             cx,
             "shift-tab",

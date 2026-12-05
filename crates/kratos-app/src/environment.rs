@@ -1,4 +1,4 @@
-//! Where a thread runs: its folder, the machine, and whether it works in its own worktree. Shown in the tray under the
+//! Where a thread runs: its folder, the machine, and whether it works in its own worktree. Shown in a row above the
 //! new-thread composer and in the session card, each with a menu to change it.
 
 use std::{path::PathBuf, rc::Rc};
@@ -11,8 +11,7 @@ use gpui::{
 
 use crate::{assets::Icon, menu, theme};
 
-const TRAY_RADIUS: f32 = 14.;
-const TRAY_HEIGHT: f32 = 40.;
+const ROW_HEIGHT: f32 = 40.;
 
 /// The setting whose menu is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,8 +176,11 @@ impl Environment {
             .child(div().flex_1().min_w_0().truncate().child(label))
             .when(setting == Setting::Machine, |control| {
                 control.child(div().size(px(6.)).rounded_full().bg(theme::green()))
+            })
+            .when(!self.in_card, |control| {
+                control.child(Icon::CHEVRON_DOWN.render(10., theme::text_muted()))
             });
-        // In the tray the menus open upward, over the composer; in the card they hang down.
+        // Above the composer the menus open upward, clear of it; in the card they hang down.
         let (anchor, offset) = if self.in_card {
             (Anchor::TopLeft, point(px(0.), px(32.)))
         } else {
@@ -220,23 +222,18 @@ impl Render for Environment {
                 .child(machine)
                 .child(worktree);
         }
-        // The tray's top part, as tall as its corner rounding, sits behind the composer's surface.
         div()
-            .h(px(TRAY_HEIGHT + TRAY_RADIUS))
-            .pt(px(TRAY_RADIUS))
-            .px(px(8.))
+            .h(px(ROW_HEIGHT))
+            .px(px(4.))
             .flex()
             .items_center()
             .gap(px(4.))
-            .rounded(px(TRAY_RADIUS))
-            .border_1()
-            .border_color(theme::ink(0.1))
-            .bg(theme::card())
             .text_size(px(12.))
-            .text_color(theme::text_soft())
-            // In a narrow tray the folder's name is cut short, so the machine and worktree stay whole.
+            .text_color(theme::text())
+            // In a narrow row the folder's name is cut short, so the machine and worktree stay whole.
             .child(folder)
             .child(machine.flex_none())
+            .child(div().flex_1())
             .child(worktree.flex_none())
     }
 }

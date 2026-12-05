@@ -44,7 +44,7 @@ use crate::{
     saved::{self, Layout, Saved, WindowPlace},
     search::{self, Results},
     session::{self, Section},
-    settings_page::{Change, Settings, ThemeChange, settings_page},
+    settings_page::{Change, Settings, ThemeChange, WallpaperChange, settings_page},
     sheet::{self, Action, Contents, OpenIn, Searched, Side, View, sheet},
     sidebar::{self, EngineLink, Row, SideAct, sidebar},
     stir::Stir,
@@ -55,14 +55,14 @@ use crate::{
     threads::{self, Entry, Place, Tab, Thread, ThreadId},
     title_bar::{self, Bar, DropPull, TabAct, TabLabel, TabMark, title_bar},
     tree::FileTree,
+    updates::Updates,
     usage::UsageStack,
-    wallpaper::{self, Wallpaper},
+    wallpaper::{self, Look, Wallpaper},
     zed,
 };
 
-/// The gap between the main panel and the window's right and bottom edges.
-const PANEL_MARGIN: f32 = 8.;
-const PANEL_RADIUS: f32 = 12.;
+/// How much of the sidebar's tint is left at its right edge over the wallpaper.
+const RAIL_EDGE: f32 = 0.65;
 /// The gap around the panes at the right of the main panel.
 const PANE_GAP: f32 = 10.;
 /// The narrowest the conversation gets beside a pane before the pane covers it instead.
@@ -77,6 +77,7 @@ const COPIED_FOR: Duration = Duration::from_millis(1500);
 pub(crate) struct Shell {
     wallpaper: Option<Wallpaper>,
     wallpaper_path: Option<PathBuf>,
+    wallpaper_look: Look,
     threads: Vec<Thread>,
     next_id: ThreadId,
     tabs: Vec<Tab>,
@@ -85,6 +86,7 @@ pub(crate) struct Shell {
     message: Entity<TextareaState>,
     reply: Entity<TextareaState>,
     usage: Entity<UsageStack>,
+    updates: Entity<Updates>,
     transcript: motion::Glide,
     /// Moves the agents' turns on, tick by tick, while any is working.
     playback: Option<Task<()>>,
@@ -207,6 +209,8 @@ struct Picture {
     bounds: Bounds<Pixels>,
     /// What the agents are doing, which moves the picture like paper in the wind.
     stir: Stir,
+    /// The share of the panel, from its foot, over which the picture fades into the window's color.
+    fade: f32,
 }
 
 impl Shell {
@@ -357,6 +361,7 @@ impl Shell {
         let mut shell = Self {
             wallpaper,
             wallpaper_path,
+            wallpaper_look: saved.wallpaper_look,
             next_id: threads.len() as ThreadId,
             threads,
             tabs: vec![Tab::new(Place::Home)],
@@ -364,6 +369,7 @@ impl Shell {
             message,
             reply,
             usage: cx.new(|_| UsageStack::default()),
+            updates: cx.new(Updates::new),
             transcript: motion::Glide::new(),
             playback: None,
             engine: None,
@@ -862,11 +868,7 @@ impl Shell {
             Change::Effort(effort) => self.effort = effort,
             Change::Access(access) => self.access = access,
             Change::Plan(on) => self.plan = on,
-            Change::ChooseWallpaper => self.choose_wallpaper(cx),
-            Change::RemoveWallpaper => {
-                self.wallpaper = None;
-                self.wallpaper_path = None;
-            }
+            Change::Wallpaper(change) => self.change_wallpaper(change, cx),
             Change::Shell(index) => self
                 .terminal
                 .update(cx, |terminal, _| terminal.set_default(index)),
@@ -887,6 +889,17 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    fn change_wallpaper(&mut self, change: WallpaperChange, cx: &mut Context<Self>) {
+        match change {
+            WallpaperChange::Choose => self.choose_wallpaper(cx),
+            WallpaperChange::Look(look) => self.wallpaper_look = look,
+            WallpaperChange::Remove => {
+                self.wallpaper = None;
+                self.wallpaper_path = None;
+            }
+        }
     }
 
     /// Takes a change to the theme. The dropdown opens scrolled to the chosen theme, and closes on a pick.
@@ -1726,12 +1739,18 @@ impl Shell {
         cx.notify();
     }
 
-    /// Places the wallpaper in the main panel, with its subject looking out above the composer.
+    /// Places the wallpaper over the whole window, with its subject looking out above the composer in the panel.
     fn picture(&mut self, window: &mut Window) -> Option<Picture> {
         let stir = Stir::of(&self.threads);
         let wallpaper = self.wallpaper.as_mut()?;
         let panel = panel_size(window, self.sidebar_open);
-        let placed = wallpaper.placement(panel, wallpaper_focus(panel));
+        let beside = if self.sidebar_open {
+            sidebar::WIDTH
+        } else {
+            0.
+        };
+        let focus = wallpaper_focus(panel) + point(px(beside), px(title_bar::HEIGHT));
+        let placed = wallpaper.placement(window.viewport_size(), focus);
         // Snapped to whole screen pixels, so the dither's dots land on the screen's own pixels.
         let scale = window.scale_factor();
         let snap = |length: Pixels| (f32::from(length) * scale).round();
@@ -1741,7 +1760,8 @@ impl Shell {
         );
         Some(Picture {
             stir,
-            image: wallpaper.image_at(pixels, window),
+            fade: f32::from(self.wallpaper_look.fade) / 100.,
+            image: wallpaper.image_at(pixels, self.wallpaper_look, window),
             bounds: Bounds::new(
                 point(
                     px(snap(placed.origin.x) / scale),
@@ -1888,6 +1908,7 @@ impl Shell {
                 &self.message,
                 self.controls(window, cx),
                 self.environment.clone(),
+                f32::from(self.wallpaper_look.dim) / 100.,
             )
             .into_any_element(),
             Place::Settings => {
@@ -1905,6 +1926,7 @@ impl Shell {
                         access: self.access,
                         plan: self.plan,
                         wallpaper: self.wallpaper_path.as_deref().map(file_name),
+                        wallpaper_look: self.wallpaper_look,
                         shells: names,
                         shell: self.terminal.read(cx).default_shell(),
                         scroll: self.settings_scroll.clone(),
@@ -2004,7 +2026,8 @@ impl Shell {
         }
     }
 
-    fn bar(&self, cx: &Context<Self>) -> Bar {
+    /// The title bar, `over_picture` when the wallpaper runs under it.
+    fn bar(&self, over_picture: bool, full_screen: bool, cx: &Context<Self>) -> Bar {
         let tabs = self
             .tabs
             .iter()
@@ -2021,6 +2044,8 @@ impl Shell {
         let shell = cx.weak_entity();
         let tab = &self.tabs[self.active];
         Bar {
+            over_picture,
+            full_screen,
             tabs,
             on_tab: Rc::new(move |index, act, window, cx| {
                 shell
@@ -2138,6 +2163,7 @@ impl Shell {
             agent_colors: self.agent_colors,
             favorites: self.picker.read(cx).favorites.clone(),
             wallpaper: self.wallpaper_path.clone(),
+            wallpaper_look: self.wallpaper_look,
             shell: terminal
                 .shell_names()
                 .get(terminal.default_shell())
@@ -2233,19 +2259,26 @@ impl Render for Shell {
         self.sync_pulls_in_tabs(cx);
         self.remember(cx);
         self.watch_git(cx);
-        // At home the wallpaper fills the main panel; elsewhere the panel is the same frosted glass as the sidebar.
+        // At home the wallpaper fills the whole window, under the title bar and the panel; elsewhere the panel is the
+        // same frosted glass as the sidebar.
         let at_home = self.place() == Place::Home;
         let picture = if at_home { self.picture(window) } else { None };
+        let pictured = picture.is_some();
         self.sidebar_motion.follow(self.sidebar_open);
         let sidebar = self.sidebar_motion.amount(window);
-        // Each screen fades in when the tab goes to it.
+        // Each screen fades in and rises a little into place when the tab goes to it.
         let content = div()
+            .relative()
             .size_full()
             .child(self.content(window, cx))
             .with_animation(
                 SharedString::from(format!("screen-{}-{:?}", self.active, self.place())),
-                motion::appear(motion::QUICK),
-                |screen, shown| screen.opacity(shown),
+                motion::appear(motion::ENTER),
+                |screen, shown| {
+                    screen
+                        .opacity(shown)
+                        .top(px(motion::ENTER_RISE * (1. - shown)))
+                },
             )
             .into_any_element();
         let panes = self.pane_motion(window);
@@ -2274,7 +2307,7 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme::chrome_glass())
+            .bg(theme::window_tint())
             .text_color(theme::text())
             .font_family(theme::UI_FONT)
             .text_size(px(14.))
@@ -2283,6 +2316,7 @@ impl Render for Shell {
             )
             .on_action(|_: &keys::FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &keys::FocusPrevious, window, cx| window.focus_prev(cx))
+            .on_action(|_: &keys::ToggleFullscreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(|shell, _: &keys::NewTab, window, cx| shell.new_tab(window, cx)))
             .on_action(cx.listener(|shell, _: &keys::CloseTab, window, cx| {
                 shell.close_tab(shell.active, window, cx);
@@ -2328,7 +2362,9 @@ impl Render for Shell {
                 MouseButton::Left,
                 cx.listener(|shell, _: &MouseUpEvent, _, _| shell.resizing = None),
             )
-            .child(title_bar(self.bar(cx)))
+            .children(picture.map(Picture::element))
+            .when(sidebar > 0., |shell| shell.child(rail(pictured, sidebar)))
+            .child(title_bar(self.bar(pictured, window.is_fullscreen(), cx)))
             .child(
                 div()
                     .flex()
@@ -2351,7 +2387,14 @@ impl Render for Shell {
                                 ),
                         )
                     })
-                    .child(main_panel(picture, at_home, sidebar, content)),
+                    .child(main_panel(pictured, content)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(title_bar::HEIGHT + 10.))
+                    .right(px(10.))
+                    .child(self.updates.clone()),
             )
             .children(palette)
     }
@@ -2453,6 +2496,7 @@ impl Picture {
         div()
             .absolute()
             .size_full()
+            .bg(theme::backing())
             .child(
                 img(ImageSource::Render(self.image.clone()))
                     .absolute()
@@ -2462,7 +2506,25 @@ impl Picture {
                     .h(self.bounds.size.height),
             )
             .children(self.stir.element(self.image, self.bounds))
+            .child(bottom_fade(self.fade))
     }
+}
+
+/// The wallpaper fades into the window's color over the panel's lower part, so the composer at its foot sits on a
+/// quiet ground whatever the picture.
+fn bottom_fade(share: f32) -> impl IntoElement {
+    let ground = theme::current().background;
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(gpui::relative(share))
+        .bg(gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(theme::with_alpha(ground, 0.), 0.),
+            gpui::linear_color_stop(theme::with_alpha(ground, 0.9), 1.),
+        ))
 }
 
 /// A pane `shown` of the way in (0 to 1): it fades as it slides between its place, `right` pixels from the panel's
@@ -2533,46 +2595,50 @@ fn column_width(panel: f32, (wanted, narrowest): (f32, f32), full: bool) -> f32 
     }
 }
 
-/// The panel beside the sidebar, which is `sidebar` of the way in (0 to 1).
-fn main_panel(
-    picture: Option<Picture>,
-    solid: bool,
-    sidebar: f32,
-    content: AnyElement,
-) -> impl IntoElement {
+/// The sidebar's tint, `shown` of the way in. Over the wallpaper it runs the window's full height, under the title
+/// bar too, and thins a little toward its right edge so the picture meets it softly.
+fn rail(pictured: bool, shown: f32) -> impl IntoElement {
+    let tint = if pictured && theme::blurs() {
+        theme::chrome_glass()
+    } else {
+        theme::rail()
+    };
+    let top = if pictured { 0. } else { title_bar::HEIGHT };
+    div()
+        .absolute()
+        .top(px(top))
+        .bottom_0()
+        .left_0()
+        .w(px(sidebar::WIDTH * shown))
+        .bg(gpui::linear_gradient(
+            90.,
+            gpui::linear_color_stop(tint, 0.),
+            gpui::linear_color_stop(theme::with_alpha(tint, tint.a * RAIL_EDGE), 1.),
+        ))
+        .when(pictured, |rail| {
+            rail.border_r_1().border_color(theme::ink(0.06 * shown))
+        })
+}
+
+/// The main panel, which fills the window beside the sidebar and under the title bar. At home it has no fill of its
+/// own, so the wallpaper under the whole window shows through it.
+fn main_panel(home: bool, content: AnyElement) -> impl IntoElement {
     div()
         .relative()
-        // Without the sidebar, the panel keeps the same margin on its left as on its right.
-        .ml(px(PANEL_MARGIN * (1. - sidebar)))
         .flex_1()
         .min_w_0()
-        .mr(px(PANEL_MARGIN))
-        .mb(px(PANEL_MARGIN))
-        .rounded(px(PANEL_RADIUS))
-        .border_1()
-        .border_color(theme::glass_rim())
-        .bg(if solid {
-            theme::backing()
-        } else {
-            theme::glass()
-        })
+        .when(!home, |panel| panel.bg(theme::glass()))
         .overflow_hidden()
-        .children(picture.map(Picture::element))
         .child(div().absolute().size_full().child(content))
 }
 
-/// The main panel's inside size, from the window's: what the title bar, the sidebar, the margins and the 1px border
-/// leave.
+/// The main panel's size, from the window's: what the title bar and the sidebar leave.
 fn panel_size(window: &Window, sidebar_open: bool) -> Size<Pixels> {
     let viewport = window.viewport_size();
-    let beside = if sidebar_open {
-        sidebar::WIDTH
-    } else {
-        PANEL_MARGIN
-    };
+    let beside = if sidebar_open { sidebar::WIDTH } else { 0. };
     size(
-        viewport.width - px(beside + PANEL_MARGIN + 2.),
-        viewport.height - px(title_bar::HEIGHT + PANEL_MARGIN + 2.),
+        viewport.width - px(beside),
+        viewport.height - px(title_bar::HEIGHT),
     )
 }
 

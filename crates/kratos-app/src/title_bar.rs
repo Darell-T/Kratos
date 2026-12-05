@@ -74,6 +74,10 @@ pub(crate) struct Bar {
     pub(crate) usage: Entity<UsageStack>,
     /// While something is dragged, what dropping a pull request on the tabs does: open it in a new tab.
     pub(crate) drop_pull: Option<DropPull>,
+    /// Whether the wallpaper runs under the bar, which then carries no tint of its own.
+    pub(crate) over_picture: bool,
+    /// In full screen the window has no minimize, maximize or close buttons.
+    pub(crate) full_screen: bool,
 }
 
 pub(crate) fn title_bar(bar: Bar) -> impl IntoElement {
@@ -88,32 +92,52 @@ pub(crate) fn title_bar(bar: Bar) -> impl IntoElement {
         terminal: (terminal_shown, toggle_terminal),
         usage,
         drop_pull,
+        over_picture,
+        full_screen,
     } = bar;
     let leading = if cfg!(target_os = "macos") {
         TRAFFIC_LIGHTS_WIDTH
     } else {
         LEADING
     };
-    // With the sidebar open, the tabs start where the main panel does.
+    // One pill for the sidebar button, back and forward. With the sidebar open, the tabs start a little past its edge.
+    // Over the open sidebar the pill takes the sidebar's own tint, so it sits in it rather than on it.
+    let pill = div()
+        .flex()
+        .items_center()
+        .gap(px(1.))
+        .p(px(2.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(theme::ink(0.08))
+        .when(!sidebar_shown, |pill| pill.bg(theme::floating()))
+        .when(sidebar_shown, |pill| {
+            pill.border_color(gpui::transparent_black())
+        })
+        .child(pill_button(
+            "sidebar-toggle",
+            Icon::PANEL_LEFT,
+            Some(toggle_sidebar),
+        ))
+        .child(pill_button("back", Icon::CHEVRON_LEFT, back))
+        .child(pill_button("forward", Icon::CHEVRON_RIGHT, forward));
     let controls = div()
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(2.))
         .when(sidebar_shown, |controls| {
             controls.w(px(sidebar::WIDTH - leading))
         })
-        .when(!sidebar_shown, |controls| controls.mr(px(10.)))
-        .child(
-            toggle("sidebar-toggle", Icon::PANEL_LEFT, sidebar_shown)
-                .on_click(move |_, window, cx| toggle_sidebar(window, cx)),
-        )
-        .child(arrow("back", Icon::CHEVRON_LEFT, back))
-        .child(arrow("forward", Icon::CHEVRON_RIGHT, forward));
+        .mr(px(10.))
+        .child(pill);
     let bar = div()
         .id("title-bar")
         .h(px(HEIGHT))
         .flex_none()
+        // Clear glass has no window tint, so the title bar carries its own.
+        .when(!theme::blurs() && !over_picture, |bar| {
+            bar.bg(theme::clear_title_bar())
+        })
         .flex()
         .items_center()
         .pl(px(leading))
@@ -137,7 +161,7 @@ pub(crate) fn title_bar(bar: Bar) -> impl IntoElement {
                 .children(
                     tabs.into_iter()
                         .enumerate()
-                        .map(|(index, label)| tab(index, label, &on_tab)),
+                        .map(|(index, label)| tab(index, label, &on_tab, over_picture)),
                 )
                 .child(
                     div()
@@ -170,15 +194,15 @@ pub(crate) fn title_bar(bar: Bar) -> impl IntoElement {
     } else {
         bar.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
     };
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") || full_screen {
         bar
     } else {
         bar.children(CaptionButton::ALL.map(CaptionButton::render))
     }
 }
 
-/// Back or forward: dim and still when there is nowhere to go.
-fn arrow(id: &'static str, icon: Icon, go: Option<Action>) -> impl IntoElement {
+/// One of the pill's three buttons, which look alike. Back and forward are dim and still when there is nowhere to go.
+fn pill_button(id: &'static str, icon: Icon, go: Option<Action>) -> impl IntoElement {
     let enabled = go.is_some();
     div()
         .id(id)
@@ -229,7 +253,8 @@ fn toggle(id: &'static str, icon: Icon, shown: bool) -> Stateful<Div> {
 
 /// A tab: the provider it runs on (or the thinking animation while it works), its title, and a close button that
 /// shows on the open tab and under the pointer.
-fn tab(index: usize, label: TabLabel, on_tab: &OnTab) -> impl IntoElement {
+/// A tab. Over the wallpaper each tab carries a nearly solid fill, so its title reads over any picture.
+fn tab(index: usize, label: TabLabel, on_tab: &OnTab, over_picture: bool) -> impl IntoElement {
     let group: SharedString = format!("tab-{index}").into();
     let select = on_tab.clone();
     let close = on_tab.clone();
@@ -275,11 +300,18 @@ fn tab(index: usize, label: TabLabel, on_tab: &OnTab) -> impl IntoElement {
         .map(|tab| {
             if label.active {
                 tab.border_color(theme::glass_rim())
-                    .bg(theme::on_glass())
+                    .bg(if over_picture {
+                        theme::floating()
+                    } else {
+                        theme::on_glass()
+                    })
                     .text_color(theme::text())
                     .font_weight(FontWeight::MEDIUM)
             } else {
                 tab.border_color(gpui::transparent_black())
+                    // On clear glass a tab with no fill reads as loose text on the desktop.
+                    .when(!theme::blurs(), |tab| tab.bg(theme::ink(0.04)))
+                    .when(over_picture, |tab| tab.bg(theme::floating()))
                     .text_color(theme::text_muted())
                     .hover(|style| style.bg(theme::hover()).text_color(theme::text_soft()))
             }

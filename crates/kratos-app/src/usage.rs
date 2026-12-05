@@ -8,12 +8,19 @@ use gpui::{
     deferred, div, point, px,
 };
 
-use crate::{frost::frosted, motion, provider::Provider, theme};
+use crate::{
+    frost::frosted,
+    motion::{self, Presence},
+    provider::Provider,
+    theme,
+};
 
 const CARD: f32 = 22.;
 /// How far each card slides out from under the one on top of it, at rest and while the pointer is over the hand.
 const STEP: f32 = 14.;
 const STEP_FANNED: f32 = 26.;
+/// How far the cards rise as they fan out, each one a little more than the card under it.
+const LIFT: f32 = 1.;
 /// Past this many subscriptions the hand shows the first ones and a count of the rest.
 const MOST_SHOWN: usize = 6;
 const PANEL_WIDTH: f32 = 330.;
@@ -116,18 +123,29 @@ pub(crate) fn subscription(provider: Provider) -> Option<&'static Subscription> 
     SAMPLE.iter().find(|each| each.provider == provider)
 }
 
-#[derive(Default)]
 pub(crate) struct UsageStack {
     open: bool,
     /// Whether the pointer is over the hand, which fans the cards out.
     hovered: bool,
+    fan: Presence,
+}
+
+impl Default for UsageStack {
+    fn default() -> Self {
+        Self {
+            open: false,
+            hovered: false,
+            fan: Presence::new(false),
+        }
+    }
 }
 
 impl Render for UsageStack {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = SAMPLE.len().min(MOST_SHOWN);
         let hidden = SAMPLE.len() - shown;
-        let step = if self.hovered { STEP_FANNED } else { STEP };
+        let fanned = self.fan.amount(window);
+        let step = STEP + (STEP_FANNED - STEP) * fanned;
         let width = CARD + step * (shown - 1) as f32;
         let stack = div()
             .id("subscriptions")
@@ -139,6 +157,7 @@ impl Render for UsageStack {
             .cursor_pointer()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.hovered = *hovered;
+                this.fan.follow(*hovered);
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -151,7 +170,10 @@ impl Render for UsageStack {
                     .iter()
                     .enumerate()
                     .rev()
-                    .map(|(index, subscription)| card(step * index as f32, subscription)),
+                    .map(|(index, subscription)| {
+                        let lift = LIFT * fanned * (shown - index) as f32;
+                        card(step * index as f32, lift, subscription)
+                    }),
             )
             .when(self.open, |stack| {
                 stack.child(deferred(
@@ -199,10 +221,11 @@ impl Render for UsageStack {
 
 /// One card of the hand: a small tile with a provider's logo, `left` from the hand's start, casting a shadow on the
 /// card it overlaps so the edge between them shows.
-fn card(left: f32, subscription: &Subscription) -> impl IntoElement {
+/// A card `left` pixels from the hand's left edge, raised `lift` pixels.
+fn card(left: f32, lift: f32, subscription: &Subscription) -> impl IntoElement {
     card_face(CARD, subscription.provider, 13.)
         .absolute()
-        .top_0()
+        .top(px(-lift))
         .left(px(left))
         .shadow(vec![card_shadow(point(px(3.), px(0.)))])
 }

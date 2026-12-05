@@ -54,6 +54,7 @@ mod thread;
 mod threads;
 mod title_bar;
 mod tree;
+mod updates;
 mod usage;
 mod wallpaper;
 mod working;

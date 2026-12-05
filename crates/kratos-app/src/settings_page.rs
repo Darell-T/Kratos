@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, rgb,
+    AnyElement, App, Div, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseMoveEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, px, relative, rgb,
 };
 use gpui_base::{Textarea, input::TextareaState};
 
@@ -20,6 +21,7 @@ use crate::{
     provider::{AgentColors, Model, Provider, SWATCHES},
     theme::{self, Appearance, Glass},
     themes::Mode,
+    wallpaper::{Dial, Look},
     working::{Mark, working},
 };
 
@@ -33,8 +35,7 @@ pub(crate) enum Change {
     Effort(Effort),
     Access(Access),
     Plan(bool),
-    ChooseWallpaper,
-    RemoveWallpaper,
+    Wallpaper(WallpaperChange),
     Shell(usize),
     /// One of the effort meter's preset palettes, by its place in the list.
     Palette(usize),
@@ -54,6 +55,13 @@ pub(crate) enum ThemeChange {
     Menu(bool),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WallpaperChange {
+    Choose,
+    Remove,
+    Look(Look),
+}
+
 pub(crate) type OnChange = Rc<dyn Fn(Change, &mut Window, &mut App)>;
 
 /// What the page shows.
@@ -70,6 +78,7 @@ pub(crate) struct Settings {
     pub(crate) plan: bool,
     /// The wallpaper's file name, if there is one.
     pub(crate) wallpaper: Option<SharedString>,
+    pub(crate) wallpaper_look: Look,
     pub(crate) shells: Vec<&'static str>,
     pub(crate) shell: usize,
     pub(crate) scroll: Glide,
@@ -188,7 +197,7 @@ pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoEl
                 .child(section(
                     "Wallpaper",
                     "The picture behind the new-thread composer. Threads sit on frosted glass instead.",
-                    vec![field(
+                    wallpaper_rows(&settings, &change, field(
                         "Picture",
                         div()
                             .flex()
@@ -202,11 +211,11 @@ pub(crate) fn settings_page(settings: Settings, change: OnChange) -> impl IntoEl
                                     .text_color(theme::text_soft())
                                     .child(settings.wallpaper.clone().unwrap_or("None".into())),
                             )
-                            .child(button("choose-wallpaper", "Choose picture…").on_click(pick(Change::ChooseWallpaper)))
+                            .child(button("choose-wallpaper", "Choose picture…").on_click(pick(Change::Wallpaper(WallpaperChange::Choose))))
                             .when(settings.wallpaper.is_some(), |row| {
-                                row.child(button("remove-wallpaper", "Remove").on_click(pick(Change::RemoveWallpaper)))
+                                row.child(button("remove-wallpaper", "Remove").on_click(pick(Change::Wallpaper(WallpaperChange::Remove))))
                             }),
-                    )],
+                    )),
                 ))
                 .child(section(
                     "Terminal",
@@ -530,6 +539,120 @@ fn agent_color_row(
         .into_any_element()
 }
 
+/// The wallpaper section's rows: the picture, then the dither switch and a slider for each dial of its look.
+fn wallpaper_rows(settings: &Settings, change: &OnChange, picture: AnyElement) -> Vec<AnyElement> {
+    let look = settings.wallpaper_look;
+    let dither = {
+        let change = change.clone();
+        let flipped = Look {
+            dither: !look.dither,
+            ..look
+        };
+        div()
+            .id("dither")
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                change(
+                    Change::Wallpaper(WallpaperChange::Look(flipped)),
+                    window,
+                    cx,
+                )
+            })
+            .child(explained(
+                div().child(access::switch(look.dither)),
+                "Draw the picture as a fine pattern of dots. Off, it shows as it is.",
+            ))
+    };
+    std::iter::once(picture)
+        .chain([field("Dither", dither)])
+        .chain(Dial::ALL.map(|dial| slider(dial, look, change)))
+        .collect()
+}
+
+/// A slider with a stop for each step of `dial`'s range. Pressing a stop, or dragging across them, sets the dial.
+fn slider(dial: Dial, look: Look, change: &OnChange) -> AnyElement {
+    let (low, high, step) = dial.range();
+    let value = dial.of(look);
+    let stops: Vec<u8> = (low..=high).step_by(step.into()).collect();
+    let at = stops
+        .iter()
+        .position(|&stop| stop >= value)
+        .unwrap_or(stops.len() - 1);
+    // Each stop is a cell of the track, and the thumb sits at its cell's middle.
+    let shown = (at as f32 + 0.5) / stops.len() as f32;
+    let cells = stops.iter().map(|&stop| {
+        let set = Change::Wallpaper(WallpaperChange::Look(dial.set(look, stop)));
+        let pressed = change.clone();
+        let dragged = change.clone();
+        div()
+            .id((dial.name(), usize::from(stop)))
+            .debug_selector(move || format!("{}-{stop}", dial.name()))
+            .flex_1()
+            .h_full()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                pressed(set, window, cx)
+            })
+            .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
+                if event.pressed_button == Some(MouseButton::Left) && stop != value {
+                    dragged(set, window, cx);
+                }
+            })
+    });
+    let track = div()
+        .relative()
+        .h(px(20.))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(8.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(theme::ink(0.12)),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(8.))
+                .h(px(4.))
+                .w(relative(shown))
+                .rounded_full()
+                .bg(theme::accent()),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(3.))
+                .left(relative(shown))
+                .ml(px(-7.))
+                .size(px(14.))
+                .rounded_full()
+                .bg(theme::text()),
+        )
+        .child(div().absolute().size_full().flex().children(cells));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .text_size(px(12.))
+                .child(div().text_color(theme::text_muted()).child(dial.name()))
+                .child(
+                    div()
+                        .text_color(theme::text_soft())
+                        .child(format!("{value}%")),
+                ),
+        )
+        .child(track)
+        .into_any_element()
+}
+
 fn shortcut(keys: &'static str, what: &'static str) -> AnyElement {
     div()
         .h(px(32.))
@@ -758,6 +881,46 @@ mod tests {
                 glass.name()
             );
         }
+    }
+
+    /// One slider, which keeps the last look it was changed to.
+    struct Slid(Rc<std::cell::Cell<Look>>);
+
+    impl Render for Slid {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let kept = self.0.clone();
+            let change: OnChange = Rc::new(move |change: Change, _: &mut Window, _: &mut App| {
+                if let Change::Wallpaper(WallpaperChange::Look(look)) = change {
+                    kept.set(look);
+                }
+            });
+            div()
+                .w(px(WIDTH))
+                .child(slider(Dial::Brightness, self.0.get(), &change))
+        }
+    }
+
+    #[gpui::test]
+    fn a_slider_takes_the_stop_pressed_and_follows_a_drag(cx: &mut TestAppContext) {
+        let look = Rc::new(std::cell::Cell::new(Look::default()));
+        let (_, cx) = cx.add_window_view(|_, _| Slid(look.clone()));
+        let center = |cx: &mut gpui::VisualTestContext, stop: &'static str| {
+            cx.debug_bounds(stop)
+                .unwrap_or_else(|| panic!("{stop} is drawn"))
+                .center()
+        };
+        let lowest = center(cx, "Brightness-50");
+        cx.simulate_mouse_down(lowest, MouseButton::Left, gpui::Modifiers::none());
+        assert_eq!(look.get().brightness, 50, "pressing the first stop");
+        let highest = center(cx, "Brightness-150");
+        cx.simulate_mouse_move(highest, MouseButton::Left, gpui::Modifiers::none());
+        assert_eq!(look.get().brightness, 150, "dragging to the last stop");
+        cx.simulate_mouse_move(lowest, None, gpui::Modifiers::none());
+        assert_eq!(
+            look.get().brightness,
+            150,
+            "moving without the button changes nothing"
+        );
     }
 
     #[gpui::test]

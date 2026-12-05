@@ -21,7 +21,10 @@ pub(crate) fn frame(window: &mut Window) -> f32 {
 }
 
 /// How long a panel takes to slide in or out.
-pub(crate) const PANEL: Duration = Duration::from_millis(220);
+pub(crate) const PANEL: Duration = Duration::from_millis(200);
+/// How long a screen takes to settle in when a tab goes to it, and how far it rises as it does.
+pub(crate) const ENTER: Duration = Duration::from_millis(420);
+pub(crate) const ENTER_RISE: f32 = 4.;
 /// How long a menu or a screen takes to fade in.
 pub(crate) const QUICK: Duration = Duration::from_millis(150);
 
@@ -46,6 +49,11 @@ impl Presence {
             shown,
             since: Instant::now() - PANEL,
         }
+    }
+
+    /// Where it is heading: there or gone.
+    pub(crate) fn shown(self) -> bool {
+        self.shown
     }
 
     /// Heads toward `shown` from wherever it is now.

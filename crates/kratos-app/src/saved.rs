@@ -22,6 +22,7 @@ use crate::{
     session, sheet, terminal_panel,
     theme::Glass,
     themes::{Mode, ThemeChoice},
+    wallpaper::Look,
 };
 
 const FILE_NAME: &str = "app-settings.json";
@@ -36,6 +37,7 @@ pub(crate) struct Saved {
     pub(crate) agent_colors: AgentColors,
     pub(crate) favorites: Vec<Model>,
     pub(crate) wallpaper: Option<PathBuf>,
+    pub(crate) wallpaper_look: Look,
     /// The default shell's name, since which shells exist differs from one machine to the next.
     pub(crate) shell: Option<String>,
     pub(crate) layout: Layout,
@@ -166,6 +168,7 @@ struct File {
     agent_colors: BTreeMap<String, String>,
     favorites: Vec<ModelName>,
     wallpaper: Option<PathBuf>,
+    wallpaper_look: Option<Look>,
     shell: Option<String>,
     sidebar_open: Option<bool>,
     card_width: Option<f32>,
@@ -215,6 +218,7 @@ impl File {
                 .collect(),
             favorites: saved.favorites.iter().copied().map(ModelName::of).collect(),
             wallpaper: saved.wallpaper.clone(),
+            wallpaper_look: Some(saved.wallpaper_look),
             shell: saved.shell.clone(),
             sidebar_open: Some(saved.layout.sidebar_open),
             card_width: Some(saved.layout.card_width),
@@ -256,6 +260,7 @@ impl File {
                 .filter_map(ModelName::find)
                 .collect(),
             wallpaper: self.wallpaper,
+            wallpaper_look: self.wallpaper_look.map(Look::clamped).unwrap_or_default(),
             shell: self.shell,
             layout: Layout {
                 sidebar_open: self.sidebar_open.unwrap_or(layout.sidebar_open),
@@ -361,6 +366,13 @@ mod tests {
             agent_colors,
             favorites: vec![Provider::Cursor.models()[1], Provider::Grok.models()[0]],
             wallpaper: Some(PathBuf::from("pictures/wall.jpg")),
+            wallpaper_look: Look {
+                dither: false,
+                brightness: 80,
+                blur: 6,
+                fade: 64,
+                dim: 16,
+            },
             shell: Some("PowerShell".to_owned()),
             layout: Layout {
                 sidebar_open: false,

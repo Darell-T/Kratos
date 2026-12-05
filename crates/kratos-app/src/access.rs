@@ -209,7 +209,10 @@ impl Render for AccessPicker {
                         current.name(),
                         motion::appear(motion::QUICK),
                         |label, shown| label.opacity(shown),
-                    )),
+                    ))
+                    .when(!self.compact, |button| {
+                        button.child(Icon::CHEVRON_DOWN.render(10., current.color()))
+                    }),
             )
             .when(self.open, |button| {
                 button.child(

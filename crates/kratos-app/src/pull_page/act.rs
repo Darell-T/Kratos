@@ -196,7 +196,7 @@ impl PullPage {
                 .rounded(px(PILL / 2.))
                 .border_1()
                 .border_color(composer::rim(focused))
-                .bg(theme::glass())
+                .bg(theme::composer_glass())
                 .shadow(vec![composer::shadow()])
                 .child(
                     div()

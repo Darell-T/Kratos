@@ -1,10 +1,11 @@
-//! The main panel's wallpaper: a picture the user picks, in its own colors, faded a little toward the bottom, and drawn
-//! as a fine ordered dither, then placed so its subject looks over the composer.
+//! The main panel's wallpaper: a picture the user picks, in its own colors, drawn as the user set its look (bright or
+//! dim, sharp or blurred, and as a fine ordered dither or plain), then placed so its subject looks over the composer.
 
 use std::{path::Path, sync::Arc};
 
 use gpui::{Bounds, Pixels, Point, RenderImage, Size, Window, point, px, size};
 use image::{Frame, ImageResult, RgbaImage, imageops::FilterType};
+use serde::{Deserialize, Serialize};
 
 /// Side of one dither cell in screen pixels.
 const CELL: u32 = 2;
@@ -12,56 +13,167 @@ const CELL: u32 = 2;
 const LEVELS: u8 = 8;
 /// The 4x4 Bayer matrix, the threshold pattern of an ordered dither.
 const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-/// Brightness at the top and the bottom of the picture. The picture keeps its own colors; only the bottom, under the
-/// composer, is dimmed so the panel settles there.
-const TOP_BRIGHTNESS: f32 = 1.;
-const BOTTOM_BRIGHTNESS: f32 = 0.45;
+/// The screen height a blur of 1% softens by one pixel at, so a blur looks the same on any panel.
+const BLUR_HEIGHT: f32 = 650.;
 /// Where a portrait's eyes usually sit, as fractions of the picture's width and height. This point is placed just
 /// above the composer, so the subject looks over it.
 const FOCUS: (f32, f32) = (0.5, 0.4);
 
-/// A loaded wallpaper: the toned picture at its own size, and the dither of it last drawn.
-pub(crate) struct Wallpaper {
-    toned: RgbaImage,
-    /// The dither is made at the exact screen size the picture is drawn at, so every dot is one sharp screen pixel
-    /// block. It is made again only when that size changes.
-    drawn: Option<(Size<u32>, Arc<RenderImage>)>,
+/// How the wallpaper is drawn, as the user set it in Settings. Each number is a percent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Look {
+    pub(crate) dither: bool,
+    pub(crate) brightness: u8,
+    pub(crate) blur: u8,
+    /// The share of the panel, from its foot, over which the picture fades into the window's color.
+    pub(crate) fade: u8,
+    /// How much the picture dims around the new-thread composer.
+    pub(crate) dim: u8,
 }
 
-/// Loads the picture at `path` and tones it for the panel.
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            dither: true,
+            brightness: 100,
+            blur: 0,
+            fade: 45,
+            dim: 35,
+        }
+    }
+}
+
+impl Look {
+    /// Each dial within its range, for a look read from a file someone may have edited by hand.
+    pub(crate) fn clamped(self) -> Self {
+        Dial::ALL
+            .into_iter()
+            .fold(self, |look, dial| dial.set(look, dial.of(look)))
+    }
+}
+
+/// A number in the look that Settings sets with a slider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dial {
+    Brightness,
+    Blur,
+    Fade,
+    Dim,
+}
+
+impl Dial {
+    pub(crate) const ALL: [Self; 4] = [Self::Brightness, Self::Blur, Self::Fade, Self::Dim];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Brightness => "Brightness",
+            Self::Blur => "Blur",
+            Self::Fade => "Fade at the bottom",
+            Self::Dim => "Dim around the composer",
+        }
+    }
+
+    /// The lowest and highest values, and the step between the slider's stops.
+    pub(crate) fn range(self) -> (u8, u8, u8) {
+        match self {
+            Self::Brightness => (50, 150, 10),
+            Self::Blur => (0, 20, 2),
+            Self::Fade | Self::Dim => (0, 80, 8),
+        }
+    }
+
+    pub(crate) fn of(self, look: Look) -> u8 {
+        match self {
+            Self::Brightness => look.brightness,
+            Self::Blur => look.blur,
+            Self::Fade => look.fade,
+            Self::Dim => look.dim,
+        }
+    }
+
+    pub(crate) fn set(self, mut look: Look, value: u8) -> Look {
+        let (low, high, _) = self.range();
+        let value = value.clamp(low, high);
+        match self {
+            Self::Brightness => look.brightness = value,
+            Self::Blur => look.blur = value,
+            Self::Fade => look.fade = value,
+            Self::Dim => look.dim = value,
+        }
+        look
+    }
+}
+
+/// What of the look is baked into the drawn picture, rather than laid over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Baked {
+    pixels: Size<u32>,
+    dither: bool,
+    brightness: u8,
+    blur: u8,
+}
+
+/// A loaded wallpaper: the picture at its own size, and the last one drawn from it.
+pub(crate) struct Wallpaper {
+    source: RgbaImage,
+    /// Drawn at the exact screen size of its placement, so every dither dot is one sharp screen pixel block. It is
+    /// drawn again only when that size or the look baked into it changes.
+    drawn: Option<(Baked, Arc<RenderImage>)>,
+}
+
+/// Loads the picture at `path`.
 pub(crate) fn load(path: &Path) -> ImageResult<Wallpaper> {
     Ok(Wallpaper {
-        toned: tone(&image::open(path)?.to_rgba8()),
+        source: image::open(path)?.to_rgba8(),
         drawn: None,
     })
 }
 
 impl Wallpaper {
     fn size(&self) -> Size<f32> {
-        size(self.toned.width() as f32, self.toned.height() as f32)
+        size(self.source.width() as f32, self.source.height() as f32)
     }
 
-    /// The picture dithered for drawing at `pixels`, the screen size of its placement. A resize makes a new one and
-    /// frees the old one from GPUI's image cache.
-    pub(crate) fn image_at(&mut self, pixels: Size<u32>, window: &mut Window) -> Arc<RenderImage> {
-        if let Some((drawn_at, image)) = &self.drawn
-            && *drawn_at == pixels
+    /// The picture drawn as `look` says at `pixels`, the screen size of its placement. A new size or look makes a new
+    /// one and frees the old one from GPUI's image cache.
+    pub(crate) fn image_at(
+        &mut self,
+        pixels: Size<u32>,
+        look: Look,
+        window: &mut Window,
+    ) -> Arc<RenderImage> {
+        let baked = Baked {
+            pixels,
+            dither: look.dither,
+            brightness: look.brightness,
+            blur: look.blur,
+        };
+        if let Some((drawn_as, image)) = &self.drawn
+            && *drawn_as == baked
         {
             return image.clone();
         }
         let resized = image::imageops::resize(
-            &self.toned,
+            &self.source,
             pixels.width.max(1),
             pixels.height.max(1),
             FilterType::CatmullRom,
         );
-        let mut dithered = dither(&resized);
+        let mut drawn = brighten(resized, f32::from(look.brightness) / 100.);
+        if look.blur > 0 {
+            let sigma = f32::from(look.blur) * pixels.height as f32 / BLUR_HEIGHT;
+            drawn = image::imageops::fast_blur(&drawn, sigma);
+        }
+        if look.dither {
+            drawn = dither(&drawn);
+        }
         // GPUI uploads frames as BGRA.
-        for pixel in dithered.pixels_mut() {
+        for pixel in drawn.pixels_mut() {
             pixel.0.swap(0, 2);
         }
-        let image = Arc::new(RenderImage::new([Frame::new(dithered)]));
-        if let Some((_, old)) = self.drawn.replace((pixels, image.clone())) {
+        let image = Arc::new(RenderImage::new([Frame::new(drawn)]));
+        if let Some((_, old)) = self.drawn.replace((baked, image.clone())) {
             // The image may never have been drawn, and then there is nothing to free.
             window.drop_image(old).ok();
         }
@@ -91,19 +203,16 @@ impl Wallpaper {
     }
 }
 
-/// Fades the picture from `TOP_BRIGHTNESS` at the top to `BOTTOM_BRIGHTNESS` at the bottom, scaling every channel
-/// alike so each color keeps its hue and saturation.
-fn tone(source: &RgbaImage) -> RgbaImage {
-    let mut toned = source.clone();
-    let last_row = (toned.height().max(2) - 1) as f32;
-    for (_, y, pixel) in toned.enumerate_pixels_mut() {
-        let brightness =
-            TOP_BRIGHTNESS + (BOTTOM_BRIGHTNESS - TOP_BRIGHTNESS) * y as f32 / last_row;
-        for channel in &mut pixel.0[..3] {
-            *channel = (f32::from(*channel) * brightness).round().clamp(0., 255.) as u8;
+/// Scales every channel by `gain` alike, so each color keeps its hue and saturation.
+fn brighten(mut picture: RgbaImage, gain: f32) -> RgbaImage {
+    if gain != 1. {
+        for pixel in picture.pixels_mut() {
+            for channel in &mut pixel.0[..3] {
+                *channel = (f32::from(*channel) * gain).round().clamp(0., 255.) as u8;
+            }
         }
     }
-    toned
+    picture
 }
 
 /// Averages `source` into `CELL`-sized cells, cuts each channel to `LEVELS` shades with a Bayer threshold, and scales
@@ -172,29 +281,44 @@ mod tests {
     }
 
     #[test]
-    fn white_fades_from_full_at_the_top_to_dim_at_the_bottom() {
-        let toned = tone(&RgbaImage::from_pixel(4, 100, Rgba([255, 255, 255, 255])));
+    fn brightness_dims_and_lifts_and_stops_at_white() {
+        let gray = RgbaImage::from_pixel(2, 2, Rgba([100, 100, 100, 255]));
         assert_eq!(
-            toned.get_pixel(0, 0).0[..3],
-            [255; 3],
-            "the top keeps full brightness"
+            brighten(gray.clone(), 0.5).get_pixel(0, 0).0,
+            [50, 50, 50, 255]
         );
         assert_eq!(
-            toned.get_pixel(0, 99).0[..3],
-            [115; 3],
-            "the bottom keeps 45%"
+            brighten(gray.clone(), 1.5).get_pixel(0, 0).0,
+            [150, 150, 150, 255]
+        );
+        assert_eq!(brighten(gray, 3.).get_pixel(0, 0).0, [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_hand_edited_look_comes_back_within_each_dial() {
+        let wild = Look {
+            dither: false,
+            brightness: 255,
+            blur: 90,
+            fade: 100,
+            dim: 0,
+        };
+        assert_eq!(
+            wild.clamped(),
+            Look {
+                dither: false,
+                brightness: 150,
+                blur: 20,
+                fade: 80,
+                dim: 0,
+            }
         );
     }
 
     #[test]
     fn a_color_keeps_its_hue_and_saturation() {
-        let toned = tone(&RgbaImage::from_pixel(1, 3, Rgba([200, 100, 50, 255])));
-        assert_eq!(
-            toned.get_pixel(0, 0).0,
-            [200, 100, 50, 255],
-            "the top row is unchanged"
-        );
-        let [r, g, b, _] = toned.get_pixel(0, 2).0.map(f32::from);
+        let toned = brighten(RgbaImage::from_pixel(1, 1, Rgba([200, 100, 50, 255])), 0.6);
+        let [r, g, b, _] = toned.get_pixel(0, 0).0.map(f32::from);
         assert!(
             (g / r - 0.5).abs() < 0.01 && (b / r - 0.25).abs() < 0.01,
             "dimmed, the channels keep their proportions: {r} {g} {b}"
@@ -203,7 +327,7 @@ mod tests {
 
     fn wallpaper(width: u32, height: u32) -> Wallpaper {
         Wallpaper {
-            toned: RgbaImage::new(width, height),
+            source: RgbaImage::new(width, height),
             drawn: None,
         }
     }

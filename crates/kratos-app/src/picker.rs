@@ -272,7 +272,8 @@ impl Render for ModelPicker {
                         div()
                             .text_color(theme::text_muted())
                             .child(effort.within(model).name()),
-                    ),
+                    )
+                    .child(Icon::CHEVRON_DOWN.render(10., theme::text_muted())),
             )
             .when(self.open, |picker| {
                 picker.child(div().absolute().top_0().right_0().child(self.menu(cx)))

@@ -1,5 +1,5 @@
-//! The composers, both frosted glass: the one that starts a new thread (the message and one row of controls, with a
-//! tray tucked under it that holds where the thread will run), and the capsule that replies inside a thread.
+//! The composers, both frosted glass: the one that starts a new thread (where the thread will run, in a row above one
+//! card that holds the message and its controls), and the capsule that replies inside a thread.
 
 use std::rc::Rc;
 
@@ -25,15 +25,14 @@ pub(crate) const REPLY_ROWS: (usize, usize) = (1, 6);
 const CAPSULE: f32 = 60.;
 /// How much of the model's context the thread has used, until the engine reports it.
 pub(crate) const SAMPLE_CONTEXT_USED: f32 = 0.34;
-const RADIUS: f32 = 18.;
-const PADDING: f32 = 16.;
-const MESSAGE_SIZE: f32 = 15.;
-const LINE_HEIGHT: f32 = 22.5;
+const RADIUS: f32 = 19.;
+const PADDING: f32 = 14.;
+const MESSAGE_SIZE: f32 = 14.;
+const LINE_HEIGHT: f32 = 20.;
+/// How far the wallpaper's dimming around the new-thread composer reaches before it fades out.
+const HALO_REACH: f32 = 120.;
 const CONTROL: f32 = 32.;
 const GAP: f32 = 10.;
-const TRAY_RADIUS: f32 = RADIUS - 4.;
-/// How far the tray is inset from each side of the surface, so it reads as tucked under it.
-const TRAY_INSET: f32 = 14.;
 
 pub(crate) fn rim(focused: bool) -> Rgba {
     rgba(if focused { 0xFFFFFF33 } else { 0xFFFFFF1A })
@@ -87,65 +86,75 @@ pub(crate) fn composer(
     message: &Entity<TextareaState>,
     controls: Controls,
     environment: Entity<Environment>,
+    dim: f32,
 ) -> impl IntoElement {
-    // Reversed so the tray is drawn first and its top can slide under the surface.
     div()
         .flex()
-        .flex_col_reverse()
-        .child(
+        .flex_col()
+        .rounded(px(RADIUS))
+        .shadow(vec![halo(dim)])
+        .child(environment)
+        .child(frosted(
+            RADIUS,
             div()
-                .px(px(TRAY_INSET))
-                .mt(px(-TRAY_RADIUS))
-                .child(frosted(TRAY_RADIUS, environment)),
-        )
-        .child(surface(message, controls))
+                .rounded(px(RADIUS))
+                .border_1()
+                .border_color(rim(controls.state.focused))
+                .bg(theme::composer_glass())
+                .shadow(vec![shadow()])
+                .child(surface(message, controls)),
+        ))
+}
+
+/// A soft shadow in the window's own color around the new-thread composer and the row above it, which dims the
+/// wallpaper there by `dim` and fades out with distance, so the row reads over any picture.
+fn halo(dim: f32) -> BoxShadow {
+    BoxShadow {
+        color: theme::with_alpha(theme::current().background, dim).into(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(HALO_REACH),
+        spread_radius: px(HALO_REACH / 4.),
+        inset: false,
+    }
 }
 
 fn surface(message: &Entity<TextareaState>, controls: Controls) -> impl IntoElement {
     let state = controls.state;
-    frosted(
-        RADIUS,
-        takes_files(div(), controls.drop, controls.paste)
-            .flex()
-            .flex_col()
-            .gap(px(GAP))
-            .p(px(PADDING))
-            .rounded(px(RADIUS))
-            .border_1()
-            .border_color(rim(state.focused))
-            .bg(theme::glass())
-            .shadow(vec![shadow()])
-            .when(!controls.attachments.is_empty(), |surface| {
-                surface.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .children(controls.attachments),
-                )
-            })
-            .child(
+    takes_files(div(), controls.drop, controls.paste)
+        .flex()
+        .flex_col()
+        .gap(px(GAP))
+        .p(px(PADDING))
+        .when(!controls.attachments.is_empty(), |surface| {
+            surface.child(
                 div()
-                    .min_h(px(ROWS.0 as f32 * LINE_HEIGHT))
-                    .text_size(px(MESSAGE_SIZE))
-                    .line_height(px(LINE_HEIGHT))
-                    .child(Textarea::new(message)),
-            )
-            .child(
-                div()
-                    .h(px(CONTROL))
                     .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .text_size(px(13.))
-                    .child(attach_button("attach", CONTROL, controls.attach))
-                    .child(controls.access)
-                    .child(div().flex_1())
-                    .child(controls.picker)
-                    .children(mic_button("dictate", CONTROL, message.clone()))
-                    .child(send_button(CONTROL, state, controls.send, controls.stop)),
-            ),
-    )
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(controls.attachments),
+            )
+        })
+        .child(
+            div()
+                .min_h(px(ROWS.0 as f32 * LINE_HEIGHT))
+                .text_size(px(MESSAGE_SIZE))
+                .line_height(px(LINE_HEIGHT))
+                .child(Textarea::new(message)),
+        )
+        .child(
+            div()
+                .h(px(CONTROL))
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .text_size(px(13.))
+                .child(attach_button("attach", CONTROL, controls.attach))
+                .child(controls.access)
+                .child(div().flex_1())
+                .child(controls.picker)
+                .children(mic_button("dictate", CONTROL, message.clone()))
+                .child(send_button(CONTROL, state, controls.send, controls.stop)),
+        )
 }
 
 fn attach_button(id: &'static str, size: f32, attach: SendAction) -> impl IntoElement {
@@ -294,7 +303,7 @@ pub(crate) fn reply_composer(
                 .rounded(px(CAPSULE / 2.))
                 .border_1()
                 .border_color(rim(state.focused))
-                .bg(theme::glass())
+                .bg(theme::composer_glass())
                 .shadow(vec![shadow()])
                 .child(
                     div()

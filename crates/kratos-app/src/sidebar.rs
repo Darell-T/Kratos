@@ -89,57 +89,52 @@ pub(crate) fn sidebar(contents: Contents, act: OnSide) -> impl IntoElement {
             .hover(|style| style.bg(theme::hover()))
             .on_click(move |_, window, cx| act(what, window, cx))
     };
-    div()
-        .w(px(WIDTH))
-        .flex_none()
-        .flex()
-        .bg(theme::rail())
-        .child(
-            div()
-                .flex_1()
-                // Without this a long thread name widens the sidebar past its column instead of being cut short.
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .p(px(6.))
-                .child(nav(
-                    Icon::PEN,
-                    "New thread",
-                    keys::label("New thread"),
-                    SideAct::NewThread,
-                ))
-                .child(nav(
-                    Icon::SEARCH,
-                    "Search",
-                    keys::label("Search threads, files and actions"),
-                    SideAct::Search,
-                ))
-                .child(nav(
-                    Icon::PULL_REQUEST,
-                    "Pull requests",
-                    "",
-                    SideAct::Go(Place::PullRequests),
-                ))
-                .child(nav_item(Icon::USERS, "Teams", hint("Soon")).opacity(0.55))
-                .child(
-                    contents.scroll.over(
-                        div()
-                            .id("threads")
-                            .track_scroll(&contents.scroll.handle)
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .when(!pinned.is_empty(), |threads| {
-                                threads
-                                    .child(heading("Pinned", None))
-                                    .children(list(pinned))
-                            })
-                            .child(heading("Threads", Some(contents.project.clone())))
-                            .children(list(rest)),
-                    ),
-                )
-                .child(machine_footer(contents.engine, act.clone())),
-        )
+    div().w(px(WIDTH)).flex_none().flex().child(
+        div()
+            .flex_1()
+            // Without this a long thread name widens the sidebar past its column instead of being cut short.
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .p(px(6.))
+            .child(nav(
+                Icon::PEN,
+                "New thread",
+                keys::label("New thread"),
+                SideAct::NewThread,
+            ))
+            .child(nav(
+                Icon::SEARCH,
+                "Search",
+                keys::label("Search threads, files and actions"),
+                SideAct::Search,
+            ))
+            .child(nav(
+                Icon::PULL_REQUEST,
+                "Pull requests",
+                "",
+                SideAct::Go(Place::PullRequests),
+            ))
+            .child(nav_item(Icon::USERS, "Teams", hint("Soon")).opacity(0.55))
+            .child(
+                contents.scroll.over(
+                    div()
+                        .id("threads")
+                        .track_scroll(&contents.scroll.handle)
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .when(!pinned.is_empty(), |threads| {
+                            threads
+                                .child(heading("Pinned", None))
+                                .children(list(pinned))
+                        })
+                        .child(heading("Threads", Some(contents.project.clone())))
+                        .children(list(rest)),
+                ),
+            )
+            .child(machine_footer(contents.engine, act.clone())),
+    )
 }
 
 fn heading(text: &'static str, trailing: Option<SharedString>) -> Div {
