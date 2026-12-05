@@ -345,6 +345,7 @@ impl Shell {
             self.appearance.theme_choice.glass,
         );
         self.code_style = zed::code_style(appearance);
+        cx.set_focus_ring(theme::focus_ring());
         self.panes
             .terminal
             .update(cx, |terminal, _| terminal.set_style(&self.code_style));

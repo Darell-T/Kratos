@@ -1,6 +1,8 @@
 use std::cell::Cell;
 
-use gpui::{Rgba, WindowBackgroundAppearance, rgb};
+use gpui::{
+    BoxShadow, Rgba, StyleRefinement, Styled as _, WindowBackgroundAppearance, point, px, rgb,
+};
 
 pub(crate) const UI_FONT: &str = "Inter";
 pub(crate) const MONO_FONT: &str = "JetBrains Mono";
@@ -320,6 +322,16 @@ pub(crate) fn badge_border() -> Rgba {
 
 pub(crate) fn accent() -> Rgba {
     current().accent
+}
+
+pub(crate) fn focus_ring() -> StyleRefinement {
+    StyleRefinement::default().shadow(vec![BoxShadow {
+        color: accent().into(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: false,
+    }])
 }
 
 pub(crate) fn rule() -> Rgba {

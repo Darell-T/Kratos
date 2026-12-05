@@ -83,6 +83,7 @@ fn main() {
             gpui_base::init(cx);
             keys::bind(cx);
             assets::load_fonts(cx);
+            cx.set_hover_fade(motion::HOVER);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

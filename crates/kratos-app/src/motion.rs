@@ -20,6 +20,7 @@ const PANEL_DURATION: Duration = Duration::from_millis(200);
 pub(crate) const SCREEN_ENTER_DURATION: Duration = Duration::from_millis(420);
 pub(crate) const SCREEN_ENTER_OFFSET_Y: f32 = 4.;
 pub(crate) const QUICK_DURATION: Duration = Duration::from_millis(150);
+pub(crate) const HOVER: Duration = Duration::from_millis(120);
 
 pub(crate) fn appear(duration: Duration) -> Animation {
     Animation::new(duration).with_easing(ease_out_quint())
