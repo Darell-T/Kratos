@@ -1,13 +1,9 @@
-//! The session card: a small pane of glass at the top right of a thread with what the thread has changed, how much of
-//! the model's context it has used, and where it runs. It appears once the thread changes a file; the title bar's
-//! details button shows and hides it, and each of its sections can be hidden on its own.
-
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, point, px, rgba,
+    App, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, px, rgba,
 };
 
 use crate::{
@@ -16,21 +12,19 @@ use crate::{
     diff::{self, Diff},
     environment::Environment,
     file_icon::FileIcon,
-    frost::frosted,
+    frost::{drop_shadow, floating_card},
     ring::context_ring,
-    sheet::Action,
     theme,
+    ui::WindowAction,
 };
 
-/// The card's width at first, and the narrowest and widest it can be dragged to.
 pub(crate) const WIDTH: f32 = 280.;
 pub(crate) const NARROWEST: f32 = 240.;
 pub(crate) const WIDEST: f32 = 460.;
-const RADIUS: f32 = 14.;
-const ROW: f32 = 28.;
+const CORNER_RADIUS: f32 = 14.;
+const ROW_HEIGHT: f32 = 28.;
 
-/// A part of the card that can be hidden.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Section {
     Changes,
     Context,
@@ -47,18 +41,14 @@ impl Section {
     }
 }
 
-/// Hiding or showing a section.
-pub(crate) type SectionAction = Rc<dyn Fn(Section, &mut Window, &mut App)>;
+pub(crate) type OnToggleSection = Rc<dyn Fn(Section, &mut Window, &mut App)>;
 
-/// What the card's rows do: open a changed file in the code sheet, open the sheet on the file tree, and hide or show a
-/// section.
 pub(crate) struct Actions {
     pub(crate) open: OpenFile,
-    pub(crate) view_code: Action,
-    pub(crate) toggle: SectionAction,
+    pub(crate) view_code: WindowAction,
+    pub(crate) toggle: OnToggleSection,
 }
 
-/// What the card shows.
 pub(crate) struct Contents<'a> {
     pub(crate) changes: &'a [&'static Diff],
     pub(crate) context_used: f32,
@@ -67,54 +57,48 @@ pub(crate) struct Contents<'a> {
 }
 
 pub(crate) fn card(contents: &Contents, actions: &Actions) -> impl IntoElement {
-    let shown = |section| !contents.hidden.contains(&section);
-    frosted(
-        RADIUS,
+    let is_expanded = |section| !contents.hidden.contains(&section);
+    floating_card(
+        CORNER_RADIUS,
+        drop_shadow(12., 32., 0.35),
         div()
             .w_full()
             .p(px(6.))
             .flex()
             .flex_col()
-            .rounded(px(RADIUS))
-            .border_1()
-            .border_color(theme::glass_rim())
-            .bg(theme::floating())
-            .shadow(vec![gpui::BoxShadow {
-                color: gpui::Hsla::black().opacity(0.35),
-                offset: point(px(0.), px(12.)),
-                blur_radius: px(32.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
             .text_size(px(12.5))
             .child(
-                label(Section::Changes, shown(Section::Changes), actions)
-                    .children((!contents.changes.is_empty()).then(|| totals(contents.changes))),
+                section_header(Section::Changes, is_expanded(Section::Changes), actions).children(
+                    (!contents.changes.is_empty()).then(|| diff_totals(contents.changes)),
+                ),
             )
-            .when(shown(Section::Changes), |card| {
-                card.child(changed(contents.changes, actions))
+            .when(is_expanded(Section::Changes), |card| {
+                card.child(changed_files_list(contents.changes, actions))
             })
-            .child(label(Section::Context, shown(Section::Context), actions))
-            .when(shown(Section::Context), |card| {
+            .child(section_header(
+                Section::Context,
+                is_expanded(Section::Context),
+                actions,
+            ))
+            .when(is_expanded(Section::Context), |card| {
                 card.child(
-                    row()
+                    list_row()
                         .child(context_ring(contents.context_used))
                         .child(format!("{:.0}% used", contents.context_used * 100.)),
                 )
             })
-            .child(label(
+            .child(section_header(
                 Section::Environment,
-                shown(Section::Environment),
+                is_expanded(Section::Environment),
                 actions,
             ))
-            .when(shown(Section::Environment), |card| {
+            .when(is_expanded(Section::Environment), |card| {
                 card.child(contents.environment.clone())
             }),
     )
 }
 
-/// A section's name, which hides or shows it when clicked; the word saying which appears under the pointer.
-fn label(section: Section, shown: bool, actions: &Actions) -> gpui::Stateful<Div> {
+fn section_header(section: Section, expanded: bool, actions: &Actions) -> Stateful<Div> {
     let toggle = actions.toggle.clone();
     let group: SharedString = format!("label-{}", section.label()).into();
     div()
@@ -132,21 +116,20 @@ fn label(section: Section, shown: bool, actions: &Actions) -> gpui::Stateful<Div
         .text_color(theme::text_muted())
         .on_click(move |_, window, cx| toggle(section, window, cx))
         .child(section.label())
-        // "Show" stays in sight on a hidden section, so it reads as folded away rather than gone.
         .child(
             div()
-                .text_color(if shown {
+                .text_color(if expanded {
                     rgba(0x00000000)
                 } else {
                     theme::text_faint()
                 })
                 .group_hover(group, |style| style.text_color(theme::text_muted()))
-                .child(if shown { "Hide" } else { "Show" }),
+                .child(if expanded { "Hide" } else { "Show" }),
         )
         .child(div().flex_1())
 }
 
-fn totals(changes: &[&'static Diff]) -> impl IntoElement {
+fn diff_totals(changes: &[&'static Diff]) -> impl IntoElement {
     let (added, removed) = changes.iter().fold((0, 0), |(added, removed), diff| {
         let (a, r) = diff.counts();
         (added + a, removed + r)
@@ -164,14 +147,13 @@ fn totals(changes: &[&'static Diff]) -> impl IntoElement {
         )
 }
 
-/// The files the thread changed, each opening its diff, and the button that opens the whole tree.
-fn changed(changes: &[&'static Diff], actions: &Actions) -> Div {
+fn changed_files_list(changes: &[&'static Diff], actions: &Actions) -> Div {
     let view_code = actions.view_code.clone();
     let files = changes.iter().enumerate().map(|(index, diff)| {
         let open = actions.open.clone();
         let path = SharedString::from(diff.path.to_string());
         let name = diff.path.rsplit('/').next().unwrap_or_default();
-        row()
+        list_row()
             .id(("change", index))
             .cursor_pointer()
             .hover(|style| style.bg(theme::hover()))
@@ -193,12 +175,12 @@ fn changed(changes: &[&'static Diff], actions: &Actions) -> Div {
         .flex_col()
         .children(files)
         .children(changes.is_empty().then(|| {
-            row()
+            list_row()
                 .text_color(theme::text_faint())
                 .child("No changes yet")
         }))
         .child(
-            row()
+            list_row()
                 .id("view-code")
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
@@ -209,9 +191,9 @@ fn changed(changes: &[&'static Diff], actions: &Actions) -> Div {
         )
 }
 
-fn row() -> Div {
+fn list_row() -> Div {
     div()
-        .h(px(ROW))
+        .h(px(ROW_HEIGHT))
         .px(px(8.))
         .flex()
         .items_center()

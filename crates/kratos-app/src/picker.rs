@@ -1,16 +1,11 @@
-//! The model picker in the composers: the subscription's mark, the model and the effort, and a menu to switch the
-//! thread to another model or effort. The menu is laid out by subscription, since that is what pays and what runs out:
-//! a rail with a tile for each subscription, the models of the one on show, and under them its limits and the effort. The shell owns what a thread uses; the picker shows it and reports a
-//! pick.
-
 use std::{cell::Cell, rc::Rc};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, Entity, EventEmitter,
-    InteractiveElement, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Window, canvas, div, point, px,
+    Anchor, AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, Div, ElementId,
+    Entity, EventEmitter, InteractiveElement, IntoElement, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
 };
 use gpui_base::{
     Textarea,
@@ -19,78 +14,60 @@ use gpui_base::{
 
 use crate::{
     assets::Icon,
-    composer,
     effort::{self, Colors, Effort, METER_HEIGHT, Meter, Thumb},
     menu, motion,
     provider::{Model, Provider},
-    theme,
+    theme, ui,
     usage::{self, Subscription},
 };
 
 const WIDTH: f32 = 348.;
-const CARD: f32 = 30.;
-/// The space on each side of the rail's tiles.
+const RAIL_TILE_SIZE: f32 = 30.;
 const RAIL_INSET: f32 = 7.;
-const ROW: f32 = 32.;
-/// How many rows show before the list scrolls.
-const ROWS_SHOWN: f32 = 6.;
-/// A pick in the menu.
+const ROW_HEIGHT: f32 = 32.;
+const MAX_VISIBLE_ROWS: f32 = 6.;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Choice {
     Model(Model),
     Effort(Effort),
 }
 
-/// What the picker tells the shell, after its own update has finished.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PickerEvent {
     Chose(Choice),
-    /// The menu closed, so the keyboard goes back to the composer.
     Closed,
 }
 
 impl EventEmitter<PickerEvent> for ModelPicker {}
 
-/// What the list shows while the search is empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Shelf {
+enum ModelTab {
     Favorites,
     Subscription(Provider),
 }
 
 pub(crate) struct ModelPicker {
-    /// The model and effort of what is on screen, as the shell last said.
     pub(crate) current: (Model, Effort),
     open: bool,
-    /// Whether the pointer is over the button, whose own click closes the menu, so a press there is not a click away.
     over_button: bool,
-    shelf: Shelf,
+    tab: ModelTab,
     pub(crate) favorites: Vec<Model>,
     search: Entity<TextareaState>,
-    /// The row the arrow keys and Enter act on.
     highlighted: usize,
     thumb: Thumb,
-    /// Where the effort meter was last painted, to turn a press on it into a level.
-    meter: Rc<Cell<Bounds<Pixels>>>,
+    meter_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) colors: Colors,
-    /// Whether the menu opens below the button, as on the home screen, where the composer sits high.
     pub(crate) opens_down: bool,
-    /// Takes the arrows, Enter and Escape while the menu is open, before the search box's own bindings do.
     _keys: gpui::Subscription,
 }
 
 impl ModelPicker {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| {
-            let mut state = TextareaState::new(window, cx)
-                .auto_grow(1, 1)
-                .placeholder("Search models");
-            state.set_editor_style(composer::editor_style());
-            state
-        });
+        let search = cx.new(|cx| ui::textarea((1, 1), "Search models", window, cx));
         cx.subscribe(&search, |picker, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                picker.rehighlight(cx);
+                picker.reset_highlight(cx);
                 cx.notify();
             }
         })
@@ -98,19 +75,19 @@ impl ModelPicker {
         let picker = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |event, _, cx| {
             picker
-                .update(cx, |picker, cx| picker.key(&event.keystroke, cx))
+                .update(cx, |picker, cx| picker.handle_key(&event.keystroke, cx))
                 .ok();
         });
         Self {
             current: (Model::default(), Effort::default()),
             open: false,
             over_button: false,
-            shelf: Shelf::Subscription(Provider::default()),
+            tab: ModelTab::Subscription(Provider::default()),
             favorites: Vec::new(),
             search,
             highlighted: 0,
             thumb: Thumb::new(Effort::default()),
-            meter: Rc::default(),
+            meter_bounds: Rc::default(),
             colors: Colors::default(),
             opens_down: false,
             _keys: keys,
@@ -123,7 +100,11 @@ impl ModelPicker {
             return;
         }
         self.open = true;
-        self.show(Shelf::Subscription(self.current.0.subscription), window, cx);
+        self.show_tab(
+            ModelTab::Subscription(self.current.0.subscription),
+            window,
+            cx,
+        );
         self.search.update(cx, |state, cx| state.focus(window, cx));
     }
 
@@ -133,11 +114,10 @@ impl ModelPicker {
         cx.notify();
     }
 
-    /// Lays a shelf out in the list and clears the search, which would hide it.
-    fn show(&mut self, shelf: Shelf, window: &mut Window, cx: &mut Context<Self>) {
-        self.shelf = shelf;
+    fn show_tab(&mut self, tab: ModelTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
         self.search.update(cx, |state, cx| state.clean(window, cx));
-        self.rehighlight(cx);
+        self.reset_highlight(cx);
         cx.notify();
     }
 
@@ -145,45 +125,46 @@ impl ModelPicker {
         self.search.read(cx).value().trim().to_owned()
     }
 
-    /// The models the list shows: the search's matches from every subscription, or else the shelf's.
-    fn shown(&self, cx: &App) -> Vec<Model> {
+    fn visible_models(&self, cx: &App) -> Vec<Model> {
         let query = self.query(cx);
         if query.is_empty() {
-            return match self.shelf {
-                Shelf::Favorites => self.favorites.clone(),
-                Shelf::Subscription(provider) => provider.models().to_vec(),
+            return match self.tab {
+                ModelTab::Favorites => self.favorites.clone(),
+                ModelTab::Subscription(provider) => provider.models().to_vec(),
             };
         }
         Provider::ALL
             .iter()
             .flat_map(|provider| provider.models())
-            .filter(|model| matches(model, &query))
+            .filter(|model| matches_query(model, &query))
             .copied()
             .collect()
     }
 
-    /// Puts the keyboard on the model in use when it is listed, or else on the first row.
-    fn rehighlight(&mut self, cx: &App) {
+    fn reset_highlight(&mut self, cx: &App) {
+        if !self.query(cx).is_empty() {
+            self.highlighted = 0;
+            return;
+        }
         let current = self.current.0;
         self.highlighted = self
-            .shown(cx)
+            .visible_models(cx)
             .iter()
             .position(|model| *model == current)
-            .filter(|_| self.query(cx).is_empty())
             .unwrap_or(0);
     }
 
-    fn key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+    fn handle_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
         if !self.open || keystroke.modifiers.modified() {
             return;
         }
-        let shown = self.shown(cx);
+        let models = self.visible_models(cx);
         match keystroke.key.as_str() {
             "up" => self.highlighted = self.highlighted.saturating_sub(1),
-            "down" => self.highlighted = (self.highlighted + 1).min(shown.len().saturating_sub(1)),
+            "down" => self.highlighted = (self.highlighted + 1).min(models.len().saturating_sub(1)),
             "enter" => {
-                if let Some(&model) = shown.get(self.highlighted) {
-                    self.choose(Choice::Model(model), cx);
+                if let Some(&model) = models.get(self.highlighted) {
+                    self.select(Choice::Model(model), cx);
                 }
             }
             "escape" => self.close(cx),
@@ -193,8 +174,7 @@ impl ModelPicker {
         cx.notify();
     }
 
-    /// Reports a pick. Picking a model closes the menu; picking an effort leaves it open, to pick a model after.
-    fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
+    fn select(&mut self, choice: Choice, cx: &mut Context<Self>) {
         cx.emit(PickerEvent::Chose(choice));
         match choice {
             Choice::Model(model) => {
@@ -208,38 +188,39 @@ impl ModelPicker {
 
     fn toggle_favorite(&mut self, model: Model) {
         match self.favorites.iter().position(|each| *each == model) {
-            Some(at) => {
-                self.favorites.remove(at);
+            Some(index) => {
+                self.favorites.remove(index);
             }
             None => self.favorites.push(model),
         }
     }
 
-    /// The levels the model in use offers.
-    fn levels(&self) -> &'static [Effort] {
+    fn effort_levels(&self) -> &'static [Effort] {
         Effort::offered(self.current.0)
     }
 
-    /// Takes the thumb under the pointer, which jumps there from wherever it was.
-    fn hold(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        self.thumb.held = Some(effort::at_x(self.meter.get(), x, self.levels()));
+    fn start_effort_drag(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        self.thumb.held = Some(effort::at_x(
+            self.meter_bounds.get(),
+            x,
+            self.effort_levels(),
+        ));
         cx.notify();
     }
 
-    fn drag(&mut self, x: Pixels, cx: &mut Context<Self>) {
+    fn update_effort_drag(&mut self, x: Pixels, cx: &mut Context<Self>) {
         if self.thumb.held.is_some() {
-            self.hold(x, cx);
+            self.start_effort_drag(x, cx);
         }
     }
 
-    /// Lets go of the thumb, which glides to the nearest level and picks it.
-    fn release(&mut self, cx: &mut Context<Self>) {
-        let Some(at) = self.thumb.held else {
+    fn finish_effort_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(position) = self.thumb.held else {
             return;
         };
-        let level = effort::nearest(self.levels(), at);
+        let level = effort::nearest(self.effort_levels(), position);
         self.thumb.glide_to(level);
-        self.choose(Choice::Effort(level), cx);
+        self.select(Choice::Effort(level), cx);
     }
 }
 
@@ -284,8 +265,8 @@ impl Render for ModelPicker {
 impl ModelPicker {
     fn menu(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = !self.query(cx).is_empty();
-        let on_show = match self.shelf {
-            Shelf::Subscription(provider) if !searching => provider,
+        let active_provider = match self.tab {
+            ModelTab::Subscription(provider) if !searching => provider,
             _ => self.current.0.subscription,
         };
         let contents = div().flex().child(self.rail(searching, cx)).child(
@@ -295,11 +276,10 @@ impl ModelPicker {
                 .flex()
                 .flex_col()
                 .child(self.search_box())
-                .child(self.list(searching, cx))
-                .children(usage::subscription(on_show).map(limits))
-                .child(self.effort(cx)),
+                .child(self.model_list(searching, cx))
+                .children(usage::subscription(active_provider).map(subscription_limits))
+                .child(self.effort_section(cx)),
         );
-        // Below the button on the home screen, and above it in a thread, whose composer sits at the window's foot.
         let (anchor, offset) = if self.opens_down {
             (Anchor::TopRight, point(px(0.), px(34.)))
         } else {
@@ -319,18 +299,16 @@ impl ModelPicker {
         )
     }
 
-    /// The favorites, then one tile for each subscription, all in one column. The tile on show is lit, with a
-    /// marker on the rail's edge pointing at the list it shows.
     fn rail(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let favorites = !searching && self.shelf == Shelf::Favorites;
-        let star = if favorites {
+        let favorites_active = !searching && self.tab == ModelTab::Favorites;
+        let star = if favorites_active {
             Icon::STAR_FILLED.render(14., theme::text())
         } else {
             Icon::STAR.render(14., theme::text_soft())
         };
         div()
             .flex_none()
-            .w(px(CARD + RAIL_INSET * 2.))
+            .w(px(RAIL_TILE_SIZE + RAIL_INSET * 2.))
             .flex()
             .flex_col()
             .items_center()
@@ -339,9 +317,9 @@ impl ModelPicker {
             .border_r_1()
             .border_color(theme::divider())
             .child(
-                tile("favorites", favorites)
+                rail_button("favorites", favorites_active)
                     .on_click(cx.listener(|picker, _, window, cx| {
-                        picker.show(Shelf::Favorites, window, cx);
+                        picker.show_tab(ModelTab::Favorites, window, cx);
                     }))
                     .child(star),
             )
@@ -351,10 +329,10 @@ impl ModelPicker {
                     .into_iter()
                     .filter(|provider| usage::subscription(*provider).is_some())
                     .map(|provider| {
-                        let on_show = !searching && self.shelf == Shelf::Subscription(provider);
-                        tile(("subscription", provider as usize), on_show)
+                        let active = !searching && self.tab == ModelTab::Subscription(provider);
+                        rail_button(("subscription", provider as usize), active)
                             .on_click(cx.listener(move |picker, _, window, cx| {
-                                picker.show(Shelf::Subscription(provider), window, cx);
+                                picker.show_tab(ModelTab::Subscription(provider), window, cx);
                             }))
                             .child(provider.mark().render(15., provider.tint()))
                     }),
@@ -375,55 +353,58 @@ impl ModelPicker {
             .child(div().flex_1().min_w_0().child(Textarea::new(&self.search)))
     }
 
-    fn list(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let shown = self.shown(cx);
-        // A list from more than one subscription says which one pays for each model.
-        let mixed = searching || self.shelf == Shelf::Favorites;
-        let empty = match (searching, self.shelf) {
+    fn model_list(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let models = self.visible_models(cx);
+        let show_subscription = searching || self.tab == ModelTab::Favorites;
+        let empty_message = match (searching, self.tab) {
             (true, _) => "No model matches the search.",
-            (false, Shelf::Favorites) => "Star a model to keep it here.",
-            (false, Shelf::Subscription(_)) => "This subscription offers no models.",
+            (false, ModelTab::Favorites) => "Star a model to keep it here.",
+            (false, ModelTab::Subscription(_)) => "This subscription offers no models.",
         };
         div()
             .id("models")
-            .max_h(px(ROW * ROWS_SHOWN + 8.))
+            .max_h(px(ROW_HEIGHT * MAX_VISIBLE_ROWS + 8.))
             .overflow_y_scroll()
             .p(px(4.))
             .flex()
             .flex_col()
-            .when(shown.is_empty(), |list| {
+            .when(models.is_empty(), |list| {
                 list.child(
                     div()
-                        .h(px(ROW * 2.))
+                        .h(px(ROW_HEIGHT * 2.))
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_color(theme::text_faint())
-                        .child(empty),
+                        .child(empty_message),
                 )
             })
             .children(
-                shown
+                models
                     .into_iter()
                     .enumerate()
-                    .map(|(index, model)| self.row(index, model, mixed, cx)),
+                    .map(|(index, model)| self.model_row(index, model, show_subscription, cx)),
             )
     }
 
-    /// A model: who made it, its name, which subscription pays when the list mixes them, how much it reads at once,
-    /// a star to keep it in the favorites, and a check when it is the one in use.
-    fn row(&self, index: usize, model: Model, mixed: bool, cx: &mut Context<Self>) -> AnyElement {
-        let in_use = model == self.current.0;
+    fn model_row(
+        &self,
+        index: usize,
+        model: Model,
+        show_subscription: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selected = model == self.current.0;
         let favorite = self.favorites.contains(&model);
         let group: SharedString = format!("model-{index}").into();
         menu::item(("model", index))
-            .h(px(ROW))
+            .h(px(ROW_HEIGHT))
             .flex_none()
             .group(group.clone())
             .when(index == self.highlighted, |row| {
                 row.bg(theme::hover()).text_color(theme::text())
             })
-            .when(in_use, |row| row.text_color(theme::text()))
+            .when(selected, |row| row.text_color(theme::text()))
             .on_hover(cx.listener(move |picker, hovered: &bool, _, cx| {
                 if *hovered {
                     picker.highlighted = index;
@@ -431,11 +412,11 @@ impl ModelPicker {
                 }
             }))
             .on_click(cx.listener(move |picker, _, _, cx| {
-                picker.choose(Choice::Model(model), cx);
+                picker.select(Choice::Model(model), cx);
             }))
             .child(model.maker.mark().render(14., model.maker.tint()))
             .child(div().min_w_0().truncate().child(model.name))
-            .when(mixed, |row| {
+            .when(show_subscription, |row| {
                 row.child(
                     div()
                         .flex_none()
@@ -454,20 +435,11 @@ impl ModelPicker {
                     .child(model.context),
             )
             .child(
-                div()
-                    .id(("star", index))
-                    .size(px(20.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    // See-through rather than hidden, so a click that lands before the hover draws still stars it.
+                ui::icon_button(("star", index), 20., 5.)
                     .when(!favorite, |star| {
                         star.opacity(0.)
                             .group_hover(group, |style| style.opacity(1.))
                     })
-                    .hover(|style| style.bg(theme::hover()))
                     .on_click(cx.listener(move |picker, _, _, cx| {
                         cx.stop_propagation();
                         picker.toggle_favorite(model);
@@ -479,49 +451,50 @@ impl ModelPicker {
                         Icon::STAR.render(12., theme::text_muted())
                     }),
             )
-            .child(div().size(px(13.)).flex_none().when(in_use, |slot| {
+            .child(div().size(px(13.)).flex_none().when(selected, |slot| {
                 slot.child(Icon::CHECK.render(13., theme::text_soft()))
             }))
             .into_any_element()
     }
 
-    /// The effort: its name, and a meter of dithered ink with a brain for a thumb. A press on the meter takes the
-    /// thumb there, and dragging it moves it; on letting go it glides to the nearest level and picks it.
-    fn effort(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let levels = self.levels();
+    fn effort_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let levels = self.effort_levels();
         let effort = self.current.1.within(self.current.0);
         if self.thumb.held.is_none() {
             self.thumb.glide_to(effort);
         }
-        let shown = self
+        let displayed = self
             .thumb
             .held
-            .map_or(effort, |at| effort::nearest(levels, at));
+            .map_or(effort, |position| effort::nearest(levels, position));
         let meter = Meter {
             thumb: self.thumb,
             levels,
             colors: self.colors,
         };
-        let bounds = self.meter.clone();
+        let bounds = self.meter_bounds.clone();
         let picker = cx.weak_entity();
-        let canvas = canvas(
+        let meter_canvas = canvas(
             |_, _, _| {},
-            move |at, (), window, _| {
-                bounds.set(at);
+            move |rect, (), window, _| {
+                bounds.set(rect);
                 let time = motion::frame(window);
-                effort::paint_meter(at, &meter, time, window);
-                // Followed anywhere in the window while the thumb is held, so a drag off the meter keeps going.
-                let moved = picker.clone();
+                effort::paint_meter(rect, &meter, time, window);
+                let drag_picker = picker.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Bubble {
-                        moved
-                            .update(cx, |picker, cx| picker.drag(event.position.x, cx))
+                        drag_picker
+                            .update(cx, |picker, cx| {
+                                picker.update_effort_drag(event.position.x, cx)
+                            })
                             .ok();
                     }
                 });
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                        picker.update(cx, |picker, cx| picker.release(cx)).ok();
+                        picker
+                            .update(cx, |picker, cx| picker.finish_effort_drag(cx))
+                            .ok();
                     }
                 });
             },
@@ -543,7 +516,7 @@ impl ModelPicker {
                     .justify_between()
                     .text_size(px(11.5))
                     .child(div().text_color(theme::text_muted()).child("Effort"))
-                    .child(div().text_color(theme::text()).child(shown.name())),
+                    .child(div().text_color(theme::text()).child(displayed.name())),
             )
             .child(
                 div()
@@ -553,47 +526,46 @@ impl ModelPicker {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|picker, event: &MouseDownEvent, _, cx| {
-                            picker.hold(event.position.x, cx);
+                            picker.start_effort_drag(event.position.x, cx);
                         }),
                     )
-                    .child(canvas),
+                    .child(meter_canvas),
             )
     }
 }
 
-/// A square in the rail: faded until the pointer is over it, and lit, with a marker on the rail's edge, while `lit`.
-fn tile(id: impl Into<gpui::ElementId>, lit: bool) -> gpui::Stateful<gpui::Div> {
+fn rail_button(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
     div()
         .id(id)
         .relative()
-        .size(px(CARD))
+        .size(px(RAIL_TILE_SIZE))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(7.))
         .cursor_pointer()
-        .map(|tile| {
-            if lit {
-                tile.bg(theme::hover()).child(
+        .map(|button| {
+            if active {
+                button.bg(theme::hover()).child(
                     div()
                         .absolute()
                         .right(px(-RAIL_INSET - 1.))
-                        .top(px((CARD - 14.) / 2.))
+                        .top(px((RAIL_TILE_SIZE - 14.) / 2.))
                         .w(px(2.))
                         .h(px(14.))
                         .rounded_full()
                         .bg(theme::text_soft()),
                 )
             } else {
-                tile.opacity(0.55)
+                button
+                    .opacity(0.55)
                     .hover(|style| style.opacity(1.).bg(theme::on_glass()))
             }
         })
 }
 
-/// The subscription on show: its name and plan, and each of its limits with the time to its reset.
-fn limits(subscription: &Subscription) -> impl IntoElement {
+fn subscription_limits(subscription: &Subscription) -> impl IntoElement {
     div()
         .mx(px(4.))
         .px(px(6.))
@@ -619,9 +591,7 @@ fn limits(subscription: &Subscription) -> impl IntoElement {
         .children(subscription.limits.iter().map(usage::limit_line))
 }
 
-/// Whether every word of `query` is in the model's name or its subscription's, so "cursor opus" finds Opus through
-/// Cursor.
-fn matches(model: &Model, query: &str) -> bool {
+fn matches_query(model: &Model, query: &str) -> bool {
     let label = format!("{} {}", model.name, model.subscription.name()).to_lowercase();
     query
         .to_lowercase()
@@ -634,24 +604,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_search_finds_models_by_whole_words_across_subscriptions() {
-        let found = |query: &str| -> Vec<(Provider, &str)> {
+    fn search_matches_whole_words_across_subscriptions() {
+        let find = |query: &str| -> Vec<(Provider, &str)> {
             Provider::ALL
                 .iter()
                 .flat_map(|provider| provider.models())
-                .filter(|model| matches(model, query))
+                .filter(|model| matches_query(model, query))
                 .map(|model| (model.subscription, model.name))
                 .collect()
         };
         assert_eq!(
-            found("opus"),
+            find("opus"),
             [
                 (Provider::Claude, "Opus 5.5"),
                 (Provider::Cursor, "Opus 5.5")
-            ],
-            "scattered letters, as in Composer, do not count"
+            ]
         );
-        assert_eq!(found("Cursor OPUS"), [(Provider::Cursor, "Opus 5.5")]);
-        assert!(found("opus grok").is_empty());
+        assert_eq!(find("Cursor OPUS"), [(Provider::Cursor, "Opus 5.5")]);
+        assert!(find("opus grok").is_empty());
     }
 }

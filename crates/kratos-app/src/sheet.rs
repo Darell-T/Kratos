@@ -32,6 +32,7 @@ use crate::{
     search::Results,
     theme,
     tree::Row,
+    ui::WindowAction,
 };
 
 const HEADER: f32 = 46.;
@@ -151,9 +152,6 @@ impl View {
     }
 }
 
-/// Something a button does.
-pub(crate) type Action = Rc<dyn Fn(&mut Window, &mut App)>;
-
 /// Opening a file at a line.
 pub(crate) type OpenLine = Rc<dyn Fn(SharedString, u32, &mut Window, &mut App)>;
 
@@ -177,14 +175,14 @@ pub(crate) struct Actions {
     pub(crate) open: OpenFile,
     pub(crate) open_line: OpenLine,
     pub(crate) folder: OpenFile,
-    pub(crate) close: Action,
+    pub(crate) close: WindowAction,
     /// Makes the sheet cover the whole panel, or puts it back beside the conversation.
-    pub(crate) full_screen: Action,
+    pub(crate) full_screen: WindowAction,
     pub(crate) pick: PickLine,
-    pub(crate) add_to_chat: Action,
+    pub(crate) add_to_chat: WindowAction,
     pub(crate) side: PickSide,
     pub(crate) undo: UndoHunk,
-    pub(crate) choose_folder: Action,
+    pub(crate) choose_folder: WindowAction,
 }
 
 /// Where the project search stands.
@@ -725,7 +723,7 @@ fn title(view: &View, open_in: Entity<OpenIn>, actions: &Actions) -> Div {
 }
 
 /// The button that sends the picked lines to the composer as a chip.
-fn add_to_chat((first, last): (u32, u32), add: Action) -> impl IntoElement {
+fn add_to_chat((first, last): (u32, u32), add: WindowAction) -> impl IntoElement {
     let lines = if first == last {
         format!("Line {first}")
     } else {

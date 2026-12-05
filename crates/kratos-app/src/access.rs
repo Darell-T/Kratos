@@ -1,5 +1,3 @@
-//! How much a thread's agent may do without asking, and the menu in the composers that sets it.
-
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -8,17 +6,13 @@ use gpui::{
     Render, Rgba, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
-use crate::{assets::Icon, menu, motion, theme};
+use crate::{assets::Icon, menu, motion, theme, ui::toggle_switch};
 
-/// A thread's permission, with Kratos's names for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Access {
-    /// Asks before every edit and command.
     Ask,
-    /// Works in the thread's workspace on its own, and asks before risky commands.
     #[default]
     Approve,
-    /// No sandbox. Still asks before a dangerous command.
     Yolo,
 }
 
@@ -49,7 +43,6 @@ impl Access {
         }
     }
 
-    /// Yolo has the most reach, so it is the one shown in a warning color.
     pub(crate) fn color(self) -> Rgba {
         match self {
             Self::Yolo => theme::dark_or_light(0xF0A23C, 0xB5650A),
@@ -58,16 +51,13 @@ impl Access {
     }
 }
 
-/// The color of plan mode, calm next to Yolo's warning.
 pub(crate) fn plan_color() -> Rgba {
     theme::dark_or_light(0x8FB3E8, 0x3366B0)
 }
 
-/// What plan mode does, as the menu and the settings page say it.
 pub(crate) const PLAN_DETAIL: &str =
     "Reads and plans first, then waits for your go-ahead before it changes anything.";
 
-/// A pick in the menu: a permission, or plan mode on or off.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Pick {
     Access(Access),
@@ -77,23 +67,21 @@ pub(crate) enum Pick {
 pub(crate) type OnPick = Rc<dyn Fn(Pick, &mut Window, &mut App)>;
 
 pub(crate) struct AccessPicker {
-    /// The access and plan mode of what is on screen, as the shell last said, and whether the picker sits in the
-    /// reply's quiet line.
     pub(crate) current: Access,
     pub(crate) plan: bool,
     pub(crate) compact: bool,
     open: bool,
-    pick: OnPick,
+    on_pick: OnPick,
 }
 
 impl AccessPicker {
-    pub(crate) fn new(pick: OnPick) -> Self {
+    pub(crate) fn new(on_pick: OnPick) -> Self {
         Self {
             current: Access::default(),
             plan: false,
             compact: false,
             open: false,
-            pick,
+            on_pick,
         }
     }
 }
@@ -112,39 +100,25 @@ impl Render for AccessPicker {
             )
             .on_click(cx.listener(move |picker, _, window, cx| {
                 picker.open = false;
-                (picker.pick)(Pick::Access(access), window, cx);
+                (picker.on_pick)(Pick::Access(access), window, cx);
                 cx.notify();
             }))
             .into_any_element()
         });
-        let plan = self.plan;
-        let plan_row = menu::item("plan")
-            .py(px(6.))
-            .items_start()
-            .child(div().pt(px(2.)).child(Icon::PLAN.render(14., plan_color())))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(div().text_color(theme::text()).child("Plan mode"))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .line_height(px(15.))
-                            .text_color(theme::text_muted())
-                            .child(PLAN_DETAIL),
-                    ),
-            )
-            .child(div().pt(px(1.)).child(switch(plan)))
-            .on_click(cx.listener(move |picker, _, window, cx| {
-                (picker.pick)(Pick::Plan(!plan), window, cx);
-                cx.notify();
-            }))
-            .into_any_element();
-        // Below the button on the home screen, and above it in a thread, whose composer sits at the window's foot.
+        let plan_enabled = self.plan;
+        let plan_row = menu::described(
+            "plan",
+            (Icon::PLAN, plan_color()),
+            "Plan mode",
+            PLAN_DETAIL,
+            false,
+        )
+        .child(div().pt(px(1.)).child(toggle_switch(plan_enabled)))
+        .on_click(cx.listener(move |picker, _, window, cx| {
+            (picker.on_pick)(Pick::Plan(!plan_enabled), window, cx);
+            cx.notify();
+        }))
+        .into_any_element();
         let (anchor, offset, corner) = if self.compact {
             (
                 Anchor::BottomRight,
@@ -164,7 +138,7 @@ impl Render for AccessPicker {
             .flex()
             .items_center()
             .gap(px(2.))
-            .when(plan, |row| {
+            .when(plan_enabled, |row| {
                 row.child(
                     div()
                         .id("plan-chip")
@@ -178,7 +152,7 @@ impl Render for AccessPicker {
                         .text_color(plan_color())
                         .hover(|style| style.bg(theme::hover()))
                         .on_click(cx.listener(|picker, _, window, cx| {
-                            (picker.pick)(Pick::Plan(false), window, cx);
+                            (picker.on_pick)(Pick::Plan(false), window, cx);
                             cx.notify();
                         }))
                         .child(Icon::PLAN.render(12., plan_color()))
@@ -207,8 +181,8 @@ impl Render for AccessPicker {
                     })
                     .child(div().child(current.name()).with_animation(
                         current.name(),
-                        motion::appear(motion::QUICK),
-                        |label, shown| label.opacity(shown),
+                        motion::appear(motion::QUICK_DURATION),
+                        Styled::opacity,
                     ))
                     .when(!self.compact, |button| {
                         button.child(Icon::CHEVRON_DOWN.render(10., current.color()))
@@ -239,21 +213,4 @@ impl Render for AccessPicker {
                 )
             })
     }
-}
-
-/// An on and off switch: a pill with a knob at its right end when on.
-pub(crate) fn switch(on: bool) -> impl IntoElement {
-    div()
-        .w(px(26.))
-        .h(px(15.))
-        .p(px(2.))
-        .flex()
-        .rounded_full()
-        .when(on, |track| track.justify_end().bg(plan_color()))
-        .when(!on, |track| track.bg(theme::ink(0.12)))
-        .child(div().size(px(11.)).rounded_full().bg(if on {
-            theme::surface(1.)
-        } else {
-            theme::text_muted()
-        }))
 }

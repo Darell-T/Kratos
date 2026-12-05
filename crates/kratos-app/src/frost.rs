@@ -1,22 +1,43 @@
-//! Frosted glass: a surface that blurs the wallpaper behind it, then draws its own translucent fill and content on top.
-
 use gpui::{
-    AnyElement, App, Bounds, Corners, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, Window, px,
+    AnyElement, App, Bounds, BoxShadow, Corners, Div, Element, ElementId, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Styled, Window, point, px,
 };
 
 use crate::theme;
 
-/// How far every frosted surface blurs what is behind it, Zeron's on zui.
-const BLUR: f32 = 16.;
+const BLUR_RADIUS: f32 = 16.;
 
-/// Frosts `child`, whose corners are rounded by `corner_radius`, blurring what is behind it. The child should have a
-/// translucent fill, such as `theme::floating()` or `theme::card()`, or the blur beneath it does not show.
 pub(crate) fn frosted(corner_radius: f32, child: impl IntoElement) -> Frosted {
     Frosted {
         corner_radius,
         child: child.into_any_element(),
     }
+}
+
+pub(crate) fn drop_shadow(offset_y: f32, blur_radius: f32, opacity: f32) -> BoxShadow {
+    BoxShadow {
+        color: Hsla::black().opacity(opacity),
+        offset: point(px(0.), px(offset_y)),
+        blur_radius: px(blur_radius),
+        spread_radius: px(0.),
+        inset: false,
+    }
+}
+
+pub(crate) fn floating_shadow() -> BoxShadow {
+    drop_shadow(16., 40., 0.35)
+}
+
+pub(crate) fn floating_card(corner_radius: f32, shadow: BoxShadow, content: Div) -> Frosted {
+    frosted(
+        corner_radius,
+        content
+            .rounded(px(corner_radius))
+            .border_1()
+            .border_color(theme::glass_rim())
+            .bg(theme::floating())
+            .shadow(vec![shadow]),
+    )
 }
 
 pub(crate) struct Frosted {
@@ -68,11 +89,13 @@ impl Element for Frosted {
         window: &mut Window,
         cx: &mut App,
     ) {
-        // One layer for the blur and everything on it, so the surface's own fill, border and text always draw after
-        // the blur and are never blurred with the wallpaper.
         window.paint_layer(bounds, |window| {
-            if theme::blurs() {
-                window.paint_backdrop_blur(bounds, Corners::all(px(self.corner_radius)), px(BLUR));
+            if theme::uses_backdrop_blur() {
+                window.paint_backdrop_blur(
+                    bounds,
+                    Corners::all(px(self.corner_radius)),
+                    px(BLUR_RADIUS),
+                );
             }
             self.child.paint(window, cx);
         });

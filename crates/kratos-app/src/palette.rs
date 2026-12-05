@@ -12,7 +12,7 @@ use gpui_base::{Textarea, input::TextareaState};
 
 use crate::{
     assets::Icon, file_icon::FileIcon, frost::frosted, menu, motion, motion::Glide,
-    provider::Provider, sheet::Action, theme, threads::ThreadId,
+    provider::Provider, theme, threads::ThreadId, ui::WindowAction,
 };
 
 const WIDTH: f32 = 600.;
@@ -124,7 +124,7 @@ pub(crate) fn render(
     palette: &Palette,
     found: &[Command],
     run: OnRun,
-    close: Action,
+    close: WindowAction,
 ) -> impl IntoElement + use<> {
     let rows: Vec<AnyElement> = found
         .iter()
@@ -235,10 +235,11 @@ pub(crate) fn render(
                         .child(palette.scroll.wheel()),
                 ),
         ))
-        // The layer darkens in as the palette drops a few pixels into place.
-        .with_animation("appear", motion::appear(motion::QUICK), |layer, shown| {
-            layer.opacity(shown).pt(px(64. + 8. * shown))
-        })
+        .with_animation(
+            "appear",
+            motion::appear(motion::QUICK_DURATION),
+            |layer, shown| layer.opacity(shown).pt(px(64. + 8. * shown)),
+        )
 }
 
 #[cfg(test)]
