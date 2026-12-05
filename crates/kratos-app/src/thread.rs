@@ -127,7 +127,6 @@ fn bubble(
         })
         .child(frosted(
             BUBBLE_RADIUS,
-            24.,
             div()
                 .max_w(px(BUBBLE_WIDTH))
                 .px(px(14.))

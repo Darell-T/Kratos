@@ -379,7 +379,6 @@ impl Render for TerminalPanel {
         let focused = self.focus.is_focused(window);
         frosted(
             RADIUS,
-            32.,
             div()
                 .size_full()
                 .flex()

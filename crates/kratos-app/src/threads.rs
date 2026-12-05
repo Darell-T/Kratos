@@ -191,6 +191,9 @@ pub(crate) enum Place {
     Home,
     Thread(ThreadId),
     Settings,
+    PullRequests,
+    /// One pull request, by its number.
+    PullRequest(u32),
 }
 
 /// A tab and the places it has been.

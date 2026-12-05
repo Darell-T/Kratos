@@ -29,6 +29,16 @@ pub(crate) struct Scope<'a> {
     pub(crate) copied: Option<&'a SharedString>,
     /// The agent's color, for its working ring: that of the company that made the thread's model.
     pub(crate) agent_color: Rgba,
+    pub(crate) code: InlineCode,
+}
+
+/// How code inside a line of text looks. Both use the code font on a faint chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InlineCode {
+    /// Tinted toward the accent, so a name stands out in a chat reply.
+    Tinted,
+    /// In the text's own color, as GitHub shows it, for text that holds code on almost every line.
+    Plain,
 }
 
 /// A block of a reply.
@@ -235,7 +245,9 @@ fn block_element(
     *counter += 1;
     let id = format!("md-{}-{}-{}", at.0, at.1, counter);
     match block {
-        Block::Paragraph(inline) => paragraph(inline, id, TEXT_SIZE, FontWeight::NORMAL),
+        Block::Paragraph(inline) => {
+            paragraph(inline, id, TEXT_SIZE, FontWeight::NORMAL, scope.code)
+        }
         Block::Heading(level, inline) => {
             let size = match level {
                 HeadingLevel::H1 => 18.,
@@ -244,7 +256,13 @@ fn block_element(
             };
             div()
                 .pt(px(4.))
-                .child(paragraph(inline, id, size, FontWeight::SEMIBOLD))
+                .child(paragraph(
+                    inline,
+                    id,
+                    size,
+                    FontWeight::SEMIBOLD,
+                    scope.code,
+                ))
                 .into_any_element()
         }
         Block::Code { language, text } => code(language, text, id.into(), scope).into_any_element(),
@@ -295,9 +313,15 @@ fn block_element(
     }
 }
 
-fn paragraph(inline: &Inline, id: String, size: f32, weight: FontWeight) -> AnyElement {
+fn paragraph(
+    inline: &Inline,
+    id: String,
+    size: f32,
+    weight: FontWeight,
+    code: InlineCode,
+) -> AnyElement {
     let base = font(theme::UI_FONT);
-    let runs = runs(inline, &base, weight);
+    let runs = runs(inline, &base, weight, code);
     let links: Vec<(Range<usize>, String)> = inline
         .marks
         .iter()
@@ -323,7 +347,7 @@ fn paragraph(inline: &Inline, id: String, size: f32, weight: FontWeight) -> AnyE
 }
 
 /// The text runs of `inline`: the base font, with each stretch changed by the marks over it.
-fn runs(inline: &Inline, base: &gpui::Font, weight: FontWeight) -> Vec<TextRun> {
+fn runs(inline: &Inline, base: &gpui::Font, weight: FontWeight, code: InlineCode) -> Vec<TextRun> {
     let mut cuts: Vec<usize> = vec![0, inline.text.len()];
     for (range, _) in &inline.marks {
         cuts.extend([range.start, range.end]);
@@ -348,14 +372,14 @@ fn runs(inline: &Inline, base: &gpui::Font, weight: FontWeight) -> Vec<TextRun> 
             };
             run.font.weight = weight;
             for mark in marks {
-                apply(&mut run, mark);
+                apply(&mut run, mark, code);
             }
             run
         })
         .collect()
 }
 
-fn apply(run: &mut TextRun, mark: &Mark) {
+fn apply(run: &mut TextRun, mark: &Mark, code: InlineCode) {
     match mark {
         Mark::Strong => run.font.weight = FontWeight::SEMIBOLD,
         Mark::Emphasis => run.font.style = FontStyle::Italic,
@@ -367,8 +391,10 @@ fn apply(run: &mut TextRun, mark: &Mark) {
         }
         Mark::Code => {
             run.font = font(theme::MONO_FONT);
-            run.color = theme::mix(theme::text(), theme::accent(), 0.25).into();
             run.background_color = Some(theme::ink(0.07).into());
+            if code == InlineCode::Tinted {
+                run.color = theme::mix(theme::text(), theme::accent(), 0.25).into();
+            }
         }
         Mark::Link(_) => {
             run.underline = Some(UnderlineStyle {
@@ -503,6 +529,21 @@ mod tests {
         };
         assert_eq!(inline.text, "Run cargo test for all of it.");
         assert_eq!(inline.marks, [(4..14, Mark::Code), (19..22, Mark::Strong)]);
+    }
+
+    #[test]
+    fn plain_inline_code_keeps_the_text_color_and_tinted_code_does_not() {
+        let blocks = parse("Run `cargo test` now.");
+        let Block::Paragraph(inline) = &blocks[0] else {
+            panic!("a paragraph");
+        };
+        let code_color = |code| {
+            let runs = runs(inline, &font(theme::UI_FONT), FontWeight::NORMAL, code);
+            runs[1].color
+        };
+        let text: Hsla = theme::text().into();
+        assert_eq!(code_color(InlineCode::Plain), text);
+        assert_ne!(code_color(InlineCode::Tinted), text);
     }
 
     #[test]

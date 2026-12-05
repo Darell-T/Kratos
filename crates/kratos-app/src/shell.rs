@@ -1,5 +1,5 @@
 //! The window: a frame (title bar, sidebar, margins) of tinted glass over the system's blur of whatever is behind the
-//! window, and the rounded main panel, which shows the wallpaper at home and frosted glass in a thread. The shell owns
+//! window, and the rounded main panel, which shows the wallpaper at home and frosted glass elsewhere. The shell owns
 //! the threads, the tabs that show them, and the panes at the right: the session card, the code sheet and the
 //! terminal.
 
@@ -7,11 +7,11 @@ use std::{path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnimationExt as _, AnyElement, AppContext, Bounds, ClipboardItem, Context, Div, Entity,
+    AnimationExt as _, AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Div, Entity,
     FocusHandle, Focusable, ImageSource, InteractiveElement, IntoElement, KeyDownEvent, Keystroke,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions,
     Pixels, Render, RenderImage, ScrollHandle, SharedString, Size, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div, img, point, px, size,
+    StyleRefinement, Styled, Subscription, Task, Window, div, img, point, px, size,
 };
 use gpui_base::input::{InputEvent, TextareaState};
 
@@ -25,11 +25,14 @@ use crate::{
     environment::Environment,
     home::{home, wallpaper_focus},
     keys,
-    markdown::Scope,
+    markdown::{InlineCode, Scope},
     motion,
     palette::{self, Command, Mark, Palette, Run},
     picker::{Choice, ModelPicker, PickerEvent},
     provider::{AgentColors, Model, Provider},
+    pull_page::PullPage,
+    pulls::PullRequest,
+    pulls_page::{DraggedPull, OpenPull, Opening, PullsPage},
     saved::{self, Layout, Saved},
     search::{self, Results},
     session::{self, Section},
@@ -41,7 +44,7 @@ use crate::{
     themes::{self, Theme, ThemeChoice},
     thread::{thread, title_from},
     threads::{self, Entry, Place, Tab, Thread, ThreadId},
-    title_bar::{self, Bar, TabAct, TabLabel, TabMark, title_bar},
+    title_bar::{self, Bar, DropPull, TabAct, TabLabel, TabMark, title_bar},
     tree::FileTree,
     usage::UsageStack,
     wallpaper::{self, Wallpaper},
@@ -78,6 +81,9 @@ pub(crate) struct Shell {
     playback: Option<Task<()>>,
     project: PathBuf,
     tree: FileTree,
+    pulls: Entity<PullsPage>,
+    /// The pull requests opened in their own tabs.
+    pull_pages: Vec<Entity<PullPage>>,
     /// The right-hand column: the code sheet and the file it shows, and the terminal under it.
     sheet_open: bool,
     view: Option<View>,
@@ -305,6 +311,11 @@ impl Shell {
         });
         let threads = threads::samples();
         let theme_choice = saved.theme.clone();
+        let pulls = cx.new(|cx| PullsPage::new(project.clone(), window, cx));
+        cx.subscribe_in(&pulls, window, |shell, _, open: &OpenPull, window, cx| {
+            shell.open_pull(open.pull.clone(), open.opening, window, cx);
+        })
+        .detach();
         let mut shell = Self {
             wallpaper,
             wallpaper_path,
@@ -318,6 +329,8 @@ impl Shell {
             transcript: ScrollHandle::new(),
             playback: None,
             tree: FileTree::new(project.clone()),
+            pulls,
+            pull_pages: Vec::new(),
             project,
             sheet_open: false,
             view: None,
@@ -396,14 +409,14 @@ impl Shell {
     fn current(&self) -> Option<&Thread> {
         match self.place() {
             Place::Thread(id) => self.thread(id),
-            Place::Home | Place::Settings => None,
+            Place::Home | Place::Settings | Place::PullRequests | Place::PullRequest(_) => None,
         }
     }
 
     fn current_mut(&mut self) -> Option<&mut Thread> {
         match self.place() {
             Place::Thread(id) => self.thread_mut(id),
-            Place::Home | Place::Settings => None,
+            Place::Home | Place::Settings | Place::PullRequests | Place::PullRequest(_) => None,
         }
     }
 
@@ -411,7 +424,9 @@ impl Shell {
     fn input(&self) -> &Entity<TextareaState> {
         match self.place() {
             Place::Thread(_) => &self.reply,
-            Place::Home | Place::Settings => &self.message,
+            Place::Home | Place::Settings | Place::PullRequests | Place::PullRequest(_) => {
+                &self.message
+            }
         }
     }
 
@@ -435,7 +450,7 @@ impl Shell {
                     send_in(thread, text, files);
                 }
             }
-            Place::Home | Place::Settings => {
+            Place::Home | Place::Settings | Place::PullRequests | Place::PullRequest(_) => {
                 let id = self.next_id;
                 self.next_id += 1;
                 let title = if text.is_empty() {
@@ -610,7 +625,9 @@ impl Shell {
                 };
                 (&mut thread.model, &mut thread.effort)
             }
-            Place::Home | Place::Settings => (&mut self.model, &mut self.effort),
+            Place::Home | Place::Settings | Place::PullRequests | Place::PullRequest(_) => {
+                (&mut self.model, &mut self.effort)
+            }
         };
         match choice {
             Choice::Model(chosen) => *model = chosen,
@@ -688,6 +705,9 @@ impl Shell {
                     shell
                         .terminal
                         .update(cx, |terminal, _| terminal.set_folder(folder.clone()));
+                    shell
+                        .pulls
+                        .update(cx, |pulls, _| pulls.set_folder(folder.clone()));
                     shell.project = folder;
                     cx.notify();
                 })
@@ -1172,7 +1192,7 @@ impl Shell {
             panel - PANE_GAP * 2.
         };
         let covered = ((column_width + PANE_GAP * 2.) * column).max((self.card_width + 24.) * card);
-        let (left, right) = content_insets(panel, covered);
+        let (left, right) = content_insets(panel, widest(self.place()), covered);
         div()
             .relative()
             .size_full()
@@ -1226,6 +1246,9 @@ impl Shell {
 
     /// Goes to `place` in the open tab, or to the tab that already shows that thread.
     fn go(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if place == Place::PullRequests {
+            self.pulls.update(cx, PullsPage::opened);
+        }
         if let Some(index) = self.tabs.iter().position(|tab| tab.place() == place) {
             self.active = index;
         } else {
@@ -1248,6 +1271,57 @@ impl Shell {
         let input = self.input().clone();
         input.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
+    }
+
+    /// Shows a pull request where `opening` says. A new tab is never opened for one a tab shows already: the list
+    /// dims those, and dropping one on the tab bar goes to its tab. A page read for another project folder is read again
+    /// for this one.
+    fn open_pull(
+        &mut self,
+        pull: PullRequest,
+        opening: Opening,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let place = Place::PullRequest(pull.number);
+        let index = self
+            .pull_pages
+            .iter()
+            .position(|page| page.read(cx).pull().number == pull.number);
+        let current =
+            index.filter(|&index| self.pull_pages[index].read(cx).folder() == self.project);
+        if current.is_none() {
+            let (folder, style) = (self.project.clone(), self.code_style.clone());
+            let page = cx.new(|cx| PullPage::new(folder, pull, style, window, cx));
+            match index {
+                Some(index) => self.pull_pages[index] = page,
+                None => self.pull_pages.push(page),
+            }
+        }
+        match open_in_tabs(&mut self.tabs, &mut self.active, place, opening) {
+            Screen::Changed => self.arrive(window, cx),
+            Screen::Same => cx.notify(),
+        }
+    }
+
+    /// Lets the pull request list dim the pull requests the tabs show.
+    fn sync_pulls_in_tabs(&self, cx: &mut Context<Self>) {
+        let numbers = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab.place() {
+                Place::PullRequest(number) => Some(number),
+                _ => None,
+            })
+            .collect();
+        self.pulls
+            .update(cx, |page, cx| page.set_in_tabs(numbers, cx));
+    }
+
+    fn pull_page(&self, number: u32, cx: &App) -> Option<&Entity<PullPage>> {
+        self.pull_pages
+            .iter()
+            .find(|page| page.read(cx).pull().number == number)
     }
 
     fn new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1287,8 +1361,7 @@ impl Shell {
         match act {
             SideAct::NewThread => self.new_thread(window, cx),
             SideAct::Search => self.open_palette(window, cx),
-            SideAct::Settings => self.go(Place::Settings, window, cx),
-            SideAct::Open(id) => self.go(Place::Thread(id), window, cx),
+            SideAct::Go(place) => self.go(place, window, cx),
             SideAct::Menu(id) => {
                 self.thread_menu = if self.thread_menu == Some(id) {
                     None
@@ -1501,8 +1574,10 @@ impl Shell {
         let shift_tab = keystroke.key == "tab"
             && modifiers.shift
             && !(modifiers.control || modifiers.alt || modifiers.platform);
-        let in_composer = self.place() != Place::Settings
-            && self.input().read(cx).focus_handle(cx).is_focused(window);
+        let in_composer = !matches!(
+            self.place(),
+            Place::Settings | Place::PullRequests | Place::PullRequest(_)
+        ) && self.input().read(cx).focus_handle(cx).is_focused(window);
         if !(shift_tab && in_composer) {
             return false;
         }
@@ -1724,6 +1799,21 @@ impl Shell {
                 )
                 .into_any_element()
             }
+            // Cached, so the window's other motion (a working thread's spinner) does not lay these out again each
+            // frame. They draw again when they change.
+            Place::PullRequests => self
+                .pulls
+                .clone()
+                .cached(StyleRefinement::default().size_full())
+                .into_any_element(),
+            Place::PullRequest(number) => self.pull_page(number, cx).map_or_else(
+                || div().into_any_element(),
+                |page| {
+                    page.clone()
+                        .cached(StyleRefinement::default().size_full())
+                        .into_any_element()
+                },
+            ),
             Place::Thread(id) => {
                 let Some(current) = self.thread(id) else {
                     return div().into_any_element();
@@ -1734,6 +1824,7 @@ impl Shell {
                     act: &act,
                     copied: self.copied.as_ref(),
                     agent_color: self.agent_colors.rgb(current.model.maker),
+                    code: InlineCode::Tinted,
                 };
                 let composer = reply_composer(
                     &self.reply,
@@ -1751,33 +1842,46 @@ impl Shell {
         }
     }
 
+    /// A tab's title and the mark beside it.
+    fn label(&self, place: Place, cx: &App) -> (SharedString, TabMark) {
+        match place {
+            Place::Home => (
+                "New thread".into(),
+                TabMark::Provider(self.model.subscription),
+            ),
+            Place::Settings => ("Settings".into(), TabMark::Settings),
+            Place::PullRequests => ("Pull requests".into(), TabMark::PullRequests),
+            Place::PullRequest(number) => (
+                self.pull_page(number, cx).map_or_else(
+                    || format!("#{number}").into(),
+                    |page| format!("#{number} {}", page.read(cx).pull().title).into(),
+                ),
+                TabMark::PullRequests,
+            ),
+            Place::Thread(id) => match self.thread(id) {
+                Some(thread) if thread.is_working() => {
+                    let color = self.agent_colors.rgb(thread.model.maker);
+                    (thread.title.clone(), TabMark::Working(color))
+                }
+                Some(thread) => (
+                    thread.title.clone(),
+                    TabMark::Provider(thread.model.subscription),
+                ),
+                None => (
+                    "New thread".into(),
+                    TabMark::Provider(self.model.subscription),
+                ),
+            },
+        }
+    }
+
     fn bar(&self, cx: &Context<Self>) -> Bar {
         let tabs = self
             .tabs
             .iter()
             .enumerate()
             .map(|(index, tab)| {
-                let (title, mark) = match tab.place() {
-                    Place::Home => (
-                        "New thread".into(),
-                        TabMark::Provider(self.model.subscription),
-                    ),
-                    Place::Settings => ("Settings".into(), TabMark::Settings),
-                    Place::Thread(id) => match self.thread(id) {
-                        Some(thread) if thread.is_working() => {
-                            let color = self.agent_colors.rgb(thread.model.maker);
-                            (thread.title.clone(), TabMark::Working(color))
-                        }
-                        Some(thread) => (
-                            thread.title.clone(),
-                            TabMark::Provider(thread.model.subscription),
-                        ),
-                        None => (
-                            "New thread".into(),
-                            TabMark::Provider(self.model.subscription),
-                        ),
-                    },
-                };
+                let (title, mark) = self.label(tab.place(), cx);
                 TabLabel {
                     title,
                     mark,
@@ -1819,6 +1923,17 @@ impl Shell {
             }),
             terminal: (self.terminal_open, Self::action(cx, Self::toggle_terminal)),
             usage: self.usage.clone(),
+            drop_pull: cx.has_active_drag().then(|| {
+                let shell = cx.weak_entity();
+                let drop: DropPull = Rc::new(move |DraggedPull(pull), window, cx| {
+                    shell
+                        .update(cx, |shell, cx| {
+                            shell.open_pull(pull.clone(), Opening::InFront, window, cx);
+                        })
+                        .ok();
+                });
+                drop
+            }),
         }
     }
 
@@ -1914,6 +2029,9 @@ impl Shell {
         self.code_style = zed::code_style(appearance);
         self.terminal
             .update(cx, |terminal, _| terminal.set_style(&self.code_style));
+        for page in &self.pull_pages {
+            page.update(cx, |page, _| page.set_style(&self.code_style));
+        }
         cx.refresh_windows();
     }
 
@@ -1951,6 +2069,7 @@ impl Focusable for Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_pickers(cx);
+        self.sync_pulls_in_tabs(cx);
         self.remember(cx);
         // At home the wallpaper fills the main panel; elsewhere the panel is the same frosted glass as the sidebar.
         let at_home = self.place() == Place::Home;
@@ -2171,15 +2290,50 @@ fn slide(right: f32, shown: f32, pane: Div) -> Div {
     pane.opacity(shown).right(px(right - 24. * (1. - shown)))
 }
 
+/// Whether opening something changed what is on screen.
+#[derive(Debug, PartialEq, Eq)]
+enum Screen {
+    Changed,
+    Same,
+}
+
+/// Shows `place` in `tabs` as `opening` asks, where `active` is the tab in front.
+fn open_in_tabs(tabs: &mut Vec<Tab>, active: &mut usize, place: Place, opening: Opening) -> Screen {
+    let shown = tabs.iter().position(|tab| tab.place() == place);
+    match (opening, shown) {
+        (Opening::Here, _) => tabs[*active].go(place),
+        (Opening::Behind, Some(_)) => return Screen::Same,
+        (Opening::Behind, None) => {
+            tabs.push(Tab::new(place));
+            return Screen::Same;
+        }
+        (Opening::InFront, Some(index)) => *active = index,
+        (Opening::InFront, None) => {
+            tabs.push(Tab::new(place));
+            *active = tabs.len() - 1;
+        }
+    }
+    Screen::Changed
+}
+
 /// The room the conversation is the widest it reads at, its column and the space around it.
 const CONVERSATION: f32 = 768.;
 
-/// How far in from the panel's left and right the conversation sits when panes cover `covered` pixels of the panel's
-/// right side. The conversation stays where it would be with no pane, and narrows from the right as the pane grows,
-/// down to the narrowest it reads at; then it moves left. When even that does not fit, the pane covers the
-/// conversation instead, and it stays centered under it.
-fn content_insets(panel: f32, covered: f32) -> (f32, f32) {
-    let natural = ((panel - CONVERSATION) / 2.).max(0.);
+/// The widest the screen at `place` reads at. The pull request pages fill the panel: their tables, diffs and side
+/// columns use all the room there is.
+fn widest(place: Place) -> f32 {
+    match place {
+        Place::PullRequests | Place::PullRequest(_) => f32::INFINITY,
+        Place::Home | Place::Settings | Place::Thread(_) => CONVERSATION,
+    }
+}
+
+/// How far in from the panel's left and right a screen at most `widest` wide sits when panes cover `covered` pixels
+/// of the panel's right side. The screen stays where it would be with no pane, and narrows from the right as the pane
+/// grows, down to the narrowest it reads at; then it moves left. When even that does not fit, the pane covers the
+/// screen instead, and it stays centered under it.
+fn content_insets(panel: f32, widest: f32, covered: f32) -> (f32, f32) {
+    let natural = ((panel - widest) / 2.).max(0.);
     if panel - covered < READABLE {
         return (natural, natural);
     }
@@ -2245,13 +2399,81 @@ fn appearance_of(appearance: gpui::WindowAppearance) -> theme::Appearance {
 mod tests {
     use super::*;
 
+    fn places(tabs: &[Tab]) -> Vec<Place> {
+        tabs.iter().map(Tab::place).collect()
+    }
+
+    #[test]
+    fn a_plain_click_opens_the_pull_request_in_the_tab_in_front_and_back_returns_to_the_list() {
+        let mut tabs = vec![Tab::new(Place::Home), Tab::new(Place::PullRequests)];
+        let mut active = 1;
+        let screen = open_in_tabs(&mut tabs, &mut active, Place::PullRequest(7), Opening::Here);
+        assert_eq!(screen, Screen::Changed);
+        assert_eq!(
+            (places(&tabs), active),
+            (vec![Place::Home, Place::PullRequest(7)], 1)
+        );
+        tabs[1].back();
+        assert_eq!(tabs[1].place(), Place::PullRequests);
+    }
+
+    #[test]
+    fn opening_behind_adds_one_tab_per_pull_request_and_keeps_the_list_in_front() {
+        let mut tabs = vec![Tab::new(Place::PullRequests)];
+        let mut active = 0;
+        for number in [3, 4, 3] {
+            let screen = open_in_tabs(
+                &mut tabs,
+                &mut active,
+                Place::PullRequest(number),
+                Opening::Behind,
+            );
+            assert_eq!(screen, Screen::Same);
+        }
+        assert_eq!(
+            (places(&tabs), active),
+            (
+                vec![
+                    Place::PullRequests,
+                    Place::PullRequest(3),
+                    Place::PullRequest(4)
+                ],
+                0
+            )
+        );
+    }
+
+    #[test]
+    fn opening_in_front_switches_to_the_tab_already_showing_it_or_adds_one() {
+        let mut tabs = vec![
+            Tab::new(Place::PullRequests),
+            Tab::new(Place::PullRequest(3)),
+        ];
+        let mut active = 0;
+        open_in_tabs(
+            &mut tabs,
+            &mut active,
+            Place::PullRequest(3),
+            Opening::InFront,
+        );
+        assert_eq!((tabs.len(), active), (2, 1));
+        let screen = open_in_tabs(
+            &mut tabs,
+            &mut active,
+            Place::PullRequest(9),
+            Opening::InFront,
+        );
+        assert_eq!(screen, Screen::Changed);
+        assert_eq!((places(&tabs)[2], active), (Place::PullRequest(9), 2));
+    }
+
     #[test]
     fn the_conversation_keeps_its_left_edge_while_a_pane_opens() {
         let panel = 1600.;
-        let (left, right) = content_insets(panel, 0.);
+        let (left, right) = content_insets(panel, CONVERSATION, 0.);
         assert_eq!((left, right), (416., 416.), "centered with no pane");
         for covered in [200., 416., 560., 704.] {
-            let (left, right) = content_insets(panel, covered);
+            let (left, right) = content_insets(panel, CONVERSATION, covered);
             assert_eq!(left, 416., "stays put with {covered} covered");
             assert_eq!(right, covered.max(416.));
         }
@@ -2260,7 +2482,7 @@ mod tests {
     #[test]
     fn the_conversation_moves_left_only_once_it_is_as_narrow_as_it_reads() {
         let panel = 1400.;
-        let (left, right) = content_insets(panel, 800.);
+        let (left, right) = content_insets(panel, CONVERSATION, 800.);
         assert_eq!(right, 800.);
         assert_eq!(left, 120., "moved left to keep {READABLE} to read in");
         assert_eq!(panel - left - right, READABLE);
@@ -2269,6 +2491,19 @@ mod tests {
     #[test]
     fn a_pane_too_wide_to_sit_beside_covers_the_conversation_instead() {
         let panel = 900.;
-        assert_eq!(content_insets(panel, 500.), (66., 66.));
+        assert_eq!(content_insets(panel, CONVERSATION, 500.), (66., 66.));
+    }
+
+    #[test]
+    fn the_pull_request_pages_fill_the_panel_and_a_conversation_does_not() {
+        let panel = 1600.;
+        assert_eq!(
+            content_insets(panel, widest(Place::PullRequests), 0.),
+            (0., 0.)
+        );
+        assert_eq!(
+            content_insets(panel, widest(Place::Settings), 0.),
+            (416., 416.)
+        );
     }
 }
