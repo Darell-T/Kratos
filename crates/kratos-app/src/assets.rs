@@ -110,6 +110,87 @@ impl Icon {
         bytes: include_bytes!("../assets/icons/users.svg"),
     };
 
+    pub(crate) const CHECK: Self = Self {
+        path: "icons/check.svg",
+        bytes: include_bytes!("../assets/icons/check.svg"),
+    };
+    pub(crate) const STOP: Self = Self {
+        path: "icons/stop.svg",
+        bytes: include_bytes!("../assets/icons/stop.svg"),
+    };
+    pub(crate) const COPY: Self = Self {
+        path: "icons/copy.svg",
+        bytes: include_bytes!("../assets/icons/copy.svg"),
+    };
+    pub(crate) const RETRY: Self = Self {
+        path: "icons/retry.svg",
+        bytes: include_bytes!("../assets/icons/retry.svg"),
+    };
+    pub(crate) const MORE: Self = Self {
+        path: "icons/more.svg",
+        bytes: include_bytes!("../assets/icons/more.svg"),
+    };
+    pub(crate) const PIN: Self = Self {
+        path: "icons/pin.svg",
+        bytes: include_bytes!("../assets/icons/pin.svg"),
+    };
+    pub(crate) const TRASH: Self = Self {
+        path: "icons/trash.svg",
+        bytes: include_bytes!("../assets/icons/trash.svg"),
+    };
+    pub(crate) const SHIELD: Self = Self {
+        path: "icons/shield.svg",
+        bytes: include_bytes!("../assets/icons/shield.svg"),
+    };
+    pub(crate) const SHIELD_CHECK: Self = Self {
+        path: "icons/shield-check.svg",
+        bytes: include_bytes!("../assets/icons/shield-check.svg"),
+    };
+    pub(crate) const HAND: Self = Self {
+        path: "icons/hand.svg",
+        bytes: include_bytes!("../assets/icons/hand.svg"),
+    };
+    pub(crate) const PAPERCLIP: Self = Self {
+        path: "icons/paperclip.svg",
+        bytes: include_bytes!("../assets/icons/paperclip.svg"),
+    };
+    pub(crate) const ARROW_DOWN: Self = Self {
+        path: "icons/arrow-down.svg",
+        bytes: include_bytes!("../assets/icons/arrow-down.svg"),
+    };
+    pub(crate) const CORNER: Self = Self {
+        path: "icons/corner.svg",
+        bytes: include_bytes!("../assets/icons/corner.svg"),
+    };
+    pub(crate) const KEYBOARD: Self = Self {
+        path: "icons/keyboard.svg",
+        bytes: include_bytes!("../assets/icons/keyboard.svg"),
+    };
+    pub(crate) const IMAGE: Self = Self {
+        path: "icons/image.svg",
+        bytes: include_bytes!("../assets/icons/image.svg"),
+    };
+    pub(crate) const MAXIMIZE: Self = Self {
+        path: "icons/maximize.svg",
+        bytes: include_bytes!("../assets/icons/maximize.svg"),
+    };
+    pub(crate) const MINIMIZE: Self = Self {
+        path: "icons/minimize.svg",
+        bytes: include_bytes!("../assets/icons/minimize.svg"),
+    };
+    pub(crate) const STAR: Self = Self {
+        path: "icons/star.svg",
+        bytes: include_bytes!("../assets/icons/star.svg"),
+    };
+    pub(crate) const STAR_FILLED: Self = Self {
+        path: "icons/star-filled.svg",
+        bytes: include_bytes!("../assets/icons/star-filled.svg"),
+    };
+    pub(crate) const PLAN: Self = Self {
+        path: "icons/plan.svg",
+        bytes: include_bytes!("../assets/icons/plan.svg"),
+    };
+
     // Provider marks, from Zeron (see assets/icons/providers/LICENSE). Codex uses OpenAI's.
     pub(crate) const CLAUDE: Self = Self {
         path: "icons/providers/claude.svg",
@@ -140,7 +221,7 @@ impl Icon {
         bytes: include_bytes!("../assets/icons/providers/openai.svg"),
     };
 
-    const ALL: [Self; 27] = [
+    const ALL: [Self; 47] = [
         Self::ARROW_UP,
         Self::BRANCH,
         Self::CHEVRON_DOWN,
@@ -161,6 +242,26 @@ impl Icon {
         Self::TERMINAL,
         Self::USERS,
         Self::X,
+        Self::CHECK,
+        Self::STOP,
+        Self::COPY,
+        Self::RETRY,
+        Self::MORE,
+        Self::PIN,
+        Self::TRASH,
+        Self::SHIELD,
+        Self::SHIELD_CHECK,
+        Self::HAND,
+        Self::PAPERCLIP,
+        Self::ARROW_DOWN,
+        Self::CORNER,
+        Self::KEYBOARD,
+        Self::IMAGE,
+        Self::MAXIMIZE,
+        Self::MINIMIZE,
+        Self::STAR,
+        Self::STAR_FILLED,
+        Self::PLAN,
         Self::CLAUDE,
         Self::CURSOR,
         Self::GROK,

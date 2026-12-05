@@ -4,8 +4,8 @@ use gpui::{Entity, IntoElement, ParentElement, Pixels, Point, Size, Styled, div,
 use gpui_base::input::TextareaState;
 
 use crate::{
-    composer::{SendAction, State, composer},
-    picker::ModelPicker,
+    composer::{Controls, composer},
+    environment::Environment,
 };
 
 const COMPOSER_WIDTH: f32 = 700.;
@@ -23,9 +23,8 @@ pub(crate) fn wallpaper_focus(panel: Size<Pixels>) -> Point<Pixels> {
 
 pub(crate) fn home(
     message: &Entity<TextareaState>,
-    state: State,
-    send: SendAction,
-    picker: Entity<ModelPicker>,
+    controls: Controls,
+    environment: Entity<Environment>,
 ) -> impl IntoElement {
     div()
         .relative()
@@ -33,11 +32,14 @@ pub(crate) fn home(
         .flex()
         .flex_col()
         .items_center()
+        // The margin puts the composer where a thread's composer sits, so a pane opening at the right narrows it from
+        // the right instead of moving it.
+        .px(px(34.))
         .child(div().flex_grow(SPACE_ABOVE))
-        .child(
-            div()
-                .w(px(COMPOSER_WIDTH))
-                .child(composer(message, state, send, picker)),
-        )
+        .child(div().w_full().max_w(px(COMPOSER_WIDTH)).child(composer(
+            message,
+            controls,
+            environment,
+        )))
         .child(div().flex_grow(SPACE_BELOW))
 }

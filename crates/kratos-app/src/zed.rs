@@ -138,8 +138,33 @@ fn style_from(theme: &Value, settings: &Value, name: &str) -> CodeStyle {
             };
         }
     }
+    for (index, name) in ANSI.into_iter().enumerate() {
+        if let Some(paint) = lookup(&format!("terminal.ansi.{name}")).and_then(color) {
+            style.ansi[index] = paint;
+        }
+    }
     with_buffer_font(style, settings)
 }
+
+/// The names Zed's themes give the terminal's sixteen colors, in the order `CodeStyle::ansi` keeps them.
+const ANSI: [&str; 16] = [
+    "black",
+    "red",
+    "green",
+    "yellow",
+    "blue",
+    "magenta",
+    "cyan",
+    "white",
+    "bright_black",
+    "bright_red",
+    "bright_green",
+    "bright_yellow",
+    "bright_blue",
+    "bright_magenta",
+    "bright_cyan",
+    "bright_white",
+];
 
 /// `style` in the user's buffer font, size and line height, where their settings name them.
 fn with_buffer_font(mut style: CodeStyle, settings: &Value) -> CodeStyle {
@@ -152,6 +177,11 @@ fn with_buffer_font(mut style: CodeStyle, settings: &Value) -> CodeStyle {
     if let Some(spacing) = settings.get("buffer_line_height").and_then(spacing) {
         style.spacing = spacing;
     }
+    style.terminal_font = settings
+        .get("terminal")
+        .and_then(|terminal| terminal.get("font_family"))
+        .and_then(Value::as_str)
+        .map_or_else(|| style.font.clone(), |font| font.to_owned().into());
     style
 }
 

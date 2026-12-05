@@ -66,6 +66,10 @@ pub(crate) struct CodeStyle {
     pub(crate) surface: Option<Hsla>,
     /// One paint per token, in the order of `Token::ALL`.
     pub(crate) tokens: [Paint; 12],
+    /// The terminal's font, and its sixteen colors: black, red, green, yellow, blue, magenta, cyan and white, then
+    /// the bright eight in the same order.
+    pub(crate) terminal_font: SharedString,
+    pub(crate) ansi: [Hsla; 16],
 }
 
 impl Default for CodeStyle {
@@ -96,6 +100,12 @@ impl Default for CodeStyle {
                 paint(0xC9A0DC, false),
                 paint(0xC9A0DC, false),
             ],
+            terminal_font: theme::MONO_FONT.into(),
+            ansi: [
+                0x3A3731, 0xF07A68, 0x8FCB8A, 0xE3C07A, 0x82A8E6, 0xC79BD8, 0x74C2BC, 0xCFC9BA,
+                0x6B665C, 0xFF9A86, 0xAADFA4, 0xF5D597, 0xA3C0F2, 0xDDB6EA, 0x96DAD4, 0xF2EEE3,
+            ]
+            .map(|hex| rgb(hex).into()),
         }
     }
 }

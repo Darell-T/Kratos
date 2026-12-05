@@ -56,7 +56,7 @@ pub(crate) fn search(root: &Path, query: &str) -> Results {
 
 /// Every file under `root` the tree would show, as paths from the root: each folder's files by name, then its
 /// folders' files.
-fn walk(root: &Path) -> Vec<String> {
+pub(crate) fn walk(root: &Path) -> Vec<String> {
     let mut files = Vec::new();
     let mut folders = vec![String::new()];
     while let Some(folder) = folders.pop() {
