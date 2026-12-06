@@ -85,6 +85,112 @@ async fn a_failed_event_write_closes_claude_and_refuses_new_work() {
     assert_eq!(harness.launches().len(), 1, "nothing starts again");
 }
 
+#[tokio::test]
+async fn a_parked_provider_refuses_remove_discard_decide_answer_and_update_without_writing_to_the_store()
+ {
+    let mut harness = Harness::start(Options::default()).await;
+    let first = harness.begin(A, 1).await;
+    harness.send(B, "B").await;
+    harness
+        .provider
+        .steer(harness.thread_id.clone(), message_id(B))
+        .await
+        .unwrap();
+    harness.wait_written(&first, &[A, B]).await;
+    harness.exit(&first, 3).await;
+    harness
+        .message_becomes(B, |status| matches!(status, MessageStatus::Unknown { .. }))
+        .await;
+    harness
+        .send("00000000-0000-4000-8000-00000000000c", "C")
+        .await;
+
+    let database = harness.root.path().join("kratos").join("kratos.db");
+    let sabotage = rusqlite::Connection::open(&database).unwrap();
+    sabotage
+        .execute_batch(
+            "CREATE TRIGGER fail_settings BEFORE INSERT ON thread_events
+             WHEN NEW.event LIKE '%\"settings.changed\"%'
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    let failed = harness
+        .provider
+        .set_settings(
+            harness.thread_id.clone(),
+            ThreadSettings {
+                plan_mode: true,
+                ..ThreadSettings::default()
+            },
+        )
+        .await;
+    assert!(matches!(failed, Err(ProviderError::Store(_))), "{failed:?}");
+    sabotage
+        .execute_batch("DROP TRIGGER fail_settings;")
+        .unwrap();
+
+    let removed = harness
+        .provider
+        .remove(
+            harness.thread_id.clone(),
+            message_id("00000000-0000-4000-8000-00000000000c"),
+        )
+        .await;
+    assert!(
+        matches!(&removed, Err(ProviderError::Unavailable(reason)) if reason.contains("could not record")),
+        "remove must be refused once parked: {removed:?}"
+    );
+    assert_eq!(
+        harness
+            .message("00000000-0000-4000-8000-00000000000c")
+            .await
+            .status,
+        MessageStatus::Queued,
+        "parked provider must not mutate SQLite"
+    );
+
+    let discarded = harness
+        .provider
+        .discard(harness.thread_id.clone(), message_id(B))
+        .await;
+    assert!(
+        matches!(&discarded, Err(ProviderError::Unavailable(reason)) if reason.contains("could not record")),
+        "discard must be refused once parked: {discarded:?}"
+    );
+
+    let decided = harness
+        .provider
+        .decide(
+            kratos_protocol::ApprovalId::new("missing-approval".to_owned()),
+            kratos_protocol::ApprovalDecision::Accept,
+        )
+        .await;
+    assert!(
+        matches!(&decided, Err(ProviderError::Unavailable(reason)) if reason.contains("could not record")),
+        "decide must be refused once parked: {decided:?}"
+    );
+
+    let answered = harness
+        .provider
+        .answer(
+            kratos_protocol::QuestionId::new("missing-question".to_owned()),
+            std::collections::BTreeMap::new(),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(&answered, Err(ProviderError::Unavailable(reason)) if reason.contains("could not record")),
+        "answer must be refused once parked: {answered:?}"
+    );
+
+    let updated = harness.provider.update_cli().await;
+    assert!(
+        matches!(&updated, Err(ProviderError::Unavailable(reason)) if reason.contains("could not record")),
+        "update_cli must be refused once parked: {updated:?}"
+    );
+    let _ = &mut harness;
+}
+
 /// Sends message A, kills the CLI that took it before it began a turn, and retries the message
 /// that failed, as many times as `deaths`. Returns when each retry was issued and when each
 /// restart showed up, both measured from a moment before the CLI was told to die, so a restart

@@ -244,6 +244,9 @@ impl Actor {
                     .await;
             }
             TranscriptWork::Settle(settling) => {
+                if self.running().is_err() {
+                    return;
+                }
                 // A transcript that cannot be read proves nothing, so every message is unknown.
                 let delivered = result.unwrap_or_else(|error| {
                     eprintln!("claude: cannot read the transcript: {error}");

@@ -51,6 +51,7 @@ impl Actor {
         thread_id: &ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
+        self.running()?;
         self.load(thread_id).await?;
         let message = self.message(thread_id, &message_id).await?;
         if !matches!(
@@ -147,6 +148,7 @@ impl Actor {
         thread_id: &ThreadId,
         message_id: &MessageId,
     ) -> Result<Option<std::path::PathBuf>, ProviderError> {
+        self.running()?;
         self.load(thread_id).await?;
         let message = self.message(thread_id, message_id).await?;
         if !matches!(message.status, MessageStatus::Unknown { .. }) {
@@ -184,6 +186,10 @@ impl Actor {
         reply: Reply<Message>,
         result: Result<DeliveredMessages, kratos_claude_client::TranscriptError>,
     ) {
+        if let Err(error) = self.running() {
+            let _ = reply.send(Err(error));
+            return;
+        }
         let delivered = match result {
             Ok(delivered) => delivered,
             Err(error) => {

@@ -166,6 +166,7 @@ pub(super) enum Done {
         config: SessionConfig,
         /// Why the CLI did not start, when it did not.
         result: Result<Box<Connected>, String>,
+        settled: oneshot::Sender<()>,
     },
     Sent {
         thread_id: ThreadId,
@@ -206,10 +207,28 @@ pub(super) enum Done {
     },
 }
 
-pub(super) enum UpdateHold {
-    Open,
-    Closing(Reply<()>),
-    Held,
+pub(super) enum ProviderLifecycle {
+    Running,
+    ClosingForUpdate { waiter: Reply<()> },
+    HeldForUpdate,
+    Parked { reason: String },
+}
+
+impl ProviderLifecycle {
+    pub(super) fn check_not_parked(&self) -> Result<(), ProviderError> {
+        match self {
+            Self::Parked { reason } => Err(ProviderError::Unavailable(reason.clone())),
+            Self::Running | Self::ClosingForUpdate { .. } | Self::HeldForUpdate => Ok(()),
+        }
+    }
+
+    pub(super) fn is_running(&self) -> bool {
+        matches!(self, Self::Running)
+    }
+
+    pub(super) fn is_parked(&self) -> bool {
+        matches!(self, Self::Parked { .. })
+    }
 }
 
 pub(crate) struct Actor {
@@ -224,10 +243,7 @@ pub(crate) struct Actor {
     pub(super) signed_in: Option<String>,
     pub(super) limit_stops: mpsc::UnboundedSender<LimitStop>,
     pub(super) threads: HashMap<ThreadId, ThreadState>,
-    /// Set when a write failed: no CLI runs after that, because its work would go unrecorded (L2).
-    pub(super) parked: Option<String>,
-    /// Set while Claude Code's updater runs. No CLI starts, and queued messages wait.
-    pub(super) update_hold: UpdateHold,
+    pub(super) lifecycle: ProviderLifecycle,
     pub(super) retiring: tokio::task::JoinSet<()>,
     pub(super) done: mpsc::UnboundedSender<Done>,
     completions: mpsc::UnboundedReceiver<Done>,
@@ -254,8 +270,7 @@ impl Actor {
             signed_in: None,
             limit_stops,
             threads: HashMap::new(),
-            parked: None,
-            update_hold: UpdateHold::Open,
+            lifecycle: ProviderLifecycle::Running,
             retiring: tokio::task::JoinSet::new(),
             done,
             completions,
@@ -284,7 +299,7 @@ impl Actor {
                 Some(done) = self.completions.recv() => self.on_done(done).await,
                 Some(closed) = self.retiring.join_next(), if !self.retiring.is_empty() => {
                     closed.expect("Claude session close task panicked");
-                    self.release_updater_when_idle();
+                    self.release_updater_when_idle().await;
                 }
                 Some(event) = self.incoming.recv() => self.on_event(event).await,
                 _ = idle_check.tick() => self.close_sessions_idle_for(self.settings.idle_close),
@@ -312,7 +327,11 @@ impl Actor {
                 epoch,
                 config,
                 result,
-            } => self.on_opened(thread_id, epoch, config, result).await,
+                settled,
+            } => {
+                self.on_opened(thread_id, epoch, config, result, settled)
+                    .await
+            }
             Done::Sent {
                 thread_id,
                 epoch,
@@ -363,6 +382,7 @@ impl Actor {
         F: FnOnce(&mut ThreadWrite<'_>) -> Result<T, StoreError> + Send + 'static,
         T: Send + 'static,
     {
+        self.running()?;
         match self.hub.write(thread_id.clone(), job).await {
             Ok(written) => Ok(written.value),
             Err(error) if error.is_refusal() => Err(ProviderError::Store(error)),
@@ -379,15 +399,32 @@ impl Actor {
     /// Messages in flight stay as they are; the next engine start settles them from the
     /// transcript (L1).
     fn park(&mut self, reason: String) {
-        if self.parked.is_some() {
+        if self.lifecycle.is_parked() {
             return;
+        }
+        let previous = std::mem::replace(
+            &mut self.lifecycle,
+            ProviderLifecycle::Parked {
+                reason: reason.clone(),
+            },
+        );
+        if let ProviderLifecycle::ClosingForUpdate { waiter } = previous {
+            let _ = waiter.send(Err(ProviderError::Unavailable(reason.clone())));
         }
         for thread in self.threads.values_mut() {
             thread.epoch += 1;
             thread.restarts.cancel_timer();
-            if let Session::Open(open) = std::mem::replace(&mut thread.session, Session::Closed) {
-                self.retiring
-                    .spawn(async move { open.claude.close().await });
+            match std::mem::replace(&mut thread.session, Session::Closed) {
+                Session::Open(open) => {
+                    self.retiring
+                        .spawn(async move { open.claude.close().await });
+                }
+                Session::Opening { settled } => {
+                    self.retiring.spawn(async move {
+                        let _ = settled.await;
+                    });
+                }
+                Session::Closed => {}
             }
             thread.pending.clear();
             thread.run = None;
@@ -399,15 +436,11 @@ impl Actor {
                 let _ = waiter.send(Err(ProviderError::Unavailable(reason.clone())));
             }
         }
-        self.parked = Some(reason);
     }
 
     /// The error that refuses work while the provider is parked.
     pub(super) fn running(&self) -> Result<(), ProviderError> {
-        match &self.parked {
-            Some(reason) => Err(ProviderError::Unavailable(reason.clone())),
-            None => Ok(()),
-        }
+        self.lifecycle.check_not_parked()
     }
 
     async fn shutdown(&mut self) {
@@ -419,13 +452,320 @@ impl Actor {
         for thread in self.threads.values_mut() {
             thread.epoch += 1;
             thread.restarts.cancel_timer();
-            if let Session::Open(open) = std::mem::replace(&mut thread.session, Session::Closed) {
-                self.retiring
-                    .spawn(async move { open.claude.close().await });
+            match std::mem::replace(&mut thread.session, Session::Closed) {
+                Session::Open(open) => {
+                    self.retiring
+                        .spawn(async move { open.claude.close().await });
+                }
+                Session::Opening { settled } => {
+                    self.retiring.spawn(async move {
+                        let _ = settled.await;
+                    });
+                }
+                Session::Closed => {}
+            }
+        }
+        self.completions.close();
+        while let Ok(done) = self.completions.try_recv() {
+            if let Done::Opened {
+                result: Ok(connected),
+                settled,
+                ..
+            } = done
+            {
+                self.retiring.spawn(async move {
+                    connected.claude.close().await;
+                    drop(settled);
+                });
             }
         }
         while let Some(closed) = self.retiring.join_next().await {
             closed.expect("Claude session close task panicked");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use kratos_protocol::{CreateThread, CreateWorkspace, ThreadId, ThreadSettings};
+    use kratos_store::{NewPlace, Store};
+    use serde_json::json;
+    use tokio::sync::{mpsc, oneshot};
+
+    use super::*;
+    use crate::providers::claude::ClaudeSettings;
+    use crate::providers::claude::release::Updating;
+    use crate::providers::codex::ProtectedFolders;
+    use crate::store_thread;
+
+    struct TestActorEnv {
+        _root: tempfile::TempDir,
+        thread_id: ThreadId,
+        actor: Actor,
+        _stops: mpsc::UnboundedReceiver<LimitStop>,
+    }
+
+    fn test_settings(root: &Path, exit_delay: Duration) -> ClaudeSettings {
+        let feed = root.join("feed");
+        std::fs::create_dir_all(&feed).unwrap();
+        let feed_url = format!(
+            "file:///{}",
+            feed.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        );
+        let env_set: Vec<(OsString, OsString)> = vec![
+            ("FAKE_CLAUDE_LOG".into(), root.join("fake.log").into()),
+            ("FAKE_CLAUDE_RELEASE".into(), root.join("release").into()),
+            ("FAKE_CLAUDE_UPDATE_TO".into(), "2.1.400".into()),
+            ("FAKE_CLAUDE_INSTALL".into(), "native".into()),
+            (
+                "FAKE_CLAUDE_EXIT_DELAY_MS".into(),
+                exit_delay.as_millis().to_string().into(),
+            ),
+        ];
+        ClaudeSettings {
+            protected: ProtectedFolders::new(
+                root.join("kratos"),
+                Some(root.join("home/.codex")),
+                Some(root.join("home")),
+            ),
+            program: fake_agents::executable("fake-claude"),
+            release_feed: feed_url,
+            claude_home: root.join("home"),
+            env_set,
+            stop_timeout: Duration::from_secs(5),
+            idle_close: Duration::from_secs(30 * 60),
+            report_turn_wait: Duration::from_secs(10),
+            control_timeout: Duration::from_secs(10),
+            max_line_bytes: kratos_claude_client::MAX_LINE_BYTES,
+            restart_wait: Duration::from_millis(1),
+            max_restarts: 5,
+        }
+    }
+
+    fn setup_actor(exit_delay: Duration) -> TestActorEnv {
+        #[cfg(windows)]
+        kratos_process::contain_current_process().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut store = Store::open(&root.path().join("kratos")).unwrap();
+        let workspace: CreateWorkspace =
+            serde_json::from_value(json!({ "name": "project", "path": folder })).unwrap();
+        let workspace = store.create_workspace(&workspace).unwrap();
+        let mut request: CreateThread = serde_json::from_value(
+            json!({ "workspaceId": workspace.id, "title": "chat", "provider": "claude" }),
+        )
+        .unwrap();
+        request.settings = Some(ThreadSettings::default());
+        let thread_id = store
+            .create_thread(
+                &request,
+                &NewPlace::ProjectFolder {
+                    folder: workspace.path,
+                },
+            )
+            .unwrap()
+            .id;
+        let (store_thread, jobs) = store_thread::channel();
+        std::thread::spawn(move || jobs.run(store));
+        let hub = Hub::new(store_thread.clone());
+        let (limit_stops, stops) = mpsc::unbounded_channel();
+        let actor = Actor::new(
+            test_settings(root.path(), exit_delay),
+            hub,
+            store_thread,
+            UsageTracker::default(),
+            limit_stops,
+        );
+        TestActorEnv {
+            _root: root,
+            thread_id,
+            actor,
+            _stops: stops,
+        }
+    }
+
+    #[tokio::test]
+    async fn end_update_hold_while_closing_does_not_drop_the_hold_waiter() {
+        let mut env = setup_actor(Duration::ZERO);
+        let (unblock_retiring, retiring_done) = oneshot::channel::<()>();
+        env.actor.retiring.spawn(async move {
+            let _ = retiring_done.await;
+        });
+        let (hold_reply, mut hold_rx) = oneshot::channel();
+        env.actor.hold_for_update(hold_reply).await;
+        assert!(matches!(
+            hold_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+
+        let (end_reply, end_rx) = oneshot::channel();
+        env.actor
+            .on_command(Command::EndUpdateHold { reply: end_reply })
+            .await;
+
+        assert!(
+            matches!(hold_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+            "EndUpdateHold while closing must not drop the HoldForUpdate waiter"
+        );
+        let end_result = end_rx.await.unwrap();
+        assert!(
+            matches!(end_result, Err(ProviderError::Conflict(_))),
+            "{end_result:?}"
+        );
+        let _ = unblock_retiring.send(());
+        env.actor.retiring.join_next().await.unwrap().unwrap();
+        env.actor.release_updater_when_idle().await;
+        assert!(matches!(hold_rx.await, Ok(Ok(()))));
+    }
+
+    #[tokio::test]
+    async fn parking_while_closing_for_update_answers_the_hold_waiter_with_the_park_error() {
+        let mut env = setup_actor(Duration::ZERO);
+        let (_keep_retiring, retiring_done) = oneshot::channel::<()>();
+        env.actor.retiring.spawn(async move {
+            let _ = retiring_done.await;
+        });
+        let (hold_reply, hold_rx) = oneshot::channel();
+        env.actor.hold_for_update(hold_reply).await;
+
+        env.actor.park("disk full".to_owned());
+
+        let result = tokio::time::timeout(Duration::from_secs(1), hold_rx)
+            .await
+            .expect("park must answer the waiting HoldForUpdate caller")
+            .expect("waiter must receive an explicit error, not channel drop");
+        assert!(
+            matches!(&result, Err(ProviderError::Unavailable(reason)) if reason.contains("disk full")),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn close_session_tracks_its_close_task_in_retiring() {
+        let mut env = setup_actor(Duration::from_millis(200));
+        env.actor.load(&env.thread_id).await.unwrap();
+        let config = SessionConfig::of(&env.actor.threads[&env.thread_id].settings);
+        env.actor
+            .open_session(&env.thread_id, config)
+            .await
+            .unwrap();
+        let done = env.actor.completions.recv().await.unwrap();
+        env.actor.on_done(done).await;
+        assert!(env.actor.retiring.is_empty());
+
+        env.actor.close_session(&env.thread_id, "test close");
+
+        assert!(
+            !env.actor.retiring.is_empty(),
+            "close_session must track its close handle in retiring"
+        );
+        env.actor.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn hold_for_update_waits_for_an_abandoned_opening_session() {
+        let mut env = setup_actor(Duration::from_millis(200));
+        env.actor.load(&env.thread_id).await.unwrap();
+        let config = SessionConfig::of(&env.actor.threads[&env.thread_id].settings);
+        env.actor
+            .open_session(&env.thread_id, config)
+            .await
+            .unwrap();
+
+        env.actor.retire_session(&env.thread_id);
+        let (hold_reply, mut hold_rx) = oneshot::channel();
+        env.actor.hold_for_update(hold_reply).await;
+
+        assert!(
+            matches!(hold_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+            "hold_for_update must wait until the abandoned opening session finishes and closes"
+        );
+        let done = env.actor.completions.recv().await.unwrap();
+        env.actor.on_done(done).await;
+        while let Some(closed) = env.actor.retiring.join_next().await {
+            closed.unwrap();
+            env.actor.release_updater_when_idle().await;
+        }
+        assert!(matches!(hold_rx.await, Ok(Ok(()))));
+    }
+
+    #[tokio::test]
+    async fn aborting_an_update_while_closing_sessions_releases_the_actor_hold() {
+        #[cfg(windows)]
+        kratos_process::contain_current_process().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut store = Store::open(&root.path().join("kratos")).unwrap();
+        let workspace: CreateWorkspace =
+            serde_json::from_value(json!({ "name": "project", "path": folder })).unwrap();
+        let workspace = store.create_workspace(&workspace).unwrap();
+        let mut request: CreateThread = serde_json::from_value(
+            json!({ "workspaceId": workspace.id, "title": "chat", "provider": "claude" }),
+        )
+        .unwrap();
+        request.settings = Some(ThreadSettings::default());
+        let thread_id = store
+            .create_thread(
+                &request,
+                &NewPlace::ProjectFolder {
+                    folder: workspace.path,
+                },
+            )
+            .unwrap()
+            .id;
+        let (store_thread, jobs) = store_thread::channel();
+        std::thread::spawn(move || jobs.run(store));
+        let hub = Hub::new(store_thread.clone());
+        let (limit_stops, _stops) = mpsc::unbounded_channel();
+        let provider = super::super::start(
+            test_settings(root.path(), Duration::from_millis(400)),
+            hub,
+            store_thread,
+            UsageTracker::default(),
+            limit_stops,
+        )
+        .await
+        .unwrap();
+        provider.slash_commands(thread_id.clone()).await.unwrap();
+
+        let provider_for_update = provider.clone();
+        let update_caller = tokio::spawn(async move { provider_for_update.update_cli().await });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        // Wait until HoldForUpdate has reached the actor and placed it in Closing.
+        loop {
+            if matches!(
+                provider.slash_commands(thread_id.clone()).await,
+                Err(ProviderError::Conflict(_))
+            ) {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        {
+            let updating = provider.release.updating.lock().unwrap();
+            let Updating::Preparing { task, .. } = &*updating else {
+                panic!("expected Preparing while sessions are closing");
+            };
+            task.abort();
+        }
+        let _ = update_caller.await;
+        // Let the retiring session finish closing after the aborted update.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+
+        let retry = provider.update_cli().await;
+        assert!(
+            retry.is_ok(),
+            "a later update must not stay blocked after an earlier update aborted: {retry:?}"
+        );
+        provider.shutdown().await;
     }
 }

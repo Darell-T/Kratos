@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use kratos_claude_client::{Claude, PermissionMode, SessionId};
 use kratos_protocol::{MessageId, ReportFormat, SlashCommand, ThreadSettings, Timestamp, TurnId};
+use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 
 use super::actor::Reply;
@@ -151,7 +152,7 @@ impl OpenSession {
 
 pub(super) enum Session {
     Closed,
-    Opening,
+    Opening { settled: oneshot::Receiver<()> },
     Open(Box<OpenSession>),
 }
 
@@ -312,7 +313,9 @@ impl ThreadState {
     }
 
     pub(super) fn is_busy(&self) -> bool {
-        !self.pending.is_empty() || self.run.is_some() || matches!(self.session, Session::Opening)
+        !self.pending.is_empty()
+            || self.run.is_some()
+            || matches!(self.session, Session::Opening { .. })
     }
 
     pub(super) fn runs_own_turn(&self) -> bool {
@@ -356,14 +359,14 @@ impl ThreadState {
     pub(super) fn open(&self) -> Option<&OpenSession> {
         match &self.session {
             Session::Open(open) => Some(open),
-            Session::Closed | Session::Opening => None,
+            Session::Closed | Session::Opening { .. } => None,
         }
     }
 
     pub(super) fn open_mut(&mut self) -> Option<&mut OpenSession> {
         match &mut self.session {
             Session::Open(open) => Some(open),
-            Session::Closed | Session::Opening => None,
+            Session::Closed | Session::Opening { .. } => None,
         }
     }
 }

@@ -75,14 +75,10 @@ impl Actor {
                 self.dispatch(&thread_id).await;
             }
             Command::RefreshOpenUsage { reply } => self.refresh_open_usage(reply),
-            Command::HoldForUpdate { reply } => self.hold_for_update(reply),
+            Command::HoldForUpdate { reply } => self.hold_for_update(reply).await,
             Command::EndUpdateHold { reply } => {
-                self.update_hold = super::actor::UpdateHold::Open;
-                let thread_ids: Vec<_> = self.threads.keys().cloned().collect();
-                for thread_id in thread_ids {
-                    self.dispatch(&thread_id).await;
-                }
-                let _ = reply.send(Ok(()));
+                let ended = self.end_update_hold().await;
+                let _ = reply.send(ended);
             }
             Command::WhenOpen { thread_id, waiter } => {
                 self.when_open(&thread_id, waiter).await;

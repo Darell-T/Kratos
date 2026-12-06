@@ -103,6 +103,7 @@ impl Actor {
         id: ApprovalId,
         decision: ApprovalDecision,
     ) -> Result<ApprovalOutcome, ProviderError> {
+        self.running()?;
         let Some(pending) = self.requests.approvals.remove(&id) else {
             let lookup = id.clone();
             return self
@@ -150,6 +151,7 @@ impl Actor {
         answers: BTreeMap<String, Vec<String>>,
         limit: Option<AccessLimit>,
     ) -> Result<QuestionOutcome, ProviderError> {
+        self.running()?;
         if let Some(pending) = self.requests.questions.get(&id)
             && limit.is_some_and(|limit| {
                 !limit.covers(self.threads[&pending.thread_id].turn_settings().access())

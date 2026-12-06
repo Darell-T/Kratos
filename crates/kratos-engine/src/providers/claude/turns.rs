@@ -27,7 +27,7 @@ impl Actor {
     /// is in flight, the queue is not paused, and a process with the right settings runs. Safe to
     /// call at any time; it does nothing otherwise.
     pub(super) async fn dispatch(&mut self, thread_id: &ThreadId) {
-        if self.parked.is_some() || !matches!(self.update_hold, super::actor::UpdateHold::Open) {
+        if !self.lifecycle.is_running() {
             return;
         }
         let Some(thread) = self.threads.get(thread_id) else {
@@ -283,6 +283,9 @@ impl Actor {
     }
 
     pub(super) async fn on_result(&mut self, thread_id: &ThreadId, result: TurnResult) {
+        if self.running().is_err() {
+            return;
+        }
         let Some(ended) = self
             .messages_for_result(thread_id, &result.message_ids)
             .await

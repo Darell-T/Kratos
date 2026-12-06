@@ -8,13 +8,18 @@ use std::time::{Duration, Instant};
 
 use kratos_claude_client::{Incoming, Launch, SessionId, SessionStart, SettingSource, connect};
 use kratos_protocol::{Provider, ThreadId};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
-use super::actor::{Actor, Connected, Done, Reply, SessionEvent};
+use super::actor::{Actor, Connected, Done, ProviderLifecycle, Reply, SessionEvent};
 use super::threads::{OpenSession, Session, SessionConfig, Start, ThreadState, Waiter};
 use super::{ClaudeSettings, ProviderError, hooks, permissions, release, wire};
 
 const DISALLOWED_TOOLS: [&str; 1] = ["Monitor"];
+
+enum TakenSession {
+    Open(OpenSession),
+    Opening(oneshot::Receiver<()>),
+}
 
 impl Actor {
     /// The thread's state, read from the store the first time the actor sees the thread.
@@ -89,13 +94,17 @@ impl Actor {
             }
         };
         thread.epoch += 1;
-        thread.session = Session::Opening;
+        let (settled_tx, settled_rx) = oneshot::channel();
+        thread.session = Session::Opening {
+            settled: settled_rx,
+        };
         let epoch = thread.epoch;
         let thread_id = thread_id.clone();
         let report_format = config.report_format.clone();
         let program = self.settings.program.clone();
         let env_set = self.settings.env_set.clone();
-        self.spawn(async move {
+        let done = self.done.clone();
+        tokio::spawn(async move {
             let result = match release::supported(&program, &env_set).await {
                 Err(why) => Err(why),
                 Ok(()) => connect(
@@ -106,7 +115,7 @@ impl Actor {
                 .await
                 .map_err(|error| error.to_string()),
             };
-            Done::Opened {
+            let completion = Done::Opened {
                 thread_id,
                 epoch,
                 config,
@@ -117,6 +126,16 @@ impl Actor {
                         initialized,
                     })
                 }),
+                settled: settled_tx,
+            };
+            if let Err(mpsc::error::SendError(Done::Opened {
+                result: Ok(connected),
+                settled,
+                ..
+            })) = done.send(completion)
+            {
+                connected.claude.close().await;
+                drop(settled);
             }
         });
         Ok(())
@@ -125,17 +144,20 @@ impl Actor {
     /// Runs `waiter` once the thread's CLI is up, starting one when none runs. A CLI that cannot
     /// start answers the waiter with why.
     pub(super) async fn when_open(&mut self, thread_id: &ThreadId, waiter: Waiter) {
-        if !matches!(self.update_hold, super::actor::UpdateHold::Open) {
-            waiter.reject(ProviderError::Conflict(
-                "Claude Code is updating. Ask again once it finishes".to_owned(),
-            ));
-            return;
+        match &self.lifecycle {
+            ProviderLifecycle::Running => {}
+            ProviderLifecycle::ClosingForUpdate { .. } | ProviderLifecycle::HeldForUpdate => {
+                waiter.reject(ProviderError::Conflict(
+                    "Claude Code is updating. Ask again once it finishes".to_owned(),
+                ));
+                return;
+            }
+            ProviderLifecycle::Parked { reason } => {
+                waiter.reject(ProviderError::Unavailable(reason.clone()));
+                return;
+            }
         }
-        let ready = match self.running() {
-            Ok(()) => self.load(thread_id).await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = ready {
+        if let Err(error) = self.load(thread_id).await {
             waiter.reject(error);
             return;
         }
@@ -148,7 +170,7 @@ impl Actor {
                 open.last_active = Instant::now();
                 self.serve(thread_id, waiter);
             }
-            Session::Opening => thread.waiters.push(waiter),
+            Session::Opening { .. } => thread.waiters.push(waiter),
             Session::Closed => {
                 thread.waiters.push(waiter);
                 let config = SessionConfig::of(&thread.settings);
@@ -213,17 +235,21 @@ impl Actor {
         epoch: u64,
         config: SessionConfig,
         result: Result<Box<Connected>, String>,
+        settled: oneshot::Sender<()>,
     ) {
         let waiting = self.threads.get(&thread_id).is_some_and(|thread| {
-            thread.epoch == epoch && matches!(thread.session, Session::Opening)
+            thread.epoch == epoch && matches!(thread.session, Session::Opening { .. })
         });
         if !waiting {
             if let Ok(connected) = result {
-                self.retiring
-                    .spawn(async move { connected.claude.close().await });
+                self.retiring.spawn(async move {
+                    connected.claude.close().await;
+                    drop(settled);
+                });
             }
             return;
         }
+        drop(settled);
         match result {
             Ok(connected) => {
                 let Connected {
@@ -279,41 +305,64 @@ impl Actor {
     /// Ends the thread's CLI while it is idle, so the next message starts one with the settings
     /// then in force. Its exit is not heard.
     pub(super) fn retire_session(&mut self, thread_id: &ThreadId) {
-        if let Some(open) = self.take_session(thread_id) {
-            self.retiring
-                .spawn(async move { open.claude.close().await });
+        match self.take_session(thread_id) {
+            Some(TakenSession::Open(open)) => {
+                self.retiring
+                    .spawn(async move { open.claude.close().await });
+            }
+            Some(TakenSession::Opening(settled)) => {
+                self.retiring.spawn(async move {
+                    let _ = settled.await;
+                });
+            }
+            None => {}
         }
     }
 
     /// Ends an archived thread's CLI and answers once it exited, so no process holds the thread's
     /// folder. Nothing starts it again: the store refuses an archived thread's messages.
     pub(super) fn close_archived(&mut self, thread_id: &ThreadId, reply: Reply<()>) {
-        let open = self.take_session(thread_id);
+        let taken = self.take_session(thread_id);
         self.retiring.spawn(async move {
-            if let Some(open) = open {
-                open.claude.close().await;
+            match taken {
+                Some(TakenSession::Open(open)) => open.claude.close().await,
+                Some(TakenSession::Opening(settled)) => {
+                    let _ = settled.await;
+                }
+                None => {}
             }
             let _ = reply.send(Ok(()));
         });
     }
 
     /// Takes the thread's CLI out of its state, so its exit is not heard.
-    fn take_session(&mut self, thread_id: &ThreadId) -> Option<OpenSession> {
+    fn take_session(&mut self, thread_id: &ThreadId) -> Option<TakenSession> {
         let thread = self.threads.get_mut(thread_id)?;
         thread.epoch += 1;
         match std::mem::replace(&mut thread.session, Session::Closed) {
-            Session::Open(open) => Some(*open),
-            Session::Closed | Session::Opening => None,
+            Session::Open(open) => Some(TakenSession::Open(*open)),
+            Session::Opening { settled } => Some(TakenSession::Opening(settled)),
+            Session::Closed => None,
         }
     }
 
     /// The native updater replaces files the CLI may still have open.
-    pub(super) fn hold_for_update(&mut self, reply: Reply<()>) {
-        if !matches!(self.update_hold, super::actor::UpdateHold::Open) {
-            let _ = reply.send(Err(ProviderError::Conflict(
-                "Claude Code is already updating".to_owned(),
-            )));
+    pub(super) async fn hold_for_update(&mut self, reply: Reply<()>) {
+        if reply.is_closed() {
             return;
+        }
+        match &self.lifecycle {
+            ProviderLifecycle::Running => {}
+            ProviderLifecycle::Parked { reason } => {
+                let _ = reply.send(Err(ProviderError::Unavailable(reason.clone())));
+                return;
+            }
+            ProviderLifecycle::ClosingForUpdate { .. } | ProviderLifecycle::HeldForUpdate => {
+                let _ = reply.send(Err(ProviderError::Conflict(
+                    "Claude Code is already updating".to_owned(),
+                )));
+                return;
+            }
         }
         if self.threads.values().any(ThreadState::is_busy_or_stopping) {
             let _ = reply.send(Err(ProviderError::Conflict(
@@ -334,21 +383,54 @@ impl Actor {
             )));
             return;
         }
-        self.update_hold = super::actor::UpdateHold::Closing(reply);
+        self.lifecycle = ProviderLifecycle::ClosingForUpdate { waiter: reply };
         for thread_id in self.threads.keys().cloned().collect::<Vec<_>>() {
             self.retire_session(&thread_id);
         }
-        self.release_updater_when_idle();
+        self.release_updater_when_idle().await;
     }
 
-    pub(super) fn release_updater_when_idle(&mut self) {
-        use super::actor::UpdateHold;
-        if self.retiring.is_empty()
-            && matches!(self.update_hold, UpdateHold::Closing(_))
-            && let UpdateHold::Closing(reply) =
-                std::mem::replace(&mut self.update_hold, UpdateHold::Held)
+    pub(super) async fn release_updater_when_idle(&mut self) {
+        if !self.retiring.is_empty()
+            || !matches!(self.lifecycle, ProviderLifecycle::ClosingForUpdate { .. })
         {
-            let _ = reply.send(Ok(()));
+            return;
+        }
+        let ProviderLifecycle::ClosingForUpdate { waiter } =
+            std::mem::replace(&mut self.lifecycle, ProviderLifecycle::HeldForUpdate)
+        else {
+            return;
+        };
+        if waiter.send(Ok(())).is_err() {
+            self.lifecycle = ProviderLifecycle::Running;
+            self.dispatch_all().await;
+        }
+    }
+
+    pub(super) async fn end_update_hold(&mut self) -> Result<(), ProviderError> {
+        match &self.lifecycle {
+            ProviderLifecycle::HeldForUpdate => {
+                self.lifecycle = ProviderLifecycle::Running;
+                self.dispatch_all().await;
+                Ok(())
+            }
+            ProviderLifecycle::ClosingForUpdate { waiter } if waiter.is_closed() => {
+                self.lifecycle = ProviderLifecycle::Running;
+                self.dispatch_all().await;
+                Ok(())
+            }
+            ProviderLifecycle::ClosingForUpdate { .. } => Err(ProviderError::Conflict(
+                "Claude Code is still closing sessions for an update".to_owned(),
+            )),
+            ProviderLifecycle::Running => Ok(()),
+            ProviderLifecycle::Parked { reason } => Err(ProviderError::Unavailable(reason.clone())),
+        }
+    }
+
+    async fn dispatch_all(&mut self) {
+        let thread_ids: Vec<_> = self.threads.keys().cloned().collect();
+        for thread_id in thread_ids {
+            self.dispatch(&thread_id).await;
         }
     }
 
@@ -381,7 +463,7 @@ impl Actor {
         eprintln!("closing Claude for thread {thread_id}: {reason}");
         let claude = open.claude.clone();
         thread.close_reason = Some(reason.to_owned());
-        tokio::spawn(async move { claude.close().await });
+        self.retiring.spawn(async move { claude.close().await });
     }
 }
 
