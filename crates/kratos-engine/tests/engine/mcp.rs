@@ -1121,3 +1121,225 @@ fn a_thread_below_full_access_stops_and_answers_threads_only_in_its_own_workspac
         std::thread::yield_now();
     }
 }
+
+#[test]
+fn an_archived_thread_cannot_act_through_kratos_thread_header() {
+    let home = tempfile::tempdir().unwrap();
+    let missing_claude = home.path().join("no-claude-here");
+    let engine = RunningEngine::start_with_claude(home.path(), &missing_claude);
+    let client = engine.client();
+    let own = workspace(&engine);
+    let archived = thread(&engine, &own, Provider::Codex, Permission::FullAccess);
+    let archived_claude = client
+        .create_thread(&CreateThread {
+            workspace_id: own.clone(),
+            title: RequiredText::new("archived-claude").unwrap(),
+            provider: Provider::Claude,
+            settings: None,
+            place: None,
+        })
+        .unwrap();
+    let worker = thread(&engine, &own, Provider::Codex, Permission::AskMe);
+
+    for target in [&archived, &archived_claude] {
+        let reply = client
+            .post(&format!("/api/threads/{}/archive", target.id), &json!({}))
+            .unwrap();
+        assert_eq!(reply.status, 200, "{}", reply.body);
+    }
+
+    let worker_path = format!("/api/threads/{}", worker.id);
+    client
+        .post(
+            &format!("{worker_path}/messages"),
+            &json!({ "text": "work" }),
+        )
+        .unwrap();
+    engine.start_turn();
+    engine.fake_codex_request(codex_control::ask(
+        Some("ask-archived".into()),
+        "item/commandExecution/requestApproval",
+        json!({ "threadId": "thread-A", "turnId": "turn-1", "itemId": "c1", "startedAtMs": 0,
+                "command": "rm -rf build" }),
+    ));
+    engine.fake_codex_request(codex_control::ask(
+        Some("question-archived".into()),
+        "item/tool/requestUserInput",
+        json!({ "threadId": "thread-A", "turnId": "turn-1", "itemId": "q1", "isBlocking": false,
+                "questions": [{ "id": "color", "header": "Color", "question": "Which color?",
+                                "options": [{ "label": "Red", "description": "Red" }] }] }),
+    ));
+    let deadline = Instant::now() + WAIT;
+    let (approval, question) = loop {
+        let details = client.get(&worker_path).unwrap().body;
+        if let (Some(approval), Some(question)) = (
+            details["approvals"][0]["id"].as_str(),
+            details["questions"][0]["id"].as_str(),
+        ) {
+            break (approval.to_owned(), question.to_owned());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "requests did not arrive: {details}"
+        );
+        std::thread::yield_now();
+    };
+
+    let create_body = json!({
+        "workspaceId": own,
+        "title": "from-archived",
+        "provider": "codex",
+    });
+    for (method, path, body) in [
+        ("POST", "/api/threads".to_owned(), Some(create_body)),
+        (
+            "POST",
+            format!("{worker_path}/messages"),
+            Some(json!({ "text": "from archived" })),
+        ),
+        ("POST", format!("{worker_path}/stop"), Some(json!({}))),
+        (
+            "POST",
+            format!("/api/approvals/{approval}"),
+            Some(json!({ "decision": "accept" })),
+        ),
+        (
+            "POST",
+            format!("/api/questions/{question}"),
+            Some(json!({ "answers": { "color": ["Red"] } })),
+        ),
+        ("GET", format!("/api/threads/{}", archived.id), None),
+    ] {
+        let mut request =
+            ApiRequest::new(method, &path).header(ACTING_THREAD_HEADER, archived.id.as_str());
+        if let Some(body) = body {
+            request = request
+                .header("Content-Type", "application/json")
+                .body(body.to_string().into_bytes());
+        }
+        let reply = client.send(&request).unwrap();
+        let error = reply.body["error"].as_str().unwrap_or_default();
+        assert!(
+            reply.status == 409 && error.contains("archived"),
+            "{method} {path}: {} {}",
+            reply.status,
+            reply.body
+        );
+    }
+
+    let other_read = client
+        .send(
+            &ApiRequest::new("GET", &worker_path)
+                .header(ACTING_THREAD_HEADER, archived.id.as_str()),
+        )
+        .unwrap();
+    assert_eq!(other_read.status, 200, "{}", other_read.body);
+
+    // An archived Claude thread with no Claude binary must fail 409 before touching the provider.
+    let claude_request = ApiRequest::new("POST", "/api/threads")
+        .header(ACTING_THREAD_HEADER, archived_claude.id.as_str())
+        .header("Content-Type", "application/json")
+        .body(
+            json!({
+                "workspaceId": own,
+                "title": "from-archived-claude",
+                "provider": "codex",
+            })
+            .to_string()
+            .into_bytes(),
+        );
+    let claude_reply = client.send(&claude_request).unwrap();
+    let claude_error = claude_reply.body["error"].as_str().unwrap_or_default();
+    assert!(
+        claude_reply.status == 409 && claude_error.contains("archived"),
+        "archived claude thread: {} {}",
+        claude_reply.status,
+        claude_reply.body
+    );
+
+    let details = client.get(&worker_path).unwrap().body;
+    assert_eq!(details["approvals"][0]["id"], approval);
+    assert_eq!(details["questions"][0]["id"], question);
+    assert_eq!(details["queue"], json!([]));
+    let threads = client
+        .get(&format!("/api/threads?workspaceId={}", own.as_str()))
+        .unwrap()
+        .body;
+    assert_eq!(threads.as_array().map(Vec::len), Some(3), "{threads}");
+}
+
+#[test]
+fn unknown_approval_or_question_answers_404_without_falling_back_to_codex_and_self_question_is_forbidden()
+ {
+    let home = tempfile::tempdir().unwrap();
+    let missing_codex = home.path().join("no-codex-here");
+    let engine = RunningEngine::start_with_codex(home.path(), &missing_codex);
+    let client = engine.client();
+    let own = workspace(&engine);
+    let claude_thread = thread(&engine, &own, Provider::Claude, Permission::FullAccess);
+
+    for (path, body) in [
+        ("/api/approvals/nope", json!({ "decision": "accept" })),
+        (
+            "/api/questions/nope",
+            json!({ "answers": { "color": ["Red"] } }),
+        ),
+    ] {
+        let user_reply = client.post(path, &body).unwrap();
+        assert_eq!(user_reply.status, 404, "user {path}: {}", user_reply.body);
+
+        let agent_request = ApiRequest::new("POST", path)
+            .header(ACTING_THREAD_HEADER, claude_thread.id.as_str())
+            .header("Content-Type", "application/json")
+            .body(body.to_string().into_bytes());
+        let agent_reply = client.send(&agent_request).unwrap();
+        assert_eq!(
+            agent_reply.status, 404,
+            "agent {path}: {}",
+            agent_reply.body
+        );
+    }
+
+    let codex_home = tempfile::tempdir().unwrap();
+    let codex_engine = RunningEngine::start(codex_home.path());
+    let codex_client = codex_engine.client();
+    let codex_workspace = workspace(&codex_engine);
+    let owner = thread(
+        &codex_engine,
+        &codex_workspace,
+        Provider::Codex,
+        Permission::FullAccess,
+    );
+    let owner_path = format!("/api/threads/{}", owner.id);
+    codex_client
+        .post(&format!("{owner_path}/messages"), &json!({ "text": "ask" }))
+        .unwrap();
+    codex_engine.start_turn();
+    codex_engine.fake_codex_request(codex_control::ask(
+        Some("self-question".into()),
+        "item/tool/requestUserInput",
+        json!({ "threadId": "thread-A", "turnId": "turn-1", "itemId": "q1", "isBlocking": false,
+                "questions": [{ "id": "color", "header": "Color", "question": "Which color?",
+                                "options": [{ "label": "Red", "description": "Red" }] }] }),
+    ));
+    let deadline = Instant::now() + WAIT;
+    let question = loop {
+        let details = codex_client.get(&owner_path).unwrap().body;
+        if let Some(id) = details["questions"][0]["id"].as_str() {
+            break id.to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "question did not arrive: {details}"
+        );
+        std::thread::yield_now();
+    };
+    let (self_answer, refused) = Mcp::start(&codex_engine, &owner).tool(
+        "answer_question",
+        json!({ "questionId": question, "answers": { "color": ["Red"] } }),
+    );
+    assert!(
+        refused && self_answer.to_string().contains("your own thread"),
+        "{self_answer}"
+    );
+}

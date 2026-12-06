@@ -14,7 +14,7 @@ use kratos_protocol::{
 };
 use kratos_store::NewPlace;
 
-use super::acting::Acting;
+use super::acting::{AuthorizedThreadCreation, RequestActor};
 use super::json::read_json;
 use super::{ApiError, ServerState, ThreadPath, json_reply, path};
 use crate::hub::PAGE_BYTES;
@@ -43,16 +43,18 @@ pub(super) async fn create_thread(
     body: Body,
 ) -> Result<Response, ApiError> {
     let request: CreateThread = read_json(body).await?;
-    let acting = Acting::of(&state, &headers).await?;
-    if let Some(acting) = &acting {
-        acting.check_workspace_access(&request.workspace_id)?;
-        acting.may_create(&request.settings_or_default())?;
-    }
+    let creation = RequestActor::from_headers(&state, &headers)
+        .await?
+        .authorize_thread_creation(
+            &request.workspace_id,
+            &request.settings_or_default(),
+            request.place.clone(),
+        )?;
     if let Some(settings) = &request.settings {
         let agent = state.agent_of(request.provider)?;
         agent.check_settings(settings.clone()).await?;
     }
-    let place = prepare_place(&state, &request, acting.as_ref()).await?;
+    let place = prepare_place(&state, &request, creation).await?;
     // A worktree made for a thread whose insert then fails stays reserved, and the next start's
     // sweep removes it.
     let thread = state
@@ -66,12 +68,9 @@ pub(super) async fn create_thread(
 async fn prepare_place(
     state: &ServerState,
     request: &CreateThread,
-    acting: Option<&Acting>,
+    creation: AuthorizedThreadCreation,
 ) -> Result<NewPlace, ApiError> {
-    let place = match acting {
-        Some(acting) => acting.place_for(&request.workspace_id, request.place.clone())?,
-        None => request.place.clone().unwrap_or_default(),
-    };
+    let place = creation.into_place()?;
     let workspace_id = request.workspace_id.clone();
     let workspace = state
         .store
@@ -131,14 +130,14 @@ pub(super) async fn thread_details(
     id: ThreadPath,
 ) -> Result<Response, ApiError> {
     let thread_id = path(id)?;
-    let access = if headers
+    let reads_itself = headers
         .get(ACTING_THREAD_HEADER)
         .and_then(|value| value.to_str().ok())
-        == Some(thread_id.as_str())
-    {
-        Acting::of(&state, &headers)
+        == Some(thread_id.as_str());
+    let access = if reads_itself {
+        RequestActor::from_headers(&state, &headers)
             .await?
-            .map(|acting| acting.access)
+            .access_when_reading_itself(&thread_id)
     } else {
         None
     };

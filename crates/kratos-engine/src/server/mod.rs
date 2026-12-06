@@ -163,7 +163,7 @@ async fn normalize_http_api_path(mut request: Request, next: Next) -> Response {
 
 /// The routes Kratos's tools call for a thread's agent, and the only ones a request naming a
 /// thread reaches. Opening a route to agents means moving it here, and its handler must then apply
-/// `Acting`'s rules. The reads need none, since an agent may read every thread.
+/// `RequestActor`'s rules. The reads need none, since an agent may read every thread.
 fn agent_routes() -> Router<ServerState> {
     Router::new()
         .route(WORKSPACES, get(workspaces::list_workspaces))

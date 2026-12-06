@@ -10,17 +10,17 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use kratos_protocol::{
-    AnswerQuestion, ApprovalId, ContinuationId, DecideApproval, MessageId, MessageOrigin,
-    QuestionId, QueueFull, SendMessage, ThreadId, ThreadSettings,
+    AnswerQuestion, ApprovalId, ContinuationId, DecideApproval, MessageId, QuestionId, QueueFull,
+    SendMessage, ThreadSettings,
 };
 use uuid::Uuid;
 
-use super::acting::Acting;
+use super::acting::RequestActor;
 use super::json::read_json;
 use super::threads::details;
 use super::{ApiError, MessagePath, ServerState, ThreadPath, json_reply, path};
 use crate::providers::claude::ClaudeProvider;
-use crate::providers::{Agent, MAX_PENDING_MESSAGES, Sent};
+use crate::providers::{MAX_PENDING_MESSAGES, Sent};
 
 /// How long `GET /api/usage` waits for each provider's fresh read before it answers with what it
 /// knows.
@@ -39,32 +39,14 @@ pub(super) async fn post_message(
     body: Body,
 ) -> Result<Response, ApiError> {
     let thread_id = path(id)?;
-    let agent = state.agent(&thread_id).await?;
-    let acting = Acting::of(&state, &headers).await?;
-    if let Some(acting) = &acting {
-        acting.reaches(&state, &thread_id).await?;
-    }
-    send_to_agent(&agent, acting, thread_id, body).await
-}
-
-async fn send_to_agent(
-    agent: &Agent<'_>,
-    acting: Option<Acting>,
-    thread_id: ThreadId,
-    body: Body,
-) -> Result<Response, ApiError> {
-    let origin = match acting {
-        None => MessageOrigin::User,
-        Some(acting) => {
-            acting.not_on_itself(&thread_id)?;
-            acting.origin()
-        }
-    };
+    let target_thread = state.active_provider_thread(&thread_id).await?;
+    let agent = state.agent_of(target_thread.thread.provider)?;
+    let target = RequestActor::from_headers(&state, &headers)
+        .await?
+        .authorize_target_thread(target_thread)?;
     let SendMessage { message_id, input } = read_json(body).await?;
     let message_id = message_id.unwrap_or_else(|| MessageId::new(Uuid::new_v4().to_string()));
-    Ok(sent_reply(
-        agent.send(thread_id, message_id, input, origin).await?,
-    ))
+    Ok(sent_reply(agent.send(target, message_id, input).await?))
 }
 
 fn sent_reply(sent: Sent) -> Response {
@@ -150,15 +132,11 @@ pub(super) async fn stop(
     id: ThreadPath,
 ) -> Result<Response, ApiError> {
     let thread_id = path(id)?;
-    if let Some(acting) = Acting::of(&state, &headers).await? {
-        acting.not_on_itself(&thread_id)?;
-        acting.reaches(&state, &thread_id).await?;
-    }
-    state
-        .agent(&thread_id)
-        .await?
-        .stop(thread_id.clone())
-        .await?;
+    let actor = RequestActor::from_headers(&state, &headers).await?;
+    let target_thread = state.provider_thread(&thread_id).await?;
+    let target = actor.authorize_target_thread(target_thread)?;
+    let agent = state.agent_of(target.provider())?;
+    agent.stop(target).await?;
     details(&state, thread_id, None).await
 }
 
@@ -211,20 +189,13 @@ pub(super) async fn decide(
     body: Body,
 ) -> Result<Response, ApiError> {
     let approval_id = path(id)?;
-    if let Some(acting) = Acting::of(&state, &headers).await? {
-        acting.may_decide()?;
-        let lookup = approval_id.clone();
-        let stored = state
-            .store
-            .call(move |store| store.approval(&lookup))
-            .await?;
-        if let Some(stored) = stored {
-            acting.not_on_itself(&stored.thread_id)?;
-        }
-    }
-    let agent = state.approval_agent(&approval_id).await?;
+    let authorized = RequestActor::from_headers(&state, &headers)
+        .await?
+        .authorize_approval_decision(&state, approval_id)
+        .await?;
+    let agent = state.agent_of(authorized.provider())?;
     let DecideApproval { decision } = read_json(body).await?;
-    let outcome = agent.decide(approval_id, decision).await?;
+    let outcome = agent.decide(authorized, decision).await?;
     Ok(json_reply(StatusCode::OK, &outcome))
 }
 
@@ -237,23 +208,13 @@ pub(super) async fn answer(
     body: Body,
 ) -> Result<Response, ApiError> {
     let question_id = path(id)?;
-    let acting = Acting::of(&state, &headers).await?;
-    if let Some(acting) = &acting {
-        let lookup = question_id.clone();
-        let stored = state
-            .store
-            .call(move |store| store.question(&lookup))
-            .await?;
-        if let Some(stored) = stored {
-            acting.not_on_itself(&stored.thread_id)?;
-            acting.reaches(&state, &stored.thread_id).await?;
-        }
-    }
-    let agent = state.question_agent(&question_id).await?;
-    let AnswerQuestion { answers } = read_json(body).await?;
-    let outcome = agent
-        .answer(question_id, answers, acting.map(|acting| acting.access))
+    let authorized = RequestActor::from_headers(&state, &headers)
+        .await?
+        .authorize_question_answer(&state, question_id)
         .await?;
+    let agent = state.agent_of(authorized.provider())?;
+    let AnswerQuestion { answers } = read_json(body).await?;
+    let outcome = agent.answer(authorized, answers).await?;
     Ok(json_reply(StatusCode::OK, &outcome))
 }
 
