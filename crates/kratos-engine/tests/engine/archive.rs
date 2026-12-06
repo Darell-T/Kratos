@@ -8,9 +8,9 @@ use kratos_api_client::Client;
 use kratos_engine::worktrees::lock_reason;
 use kratos_protocol::{
     ArchiveThread, ArchivedThread, Cleanup, CreatePullRequest, LeftFiles, Ownership, PlaceRequest,
-    ProjectWorktree, RequiredText, Thread, ThreadDetails, Workspace, routes,
+    ProjectWorktree, RequiredText, Thread, ThreadDetails, Workspace, WorktreeId, routes,
 };
-use kratos_store::{Checkout, Store};
+use kratos_store::{Store, WorktreeReservation};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -965,21 +965,147 @@ fn the_next_engine_removes_a_clean_checkout_no_thread_took_and_keeps_one_with_fi
     assert!(dirty.join("notes.txt").exists());
 }
 
-/// Reserves a worktree named `name`, as an engine does before it makes one, and has git make it.
-fn reserve_and_check_out(store: &Store, repository: &Path, name: &str) -> std::path::PathBuf {
+#[test]
+fn the_next_engine_removes_a_checkout_it_made_but_stopped_before_locking() {
+    // Catches a checkout git finished for a reservation whose lock Kratos never wrote, which the
+    // sweep took for someone else's and forgot while its folder and git's record stayed.
+    let root = TempDir::new().unwrap();
+    let repository = new_repository(&root);
+    let home = root.path().join("kratos");
+    let store = Store::open(&home).unwrap();
+    let (_, unlocked) = reserve(&store, &repository, "unlocked");
+    drop(store);
+    git(
+        &repository,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "unlocked",
+            unlocked.to_str().unwrap(),
+        ],
+    );
+
+    let _engine = RunningEngine::start(&home);
+
+    wait_until_gone(&unlocked);
+    wait_for_worktree_count(&repository, 1);
+}
+
+#[test]
+fn the_next_engine_removes_a_partial_checkout_no_thread_took() {
+    // Catches a reservation whose checkout stopped partway, leaving files but no worktree, which
+    // the sweep refused to delete and so kept marked as being removed at every start.
+    let root = TempDir::new().unwrap();
+    let repository = new_repository(&root);
+    let home = root.path().join("kratos");
+    let store = Store::open(&home).unwrap();
+    let (_, partial) = reserve(&store, &repository, "partial");
+    drop(store);
+    std::fs::create_dir_all(partial.join("src")).unwrap();
+    std::fs::write(partial.join("src").join("half.rs"), "fn half").unwrap();
+
+    let _engine = RunningEngine::start(&home);
+
+    wait_until_gone(&partial);
+}
+
+#[test]
+fn a_leftover_the_next_engine_keeps_for_its_files_is_never_given_to_a_thread() {
+    // Catches a kept reservation marked ready, which a borrowing thread then joins as if a thread
+    // of Kratos's had once taken it.
+    let root = TempDir::new().unwrap();
+    let repository = new_repository(&root);
+    let home = root.path().join("kratos");
+    let store = Store::open(&home).unwrap();
+    // The sweep goes in reservation order, so once "clean" is gone it has passed "dirty".
+    let dirty = reserve_and_check_out(&store, &repository, "dirty");
+    let clean = reserve_and_check_out(&store, &repository, "clean");
+    drop(store);
+    std::fs::write(
+        dirty.join("notes.txt"),
+        "mine
+",
+    )
+    .unwrap();
+    let engine = RunningEngine::start(&home);
+    let workspace = workspace_at(&engine, &repository);
+    let client = engine.client();
+    wait_until_gone(&clean);
+
+    let joining = client.create_thread(&request(&workspace, "late", existing(&dirty)));
+
+    let (status, message) = refusal(joining.expect_err("a thread joined Kratos's leftover"));
+    assert_eq!(status, 409, "{message}");
+    let listed: Vec<ProjectWorktree> = client
+        .get(&routes::workspace_worktrees(&workspace.id))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(listed.is_empty(), "{listed:?}");
+}
+
+#[test]
+fn a_checkout_that_took_the_place_of_a_blocked_removal_can_be_borrowed() {
+    // Catches Kratos's record of a worktree whose removal git refused staying at its path after
+    // the user made another checkout there, so no thread could ever borrow that checkout.
+    let root = TempDir::new().unwrap();
+    let repository = new_repository(&root);
+    let engine = RunningEngine::start(&root.path().join("kratos"));
+    let workspace = workspace_at(&engine, &repository);
+    let client = engine.client();
+    let thread = create(&client, &workspace, "stuck", PlaceRequest::NewWorktree);
+    let path = worktree_of(&client, &thread).path;
+    let folder = Path::new(&path);
+    std::fs::remove_file(folder.join(".git")).unwrap();
+    let blocked = archive(&client, &thread, LeftFiles::Keep);
+    assert!(matches!(blocked, Cleanup::Blocked { .. }), "{blocked:?}");
+    std::fs::remove_dir_all(folder).unwrap();
+    git(
+        &repository,
+        &[
+            "worktree", "add", "--quiet", "-f", "-f", "-b", "users", &path,
+        ],
+    );
+
+    let borrowed = client.create_thread(&request(&workspace, "users", existing(folder)));
+
+    let borrowed = borrowed.expect("the user's checkout could not be borrowed");
+    assert_eq!(
+        worktree_of(&client, &borrowed).ownership,
+        Ownership::Borrowed
+    );
+}
+
+/// Reserves a worktree named `name`, as an engine does before it makes one.
+fn reserve(store: &Store, repository: &Path, name: &str) -> (WorktreeId, std::path::PathBuf) {
     let path = repository.join(".kratos-worktrees").join(name);
-    let checkout = Checkout {
+    let reservation = WorktreeReservation {
         path: path.to_str().unwrap().to_owned(),
         repository: resolved(&repository.join(".git"))
             .to_str()
             .unwrap()
             .to_owned(),
-        branch: Some(name.to_owned()),
+        branch: name.to_owned(),
     };
-    let id = store.reserve_worktree(&checkout, "0000000").unwrap();
+    let id = store.reserve_worktree(&reservation, "0000000").unwrap();
+    (id, path)
+}
+
+/// Reserves a worktree named `name`, as an engine does before it makes one, and has git make it.
+fn reserve_and_check_out(store: &Store, repository: &Path, name: &str) -> std::path::PathBuf {
+    let (id, path) = reserve(store, repository, name);
     git(
         repository,
-        &["worktree", "add", "--quiet", "-b", name, &checkout.path],
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            name,
+            path.to_str().unwrap(),
+        ],
     );
     let git_dir = git(&path, &["rev-parse", "--absolute-git-dir"]);
     std::fs::write(Path::new(&git_dir).join("locked"), lock_reason(&id)).unwrap();

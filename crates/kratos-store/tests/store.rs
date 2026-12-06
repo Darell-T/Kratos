@@ -9,7 +9,7 @@ use kratos_protocol::{
 };
 use kratos_store::{
     BackupId, Checkout, DirectoryError, NewPlace, OpenError, Removal, RemovalEnd, RestoreError,
-    SCHEMA_VERSION, Store, StoreError, restore,
+    SCHEMA_VERSION, Store, StoreError, WorktreeClaim, WorktreeReservation, WorktreeState, restore,
 };
 use rusqlite::Connection;
 use rusqlite::types::Value;
@@ -85,6 +85,15 @@ fn seed_thread(store: &mut Store, title: &str) -> Thread {
             },
         )
         .unwrap()
+}
+
+/// A thread's place in the checkout standing at `reservation`'s path, as a borrowed worktree.
+fn borrowed_at(reservation: &WorktreeReservation) -> NewPlace {
+    NewPlace::Borrowed(Checkout {
+        path: reservation.path.clone(),
+        repository: reservation.repository.clone(),
+        branch: Some(reservation.branch.clone()),
+    })
 }
 
 fn seqs(store: &Store, thread_id: &ThreadId, after: u64, max_bytes: usize) -> Vec<u64> {
@@ -847,12 +856,12 @@ fn a_reserved_worktree_stays_reserved_until_a_thread_uses_it_or_git_never_made_i
     let workspace = store
         .create_workspace(&workspace_request("repo", "/work/repo"))
         .unwrap();
-    let checkout = Checkout {
+    let reservation = WorktreeReservation {
         path: "/work/repo/.kratos-worktrees/chat".into(),
         repository: "/work/repo/.git".into(),
-        branch: Some("chat".into()),
+        branch: "chat".into(),
     };
-    let reserved = store.reserve_worktree(&checkout, "0000000").unwrap();
+    let reserved = store.reserve_worktree(&reservation, "0000000").unwrap();
     let unknown = WorkspaceId::new("gone".into());
 
     let failed = store.create_thread(
@@ -861,7 +870,7 @@ fn a_reserved_worktree_stays_reserved_until_a_thread_uses_it_or_git_never_made_i
     );
     assert!(matches!(failed, Err(StoreError::UnknownWorkspace(_))));
     assert!(matches!(
-        store.reserve_worktree(&checkout, "0000000"),
+        store.reserve_worktree(&reservation, "0000000"),
         Err(StoreError::WorktreeTaken(_))
     ));
 
@@ -874,15 +883,15 @@ fn a_reserved_worktree_stays_reserved_until_a_thread_uses_it_or_git_never_made_i
     store.release_reservation(&reserved).unwrap();
     assert!(
         matches!(
-            store.reserve_worktree(&checkout, "0000000"),
+            store.reserve_worktree(&reservation, "0000000"),
             Err(StoreError::WorktreeTaken(_))
         ),
         "a worktree a thread uses is no longer a reservation to release"
     );
 
-    let other = Checkout {
+    let other = WorktreeReservation {
         path: "/work/repo/.kratos-worktrees/never-made".into(),
-        ..checkout
+        ..reservation
     };
     let never_made = store.reserve_worktree(&other, "0000000").unwrap();
     store.release_reservation(&never_made).unwrap();
@@ -919,13 +928,13 @@ fn a_version_8_database_an_earlier_build_made_still_records_worktrees() {
     let workspace = store
         .create_workspace(&workspace_request("repo", "/work/repo"))
         .unwrap();
-    let checkout = Checkout {
+    let reservation = WorktreeReservation {
         path: "/work/repo/.kratos-worktrees/chat".into(),
         repository: "/work/repo/.git".into(),
-        branch: Some("chat".into()),
+        branch: "chat".into(),
     };
 
-    let id = store.reserve_worktree(&checkout, "0000000").unwrap();
+    let id = store.reserve_worktree(&reservation, "0000000").unwrap();
     store
         .create_thread(
             &thread_request(&workspace.id, "chat", "codex"),
@@ -948,12 +957,12 @@ fn a_worktree_is_removed_only_once_every_thread_in_it_is_archived_and_no_thread_
     let workspace = store
         .create_workspace(&workspace_request("repo", "/work/repo"))
         .unwrap();
-    let checkout = Checkout {
+    let reservation = WorktreeReservation {
         path: "/work/repo/.kratos-worktrees/chat".into(),
         repository: "/work/repo/.git".into(),
-        branch: Some("chat".into()),
+        branch: "chat".into(),
     };
-    let id = store.reserve_worktree(&checkout, "0000000").unwrap();
+    let id = store.reserve_worktree(&reservation, "0000000").unwrap();
     let thread = store
         .create_thread(
             &thread_request(&workspace.id, "chat", "codex"),
@@ -966,12 +975,13 @@ fn a_worktree_is_removed_only_once_every_thread_in_it_is_archived_and_no_thread_
     write.archive().unwrap();
     write.commit().unwrap();
     let started = Removal::Started {
-        repository: checkout.repository.clone(),
+        repository: reservation.repository.clone(),
+        claim: WorktreeClaim::ClaimedByThread,
     };
     assert_eq!(store.begin_removal(&id).unwrap(), started);
     let joining = store.create_thread(
         &thread_request(&workspace.id, "late", "codex"),
-        &NewPlace::Borrowed(checkout.clone()),
+        &borrowed_at(&reservation),
     );
     assert!(
         matches!(joining, Err(StoreError::WorktreeTaken(_))),
@@ -995,5 +1005,157 @@ fn a_worktree_is_removed_only_once_every_thread_in_it_is_archived_and_no_thread_
 
     store.end_removal(&id, RemovalEnd::Removed).unwrap();
     assert_eq!(store.begin_removal(&id).unwrap(), Removal::Done);
-    store.reserve_worktree(&checkout, "0000000").unwrap();
+    store.reserve_worktree(&reservation, "0000000").unwrap();
+}
+
+#[test]
+fn a_reservation_a_removal_keeps_stays_a_reservation_no_thread_can_join() {
+    // Catches a kept removal that marks a reservation no thread took as ready, which lets a
+    // borrowing thread attach to Kratos's half-made leftover.
+    let home = home();
+    let mut store = Store::open(home.path()).unwrap();
+    let workspace = store
+        .create_workspace(&workspace_request("repo", "/work/repo"))
+        .unwrap();
+    let reservation = WorktreeReservation {
+        path: "/work/repo/.kratos-worktrees/leftover".into(),
+        repository: "/work/repo/.git".into(),
+        branch: "leftover".into(),
+    };
+    let id = store.reserve_worktree(&reservation, "0000000").unwrap();
+    assert_eq!(
+        store.begin_removal(&id).unwrap(),
+        Removal::Started {
+            repository: reservation.repository.clone(),
+            claim: WorktreeClaim::Unclaimed,
+        }
+    );
+
+    store.end_removal(&id, RemovalEnd::Kept).unwrap();
+
+    let joining = store.create_thread(
+        &thread_request(&workspace.id, "late", "codex"),
+        &borrowed_at(&reservation),
+    );
+    assert!(
+        matches!(joining, Err(StoreError::WorktreeTaken(_))),
+        "{joining:?}"
+    );
+    assert_eq!(store.unfinished_worktrees().unwrap()[0].id, id);
+}
+
+#[test]
+fn a_worktree_another_checkout_replaced_while_its_removal_was_blocked_can_be_closed() {
+    // Catches a close that only sees ready worktrees, so a checkout standing where a blocked
+    // removal left Kratos's record can never be borrowed.
+    let home = home();
+    let mut store = Store::open(home.path()).unwrap();
+    let workspace = store
+        .create_workspace(&workspace_request("repo", "/work/repo"))
+        .unwrap();
+    let reservation = WorktreeReservation {
+        path: "/work/repo/.kratos-worktrees/chat".into(),
+        repository: "/work/repo/.git".into(),
+        branch: "chat".into(),
+    };
+    let id = store.reserve_worktree(&reservation, "0000000").unwrap();
+    let thread = store
+        .create_thread(
+            &thread_request(&workspace.id, "chat", "codex"),
+            &NewPlace::Created(id.clone()),
+        )
+        .unwrap();
+    let mut write = store.write_thread(&thread.id).unwrap();
+    write.archive().unwrap();
+    write.commit().unwrap();
+    assert!(matches!(
+        store.begin_removal(&id).unwrap(),
+        Removal::Started { .. }
+    ));
+
+    store.close_replaced_worktree(&id).unwrap();
+
+    let borrowed = store.create_thread(
+        &thread_request(&workspace.id, "users", "codex"),
+        &borrowed_at(&reservation),
+    );
+    assert!(borrowed.is_ok(), "{borrowed:?}");
+}
+
+#[test]
+fn a_transition_from_the_wrong_state_changes_nothing_and_a_refused_take_names_the_state() {
+    // Catches a transition that moves a worktree out of a state it does not start from, and a
+    // take of a worktree that exists but is no reservation reported as an unknown worktree.
+    let home = home();
+    let mut store = Store::open(home.path()).unwrap();
+    let workspace = store
+        .create_workspace(&workspace_request("repo", "/work/repo"))
+        .unwrap();
+    let reservation = WorktreeReservation {
+        path: "/work/repo/.kratos-worktrees/chat".into(),
+        repository: "/work/repo/.git".into(),
+        branch: "chat".into(),
+    };
+    let id = store.reserve_worktree(&reservation, "0000000").unwrap();
+
+    store.end_removal(&id, RemovalEnd::Removed).unwrap();
+    store.close_replaced_worktree(&id).unwrap();
+    assert_eq!(
+        store.kratos_worktree(&id).unwrap().unwrap().state,
+        WorktreeState::Creating,
+        "a reservation Kratos may still be making is never closed"
+    );
+    let thread = store
+        .create_thread(
+            &thread_request(&workspace.id, "chat", "codex"),
+            &NewPlace::Created(id.clone()),
+        )
+        .unwrap();
+    store.release_reservation(&id).unwrap();
+    assert_eq!(
+        store.kratos_worktree(&id).unwrap().unwrap().state,
+        WorktreeState::Ready,
+        "a reservation a thread took is no longer released"
+    );
+    let taken_twice = store.create_thread(
+        &thread_request(&workspace.id, "again", "codex"),
+        &NewPlace::Created(id.clone()),
+    );
+    assert!(
+        matches!(
+            taken_twice,
+            Err(StoreError::NotAReservation {
+                state: WorktreeState::Ready,
+                ..
+            })
+        ),
+        "{taken_twice:?}"
+    );
+    let unknown = kratos_protocol::WorktreeId::new("gone".into());
+    let never_reserved = store.create_thread(
+        &thread_request(&workspace.id, "never", "codex"),
+        &NewPlace::Created(unknown),
+    );
+    assert!(
+        matches!(never_reserved, Err(StoreError::UnknownWorktree(_))),
+        "{never_reserved:?}"
+    );
+
+    let mut write = store.write_thread(&thread.id).unwrap();
+    write.archive().unwrap();
+    write.commit().unwrap();
+    assert_eq!(
+        store.begin_removal(&id).unwrap(),
+        Removal::Started {
+            repository: reservation.repository.clone(),
+            claim: WorktreeClaim::ClaimedByThread,
+        }
+    );
+    store.end_removal(&id, RemovalEnd::Kept).unwrap();
+    store.end_removal(&id, RemovalEnd::Removed).unwrap();
+    assert_eq!(
+        store.kratos_worktree(&id).unwrap().unwrap().state,
+        WorktreeState::Ready,
+        "a kept worktree a thread took is ready again"
+    );
 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use kratos_protocol::{Cleanup, LeftFiles, Ownership, Place, Timestamp, WorktreeId};
-use kratos_store::{KratosWorktree, Removal, RemovalEnd, StoreError};
+use kratos_store::{KratosWorktree, Removal, RemovalEnd, StoreError, WorktreeClaim};
 use serde::{Deserialize, Serialize};
 
 use super::git;
@@ -56,11 +56,11 @@ impl Worktrees {
     ) -> Result<Cleanup, StoreError> {
         match place {
             Place::Worktree(worktree) if worktree.ownership == Ownership::CreatedByKratos => {
-                let recorded = KratosWorktree {
-                    id: worktree.id.clone(),
-                    path: worktree.path.clone(),
-                };
-                self.remove_worktree(store, &recorded, files).await
+                let id = worktree.id.clone();
+                match store.call(move |store| store.kratos_worktree(&id)).await? {
+                    Some(recorded) => self.remove_worktree(store, &recorded, files).await,
+                    None => Ok(Cleanup::Removed),
+                }
             }
             Place::Worktree(_) | Place::ProjectFolder => Ok(Cleanup::NotOwned),
         }
@@ -99,17 +99,18 @@ impl Worktrees {
     ) -> Result<Cleanup, StoreError> {
         let _removing = self.lock_removal(&recorded.id).await;
         let begin = recorded.id.clone();
-        let repository = match store.call(move |store| store.begin_removal(&begin)).await? {
+        let (repository, claim) = match store.call(move |store| store.begin_removal(&begin)).await?
+        {
             Removal::InUse => return Ok(Cleanup::InUse),
             Removal::Done => return Ok(Cleanup::Removed),
-            Removal::Started { repository } => repository,
+            Removal::Started { repository, claim } => (repository, claim),
         };
         // Checked after `removing` is recorded so no new thread can start inside `recorded.path`
         // unseen.
         let cleanup = if holds_a_thread(store, Path::new(&recorded.path)).await? {
             Cleanup::InUse
         } else {
-            self.remove(Path::new(&repository), recorded, files)
+            self.remove(Path::new(&repository), recorded, claim, files)
                 .await
                 .unwrap_or_else(|error| Cleanup::Blocked {
                     error: error.to_string(),
@@ -131,18 +132,47 @@ impl Worktrees {
         &self,
         repository: &Path,
         recorded: &KratosWorktree,
+        claim: WorktreeClaim,
         files: LeftFiles,
     ) -> Result<Cleanup, PlaceError> {
         let lock = self.lock_of(repository);
         let _one_at_a_time = lock.lock().await;
         let folder = Path::new(recorded.path.as_str());
-        match find_our_admin(repository, recorded).await? {
-            Some(admin) => {
+        match (find_our_admin(repository, recorded).await?, claim) {
+            (Some(admin), _) => {
                 self.remove_registered(folder, &admin, recorded, files)
                     .await
             }
-            None => self.remove_unregistered(folder).await,
+            (None, WorktreeClaim::Unclaimed) => {
+                self.remove_reservation_leftover(repository, folder).await
+            }
+            (None, WorktreeClaim::ClaimedByThread) => self.remove_unregistered(folder).await,
         }
+    }
+
+    /// Removes what Kratos left at a reservation no thread took: a checkout it stopped before
+    /// locking, or the folder of a checkout that stopped partway. Kratos found the path free
+    /// before reserving it and no thread ever worked there, so nothing in it is the user's, unless
+    /// it is now a checkout of another repository.
+    pub(super) async fn remove_reservation_leftover(
+        &self,
+        repository: &Path,
+        folder: &Path,
+    ) -> Result<Cleanup, PlaceError> {
+        let admins = git_admin_folders_for(repository, folder).await?;
+        if admins.is_empty()
+            && self
+                .locate(folder)
+                .await?
+                .is_some_and(|worktree| worktree.top == folder)
+        {
+            return Ok(Cleanup::NotOwned);
+        }
+        remove_tree(folder).await?;
+        for admin in admins {
+            remove_tree(&admin).await?;
+        }
+        Ok(Cleanup::Removed)
     }
 
     async fn remove_registered(
@@ -375,26 +405,37 @@ async fn find_our_admin(
     repository: &Path,
     recorded: &KratosWorktree,
 ) -> Result<Option<PathBuf>, PlaceError> {
+    for admin in git_admin_folders_for(repository, Path::new(&recorded.path)).await? {
+        if is_same_checkout_dir(&admin, recorded).await {
+            return Ok(Some(admin));
+        }
+    }
+    Ok(None)
+}
+
+/// The folders in `repository`'s `worktrees` folder that git keeps for a worktree at `folder`.
+async fn git_admin_folders_for(
+    repository: &Path,
+    folder: &Path,
+) -> Result<Vec<PathBuf>, PlaceError> {
     let records = repository.join("worktrees");
     let io_err = |source| PlaceError::io(&records, source);
     let mut entries = match tokio::fs::read_dir(&records).await {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries.map_err(io_err)?,
     };
-    let expected = Path::new(&recorded.path).join(".git");
+    let expected = folder.join(".git");
+    let mut admins = Vec::new();
     while let Some(entry) = entries.next_entry().await.map_err(io_err)? {
         let record = entry.path();
-        if !is_same_checkout_dir(&record, recorded).await {
-            continue;
-        }
         let Ok(gitdir) = tokio::fs::read_to_string(record.join("gitdir")).await else {
             continue;
         };
         if record.join(gitdir.trim_end_matches(['\r', '\n'])) == expected {
-            return Ok(Some(record));
+            admins.push(record);
         }
     }
-    Ok(None)
+    Ok(admins)
 }
 
 fn trash_root(folder: &Path) -> Result<PathBuf, PlaceError> {

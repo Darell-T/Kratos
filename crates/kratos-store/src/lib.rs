@@ -33,7 +33,10 @@ pub use messages::{Enqueued, QueuePlace};
 pub use migrations::SCHEMA_VERSION;
 pub use requests::{Settle, StoredApproval, StoredQuestion};
 pub use threads::{ActiveThreadState, ProviderThread, ThreadLifecycle};
-pub use worktrees::{Checkout, KratosWorktree, NewPlace, Removal, RemovalEnd};
+pub use worktrees::{
+    Checkout, KratosWorktree, NewPlace, Removal, RemovalEnd, WorktreeClaim, WorktreeReservation,
+    WorktreeState,
+};
 pub use write::ThreadWrite;
 
 use backups::back_up;
@@ -144,6 +147,12 @@ pub enum StoreError {
     UnknownContinuation(ContinuationId),
     #[error("Unknown worktree {0}")]
     UnknownWorktree(WorktreeId),
+    /// A new thread named a worktree Kratos made as its reservation, but no thread may take it.
+    #[error("Worktree {id} is {}, not a reservation a new thread can take", .state.as_sql_str())]
+    NotAReservation {
+        id: WorktreeId,
+        state: WorktreeState,
+    },
     /// Kratos is making or removing a worktree at the path, so no thread may start in it now.
     #[error("Kratos is still setting up or removing the worktree at {0}; try again in a moment")]
     WorktreeTaken(String),
@@ -225,6 +234,7 @@ impl StoreError {
             | StoreError::UnknownWorktree(_) => Some(Refusal::Unknown),
             StoreError::MessageTransition { .. }
             | StoreError::MessageIdTaken(_)
+            | StoreError::NotAReservation { .. }
             | StoreError::WorktreeTaken(_)
             | StoreError::InsideRemoval(_)
             | StoreError::ThreadArchived(_)

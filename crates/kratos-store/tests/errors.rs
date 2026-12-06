@@ -2,7 +2,7 @@ use kratos_protocol::{
     ApprovalId, ContinuationId, MessageId, MessageStatus, QuestionId, Seq, ThreadId, TurnId,
     WorkspaceId, WorktreeId,
 };
-use kratos_store::{Refusal, StoreError};
+use kratos_store::{Refusal, StoreError, WorktreeState};
 
 #[test]
 fn each_store_error_has_one_request_refusal_classification() {
@@ -52,6 +52,13 @@ fn each_store_error_has_one_request_refusal_classification() {
         (
             StoreError::UnknownWorktree(WorktreeId::new("w".into())),
             Some(Refusal::Unknown),
+        ),
+        (
+            StoreError::NotAReservation {
+                id: WorktreeId::new("w".into()),
+                state: WorktreeState::Ready,
+            },
+            Some(Refusal::Conflict),
         ),
         (
             StoreError::WorktreeTaken("/work/repo".into()),

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
 use kratos_protocol::{Ownership, Place, PlaceRequest, WorktreeId};
-use kratos_store::{Checkout, KratosWorktree, NewPlace, StoreError};
+use kratos_store::{Checkout, KratosWorktree, NewPlace, StoreError, WorktreeReservation};
 
 use crate::store_thread::StoreThread;
 use git::{CHECKOUT, Git};
@@ -326,24 +326,29 @@ impl Worktrees {
         if tokio::fs::symlink_metadata(path).await.is_ok() {
             return Ok(None);
         }
-        let checkout = Checkout {
+        let reservation = WorktreeReservation {
             path: text(path)?,
             repository: text(&repository.shared)?,
-            branch: Some(name.to_owned()),
+            branch: name.to_owned(),
         };
         let recorded = base.to_owned();
         let id = match store
-            .call(move |store| store.reserve_worktree(&checkout, &recorded))
+            .call(move |store| store.reserve_worktree(&reservation, &recorded))
             .await
         {
             Err(StoreError::WorktreeTaken(_)) => return Ok(None),
             reserved => reserved?,
         };
-        let made = self.check_out(&repository.top, path, name, base).await;
-        if let Ok(true) = made {
-            mark_as_kratoss(path, &id).await?;
-            return Ok(Some(id));
-        }
+        let made = match self.check_out(&repository.top, path, name, base).await {
+            Ok(true) => match lock_as_kratos_worktree(path, &id).await {
+                Ok(()) => return Ok(Some(id)),
+                Err(error) => {
+                    self.undo_check_out(repository, path, name).await;
+                    Err(error)
+                }
+            },
+            not_made => not_made.map(|_| None),
+        };
         // A checkout stopped partway leaves a folder, which keeps its reservation so a later
         // start knows the folder is Kratos's.
         if tokio::fs::symlink_metadata(path).await.is_err() {
@@ -351,7 +356,20 @@ impl Worktrees {
                 .call(move |store| store.release_reservation(&id))
                 .await?;
         }
-        made.map(|_| None)
+        made
+    }
+
+    /// Removes a checkout Kratos made but could not lock, and its branch, which is still at the
+    /// commit it started from. What stays keeps its reservation for the next start's sweep.
+    async fn undo_check_out(&self, repository: &Repository, path: &Path, name: &str) {
+        if self
+            .remove_reservation_leftover(&repository.shared, path)
+            .await
+            .is_ok()
+        {
+            let delete = ["branch", "-D", "--", name];
+            let _ = self.git.run(&repository.top, &delete, git::QUICK).await;
+        }
     }
 
     /// Makes branch `name` at `base` and checks it out at `path`. `Ok(false)` when the branch name
@@ -531,7 +549,7 @@ pub(super) async fn git_dir_of(folder: &Path) -> Option<PathBuf> {
     Some(folder.join(git_dir))
 }
 
-async fn mark_as_kratoss(path: &Path, id: &WorktreeId) -> Result<(), PlaceError> {
+async fn lock_as_kratos_worktree(path: &Path, id: &WorktreeId) -> Result<(), PlaceError> {
     let git_dir = git_dir_of(path)
         .await
         .ok_or_else(|| PlaceError::NotAWorktree(path.display().to_string()))?;
@@ -554,6 +572,8 @@ pub(crate) async fn check_still_there(
         return Ok(());
     }
     let id = worktree.id.clone();
+    // A removal git refused leaves the checkout in place, so the thread still reads its finished
+    // work there.
     match store.call(move |store| store.kratos_worktree(&id)).await? {
         Some(recorded) if is_same_checkout(&recorded).await => Ok(()),
         _ => Err(PlaceError::NotItsWorktree(worktree.path.clone())),
