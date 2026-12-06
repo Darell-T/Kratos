@@ -38,6 +38,7 @@ pub struct StoredQuestion {
 
 impl ThreadWrite<'_> {
     pub fn request_approval(&mut self, approval: Approval) -> Result<(), StoreError> {
+        self.require_active_thread()?;
         self.transaction.execute(
             "INSERT INTO approvals (id, thread_id, approval, requested_at) VALUES (?1, ?2, ?3, ?4)",
             params![
@@ -101,6 +102,7 @@ impl ThreadWrite<'_> {
     }
 
     pub fn ask_question(&mut self, question: Question) -> Result<(), StoreError> {
+        self.require_active_thread()?;
         self.transaction.execute(
             "INSERT INTO questions (id, thread_id, question, asked_at) VALUES (?1, ?2, ?3, ?4)",
             params![

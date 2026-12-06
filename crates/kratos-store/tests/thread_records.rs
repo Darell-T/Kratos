@@ -542,7 +542,7 @@ fn a_continuation_cannot_send_after_its_source_pause_changes() {
             write.pause(pause.clone()).unwrap();
         }
         write.commit().unwrap();
-        let before = store.provider_thread(&thread).unwrap().paused;
+        let before = store.thread_details(&thread).unwrap().paused;
 
         let mut write = store.write_thread(&thread).unwrap();
         assert_eq!(
@@ -558,7 +558,7 @@ fn a_continuation_cannot_send_after_its_source_pause_changes() {
         );
         assert!(write.commit().unwrap().is_empty());
         assert!(queue(&store, &thread).is_empty());
-        assert_eq!(store.provider_thread(&thread).unwrap().paused, before);
+        assert_eq!(store.thread_details(&thread).unwrap().paused, before);
     }
 }
 
@@ -715,7 +715,7 @@ fn settings_pauses_and_running_turns_survive_reopening() {
     let mut store = Store::open(home.path()).unwrap();
     let saved = store.provider_thread(&thread).unwrap();
     assert_eq!(saved.settings, settings);
-    assert_eq!(saved.paused, Some(reason));
+    assert_eq!(saved.lifecycle.pause_reason(), Some(&reason));
     assert_eq!(
         store.threads_with_running_turns().unwrap(),
         [(thread.clone(), TurnId::new("turn-1".into()))]
@@ -743,7 +743,7 @@ fn settings_pauses_and_running_turns_survive_reopening() {
     write.commit().unwrap();
 
     assert!(store.threads_with_running_turns().unwrap().is_empty());
-    assert_eq!(store.provider_thread(&thread).unwrap().paused, None);
+    assert_eq!(store.thread_details(&thread).unwrap().paused, None);
     assert_eq!(
         kinds(&store, &thread),
         [

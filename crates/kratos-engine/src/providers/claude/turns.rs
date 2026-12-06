@@ -91,7 +91,8 @@ impl Actor {
             .call(move |store| {
                 let thread = store.provider_thread(&thread_id)?;
                 let first = store.pending_messages(&thread_id)?.into_iter().next();
-                Ok::<_, kratos_store::StoreError>((thread.paused, thread.place, first))
+                let pause_reason = thread.lifecycle.pause_reason().cloned();
+                Ok::<_, kratos_store::StoreError>((pause_reason, thread.place, first))
             })
             .await;
         match next {

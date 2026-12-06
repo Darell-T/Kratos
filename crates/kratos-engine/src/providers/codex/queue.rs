@@ -249,7 +249,7 @@ impl Actor {
     ) {
         let _ = self
             .write(thread_id, move |write| {
-                if write.provider_thread()?.paused.is_none() {
+                if write.provider_thread()?.lifecycle.pause_reason().is_none() {
                     pause_if_waiting(write, PauseReason::Unavailable { error })?;
                 }
                 Ok(())

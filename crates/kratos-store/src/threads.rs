@@ -1,8 +1,7 @@
 use kratos_protocol::{
     ContextLimit, ContextUsage, ContinuationState, CreateThread, PauseReason, Permission, Place,
-    Provider, RequiredText, Thread, ThreadDetails, ThreadEventBody, ThreadId, ThreadSandbox,
-    ThreadSettings, Timestamp, TurnChanges, TurnId, TurnOrigin, TurnOutcome, WorkspaceId,
-    WorktreeId,
+    Provider, RequiredText, Thread, ThreadDetails, ThreadEventBody, ThreadId, ThreadSettings,
+    Timestamp, TurnChanges, TurnId, TurnOrigin, TurnOutcome, WorkspaceId, WorktreeId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use uuid::Uuid;
@@ -21,14 +20,53 @@ pub struct ProviderThread {
     /// The folder the agent works in: its worktree's, or else its project folder.
     pub folder: String,
     pub place: Place,
-    pub archived_at: Option<Timestamp>,
+    pub lifecycle: ThreadLifecycle,
     pub settings: ThreadSettings,
-    pub sandbox: Option<ThreadSandbox>,
-    pub paused: Option<PauseReason>,
-    /// The turn the log shows running, which no process may be running any more.
-    pub running_turn: Option<TurnId>,
     /// The provider's id for the thread, once a provider session has started one.
     pub native_id: Option<String>,
+}
+
+/// Whether a thread still takes work. An archived thread never runs a turn or holds a pause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadLifecycle {
+    Active(ActiveThreadState),
+    Archived { archived_at: Timestamp },
+}
+
+/// What an active thread's queue waits on. A turn may run while the queue is paused, for example
+/// when Codex may not have taken a steer into it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActiveThreadState {
+    /// The turn the log shows running, which no process may be running any more.
+    pub running_turn: Option<TurnId>,
+    pub pause_reason: Option<PauseReason>,
+}
+
+impl ThreadLifecycle {
+    pub fn is_archived(&self) -> bool {
+        matches!(self, ThreadLifecycle::Archived { .. })
+    }
+
+    pub fn archived_at(&self) -> Option<&Timestamp> {
+        match self {
+            ThreadLifecycle::Active(_) => None,
+            ThreadLifecycle::Archived { archived_at } => Some(archived_at),
+        }
+    }
+
+    pub fn running_turn(&self) -> Option<&TurnId> {
+        match self {
+            ThreadLifecycle::Active(state) => state.running_turn.as_ref(),
+            ThreadLifecycle::Archived { .. } => None,
+        }
+    }
+
+    pub fn pause_reason(&self) -> Option<&PauseReason> {
+        match self {
+            ThreadLifecycle::Active(state) => state.pause_reason.as_ref(),
+            ThreadLifecycle::Archived { .. } => None,
+        }
+    }
 }
 
 impl Store {
@@ -111,12 +149,12 @@ impl Store {
     pub fn thread_details(&self, thread_id: &ThreadId) -> Result<ThreadDetails, StoreError> {
         let thread = self.provider_thread(thread_id)?;
         Ok(ThreadDetails {
+            archived_at: thread.lifecycle.archived_at().cloned(),
+            paused: thread.lifecycle.pause_reason().cloned(),
+            running_turn: thread.lifecycle.running_turn().cloned(),
             thread: thread.thread,
             place: thread.place,
-            archived_at: thread.archived_at,
             settings: thread.settings,
-            paused: thread.paused,
-            running_turn: thread.running_turn,
             queue: self.pending_messages(thread_id)?,
             approvals: self.waiting_approvals(thread_id)?,
             questions: self.waiting_questions(thread_id)?,
@@ -172,8 +210,25 @@ impl ThreadWrite<'_> {
         provider_thread(&self.transaction, self.thread_id())
     }
 
+    /// The thread's running turn and pause. `Err(ThreadArchived)` for an archived thread, which
+    /// takes no more work.
+    pub(crate) fn require_active_thread(&self) -> Result<ActiveThreadState, StoreError> {
+        let lifecycle = self.transaction.query_row(
+            "SELECT archived_at, paused, running_turn FROM threads WHERE id = ?1",
+            [self.thread_id().as_str()],
+            |row| lifecycle_from_row(row, 0, 1, 2),
+        )?;
+        match lifecycle {
+            ThreadLifecycle::Active(state) => Ok(state),
+            ThreadLifecycle::Archived { .. } => {
+                Err(StoreError::ThreadArchived(self.thread_id().clone()))
+            }
+        }
+    }
+
     /// Replaces the thread's settings, which apply from its next turn (D87).
     pub fn set_settings(&mut self, settings: ThreadSettings) -> Result<(), StoreError> {
+        self.require_active_thread()?;
         self.transaction.execute(
             "UPDATE threads SET model = ?1, permission = ?2, plan_mode = ?3, context_limit_tokens = ?4,
                report_format = ?5
@@ -194,7 +249,7 @@ impl ThreadWrite<'_> {
     /// Pauses the thread's queue for `reason`. Returns false, and records nothing, when it is
     /// already paused for the same reason.
     pub fn pause(&mut self, reason: PauseReason) -> Result<bool, StoreError> {
-        if self.provider_thread()?.paused.as_ref() == Some(&reason) {
+        if self.require_active_thread()?.pause_reason.as_ref() == Some(&reason) {
             return Ok(false);
         }
         self.transaction.execute(
@@ -208,6 +263,7 @@ impl ThreadWrite<'_> {
     /// Lets the thread's queue run again. Returns false, and records nothing, when it was not
     /// paused.
     pub fn resume(&mut self) -> Result<bool, StoreError> {
+        self.require_active_thread()?;
         let changed = self.transaction.execute(
             "UPDATE threads SET paused = NULL WHERE id = ?1 AND paused IS NOT NULL",
             [self.thread_id().as_str()],
@@ -219,16 +275,16 @@ impl ThreadWrite<'_> {
         Ok(true)
     }
 
-    /// Archives the thread and cancels its open continuation, so nothing starts in it again, and
-    /// returns it as archived. Refused while a turn runs or anything waits: a message, an
-    /// approval, or a question. Archiving an archived thread changes nothing.
+    /// Archives the thread, clears its pause, and cancels its open continuation, so nothing starts
+    /// in it again, and returns it as archived. Refused while a turn runs or anything waits: a
+    /// message, an approval, or a question. Archiving an archived thread changes nothing.
     pub fn archive(&mut self) -> Result<ProviderThread, StoreError> {
         let thread = self.provider_thread()?;
-        if thread.archived_at.is_some() {
+        let ThreadLifecycle::Active(active) = &thread.lifecycle else {
             return Ok(thread);
-        }
+        };
         let refusals = [
-            (thread.running_turn.is_some(), "a turn runs; stop it first"),
+            (active.running_turn.is_some(), "a turn runs; stop it first"),
             (
                 !self.pending_messages()?.is_empty(),
                 "messages wait in its queue; remove or discard them first",
@@ -253,7 +309,7 @@ impl ThreadWrite<'_> {
             )?;
         }
         self.transaction.execute(
-            "UPDATE threads SET archived_at = ?1 WHERE id = ?2",
+            "UPDATE threads SET archived_at = ?1, paused = NULL WHERE id = ?2",
             params![self.at().as_str(), self.thread_id().as_str()],
         )?;
         self.append(ThreadEventBody::ThreadArchived)?;
@@ -270,8 +326,15 @@ impl ThreadWrite<'_> {
     }
 
     /// Records that `turn_id` started. It stays the thread's running turn until
-    /// [`ThreadWrite::complete_turn`].
+    /// [`ThreadWrite::complete_turn`]. `Err(TurnAlreadyRunning)`, writing nothing, while another
+    /// turn runs.
     pub fn start_turn(&mut self, turn_id: TurnId, origin: TurnOrigin) -> Result<(), StoreError> {
+        if let Some(running_turn) = self.require_active_thread()?.running_turn {
+            return Err(StoreError::TurnAlreadyRunning {
+                thread_id: self.thread_id().clone(),
+                running_turn,
+            });
+        }
         self.transaction.execute(
             "UPDATE threads SET running_turn = ?1 WHERE id = ?2",
             params![turn_id.as_str(), self.thread_id().as_str()],
@@ -280,7 +343,8 @@ impl ThreadWrite<'_> {
         Ok(())
     }
 
-    /// Records how `turn_id` ended and clears the running turn.
+    /// Records how `turn_id` ended and clears the running turn. `Err(TurnNotRunning)`, writing
+    /// nothing, when `turn_id` is not the thread's running turn.
     pub fn complete_turn(
         &mut self,
         turn_id: TurnId,
@@ -288,10 +352,17 @@ impl ThreadWrite<'_> {
         changes: TurnChanges,
         context: Option<ContextUsage>,
     ) -> Result<(), StoreError> {
-        self.transaction.execute(
+        self.require_active_thread()?;
+        let cleared = self.transaction.execute(
             "UPDATE threads SET running_turn = NULL WHERE id = ?1 AND running_turn = ?2",
             params![self.thread_id().as_str(), turn_id.as_str()],
         )?;
+        if cleared == 0 {
+            return Err(StoreError::TurnNotRunning {
+                thread_id: self.thread_id().clone(),
+                turn_id,
+            });
+        }
         self.append(ThreadEventBody::TurnCompleted {
             turn_id,
             outcome,
@@ -309,6 +380,7 @@ impl ThreadWrite<'_> {
         native_id: &str,
         plan: Option<String>,
     ) -> Result<(), StoreError> {
+        self.require_active_thread()?;
         let now = self.at().as_str().to_owned();
         self.transaction.execute(
             "UPDATE provider_sessions SET ended_at = ?1 WHERE thread_id = ?2 AND ended_at IS NULL",
@@ -340,7 +412,7 @@ fn provider_thread(
             "SELECT threads.id, threads.workspace_id, threads.title, threads.provider,
                threads.created_at, threads.updated_at,
                COALESCE(worktrees.path, workspaces.path), threads.model,
-               threads.permission, threads.plan_mode, threads.context_limit_tokens, threads.sandbox,
+               threads.permission, threads.plan_mode, threads.context_limit_tokens,
                threads.paused, threads.running_turn,
                (SELECT native_id FROM provider_sessions
                 WHERE thread_id = threads.id AND ended_at IS NULL
@@ -362,17 +434,40 @@ fn provider_thread_from_row(row: &Row<'_>) -> rusqlite::Result<ProviderThread> {
     Ok(ProviderThread {
         thread: thread_from_row(row)?,
         folder: row.get(6)?,
-        place: place_from_row(row, 16)?,
-        archived_at: optional_timestamp_column(row, 21, "archived_at")?,
+        place: place_from_row(row, 15)?,
+        lifecycle: lifecycle_from_row(row, 20, 11, 12)?,
         settings: settings_from_row(row)?,
-        sandbox: from_column(row, 11)?,
-        paused: from_column(row, 12)?,
-        running_turn: row.get::<_, Option<String>>(13)?.map(TurnId::new),
-        native_id: row.get(14)?,
+        native_id: row.get(13)?,
     })
 }
 
-/// Columns 7 to 10, `model, permission, plan_mode, context_limit_tokens`, and 15, `report_format`.
+/// A row that breaks the archived-thread invariant, which migration 9's triggers keep out, fails
+/// the read rather than load as an archived thread with work in it.
+fn lifecycle_from_row(
+    row: &Row<'_>,
+    archived_at_index: usize,
+    paused_index: usize,
+    running_turn_index: usize,
+) -> rusqlite::Result<ThreadLifecycle> {
+    let state = ActiveThreadState {
+        running_turn: row
+            .get::<_, Option<String>>(running_turn_index)?
+            .map(TurnId::new),
+        pause_reason: from_column(row, paused_index)?,
+    };
+    match optional_timestamp_column(row, archived_at_index, "archived_at")? {
+        None => Ok(ThreadLifecycle::Active(state)),
+        Some(archived_at) if state == ActiveThreadState::default() => {
+            Ok(ThreadLifecycle::Archived { archived_at })
+        }
+        Some(_) => Err(unreadable(
+            archived_at_index,
+            "an archived thread still records a running turn or a pause".to_owned(),
+        )),
+    }
+}
+
+/// Columns 7 to 10, `model, permission, plan_mode, context_limit_tokens`, and 14, `report_format`.
 ///
 /// A stored blank model loads as unset, which runs the provider's default, so a thread written
 /// before every provider's settings were checked stays readable. A stored limit that
@@ -401,10 +496,10 @@ fn settings_from_row(row: &Row<'_>) -> rusqlite::Result<ThreadSettings> {
             })
             .transpose()?,
         report_format: row
-            .get::<_, Option<String>>(15)?
+            .get::<_, Option<String>>(14)?
             .map(|text| {
                 serde_json::from_str(&text)
-                    .map_err(|error| unreadable(15, format!("report format: {error}")))
+                    .map_err(|error| unreadable(14, format!("report format: {error}")))
             })
             .transpose()?,
     })

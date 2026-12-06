@@ -20,8 +20,8 @@ mod write;
 use std::path::{Path, PathBuf};
 
 use kratos_protocol::{
-    ApprovalId, ContinuationId, MessageId, MessageStatus, QuestionId, Seq, ThreadId, WorkspaceId,
-    WorktreeId,
+    ApprovalId, ContinuationId, MessageId, MessageStatus, QuestionId, Seq, ThreadId, TurnId,
+    WorkspaceId, WorktreeId,
 };
 use rusqlite::Connection;
 
@@ -32,7 +32,7 @@ pub use data_directory::DirectoryError;
 pub use messages::{Enqueued, QueuePlace};
 pub use migrations::SCHEMA_VERSION;
 pub use requests::{Settle, StoredApproval, StoredQuestion};
-pub use threads::ProviderThread;
+pub use threads::{ActiveThreadState, ProviderThread, ThreadLifecycle};
 pub use worktrees::{Checkout, KratosWorktree, NewPlace, Removal, RemovalEnd};
 pub use write::ThreadWrite;
 
@@ -150,9 +150,21 @@ pub enum StoreError {
     /// The thread's folder is in a worktree Kratos is removing, which would delete it.
     #[error("Kratos is removing the worktree {0}, so no thread can start in it")]
     InsideRemoval(String),
-    /// The thread is archived, so it takes no more messages.
+    /// The thread is archived, so nothing may change its turns, queue, requests, or settings.
     #[error("Thread {0} is archived, so it takes no more messages")]
     ThreadArchived(ThreadId),
+    /// The thread already runs a turn, which must end before another starts.
+    #[error("Thread {thread_id} already runs turn {running_turn}")]
+    TurnAlreadyRunning {
+        thread_id: ThreadId,
+        running_turn: TurnId,
+    },
+    /// The turn is not the thread's running turn, so there is no turn to complete.
+    #[error("Turn {turn_id} is not running in thread {thread_id}")]
+    TurnNotRunning {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+    },
     /// The thread still has work in flight, so archiving it now would strand that work.
     #[error("Thread {thread_id} cannot be archived while {why}")]
     ArchiveRefused {
@@ -216,6 +228,8 @@ impl StoreError {
             | StoreError::WorktreeTaken(_)
             | StoreError::InsideRemoval(_)
             | StoreError::ThreadArchived(_)
+            | StoreError::TurnAlreadyRunning { .. }
+            | StoreError::TurnNotRunning { .. }
             | StoreError::ArchiveRefused { .. } => Some(Refusal::Conflict),
             StoreError::UnreadableEvent { .. } | StoreError::Sqlite(_) => None,
         }

@@ -50,9 +50,7 @@ impl ThreadWrite<'_> {
             }
             return Ok(Enqueued::Existing(existing));
         }
-        if self.provider_thread()?.archived_at.is_some() {
-            return Err(StoreError::ThreadArchived(self.thread_id().clone()));
-        }
+        self.require_active_thread()?;
         let (pending, position) = self.queue_slot(place)?;
         if pending >= max_pending {
             return Ok(Enqueued::Full { pending });
@@ -113,6 +111,7 @@ impl ThreadWrite<'_> {
         id: &MessageId,
         status: MessageStatus,
     ) -> Result<Message, StoreError> {
+        self.require_active_thread()?;
         let current = message(&self.transaction, self.thread_id(), id)?.ok_or_else(|| {
             StoreError::UnknownMessage {
                 thread_id: self.thread_id().clone(),

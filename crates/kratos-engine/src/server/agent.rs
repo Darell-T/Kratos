@@ -43,7 +43,7 @@ impl ServerState {
             .store
             .call(move |store| store.provider_thread(&lookup))
             .await?;
-        if thread.archived_at.is_some() {
+        if thread.lifecycle.is_archived() {
             return Err(StoreError::ThreadArchived(thread_id.clone()).into());
         }
         Ok(thread.thread.provider)

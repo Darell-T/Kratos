@@ -88,7 +88,7 @@ pub(crate) fn mark_uncertain(
 pub(crate) fn resume_when_settled(write: &mut ThreadWrite<'_>) -> Result<(), StoreError> {
     let held = held_message(write)?.is_some();
     let paused_by_message = matches!(
-        write.provider_thread()?.paused,
+        write.provider_thread()?.lifecycle.pause_reason(),
         Some(PauseReason::Refused { .. } | PauseReason::DeliveryUncertain { .. })
     );
     if paused_by_message && !held {
@@ -110,7 +110,7 @@ pub(crate) fn settle_from_history(
     let held = pending.iter().any(|message| holds_queue(&message.status));
     // Only a delivery pause lifts here; resume_when_settled also lifts a refusal's.
     let paused_for_delivery = matches!(
-        write.provider_thread()?.paused,
+        write.provider_thread()?.lifecycle.pause_reason(),
         Some(PauseReason::DeliveryUncertain { .. })
     );
     match (paused_for_delivery && !held, pending.is_empty()) {
@@ -186,7 +186,7 @@ fn blocks_continuation(write: &mut ThreadWrite<'_>) -> Result<Option<String>, St
     if let Some(held) = held_message(write)? {
         return Ok(settling_action(&held));
     }
-    Ok(match write.provider_thread()?.paused {
+    Ok(match write.provider_thread()?.lifecycle.pause_reason() {
         None | Some(PauseReason::UsageLimit { .. } | PauseReason::Unavailable { .. }) => None,
         Some(_) => Some("The thread is paused for another reason; resume it yourself".to_owned()),
     })

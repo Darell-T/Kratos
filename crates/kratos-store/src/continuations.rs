@@ -19,6 +19,7 @@ impl ThreadWrite<'_> {
     /// Records a new continuation. A previously planned source turn returns false, including one
     /// already sent or cancelled. `Err(Sqlite)` when another source turn still has an open plan.
     pub fn add_continuation(&mut self, continuation: Continuation) -> Result<bool, StoreError> {
+        self.require_active_thread()?;
         if has_continuation(&self.transaction, self.thread_id(), &continuation.turn_id)? {
             return Ok(false);
         }
@@ -52,6 +53,7 @@ impl ThreadWrite<'_> {
         resets_at: Option<Timestamp>,
         state: ContinuationState,
     ) -> Result<Option<Continuation>, StoreError> {
+        self.require_active_thread()?;
         let (name, detail, message_id) = state_columns(&state);
         let updated = self.transaction.execute(
             &format!(
@@ -99,9 +101,9 @@ impl ThreadWrite<'_> {
         if !is_open(&open.state) {
             return Ok(None);
         }
-        let thread = self.provider_thread()?;
-        let is_source_pause = matches!(thread.paused, Some(PauseReason::UsageLimit { turn_id, .. }) if turn_id == open.turn_id);
-        if thread.running_turn.is_some() || !is_source_pause {
+        let lifecycle = self.provider_thread()?.lifecycle;
+        let is_source_pause = matches!(lifecycle.pause_reason(), Some(PauseReason::UsageLimit { turn_id, .. }) if *turn_id == open.turn_id);
+        if lifecycle.running_turn().is_some() || !is_source_pause {
             return Ok(None);
         }
         let origin = MessageOrigin::Continuation {
@@ -133,7 +135,9 @@ impl Store {
     ) -> Result<Vec<(ThreadId, TurnId)>, StoreError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, paused FROM threads
-             WHERE provider = ?1 AND paused IS NOT NULL AND running_turn IS NULL ORDER BY rowid",
+             WHERE provider = ?1 AND paused IS NOT NULL AND running_turn IS NULL
+               AND archived_at IS NULL
+             ORDER BY rowid",
         )?;
         let rows = statement.query_map([provider_name(provider)], |row| {
             let pause: Option<PauseReason> = from_column(row, 1)?;

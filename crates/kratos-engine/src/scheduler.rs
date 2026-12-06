@@ -365,9 +365,10 @@ impl Scheduler {
             .hub
             .write(stop.thread_id, move |write| {
                 let thread = write.provider_thread()?;
-                let source_reset = source_pause_reset(thread.paused, &stop.turn_id);
+                let source_reset =
+                    source_pause_reset(thread.lifecycle.pause_reason().cloned(), &stop.turn_id);
                 if thread.thread.provider != stop.provider
-                    || thread.running_turn.is_some()
+                    || thread.lifecycle.running_turn().is_some()
                     || source_reset.is_none()
                     || write.open_continuation()?.is_some()
                 {

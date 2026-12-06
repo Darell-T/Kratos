@@ -1,6 +1,6 @@
 use kratos_protocol::{
-    ApprovalId, ContinuationId, MessageId, MessageStatus, QuestionId, Seq, ThreadId, WorkspaceId,
-    WorktreeId,
+    ApprovalId, ContinuationId, MessageId, MessageStatus, QuestionId, Seq, ThreadId, TurnId,
+    WorkspaceId, WorktreeId,
 };
 use kratos_store::{Refusal, StoreError};
 
@@ -59,6 +59,20 @@ fn each_store_error_has_one_request_refusal_classification() {
         ),
         (
             StoreError::ThreadArchived(ThreadId::new("t".into())),
+            Some(Refusal::Conflict),
+        ),
+        (
+            StoreError::TurnAlreadyRunning {
+                thread_id: ThreadId::new("t".into()),
+                running_turn: TurnId::new("turn-1".into()),
+            },
+            Some(Refusal::Conflict),
+        ),
+        (
+            StoreError::TurnNotRunning {
+                thread_id: ThreadId::new("t".into()),
+                turn_id: TurnId::new("turn-2".into()),
+            },
             Some(Refusal::Conflict),
         ),
         (
