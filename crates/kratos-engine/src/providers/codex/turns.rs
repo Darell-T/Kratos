@@ -14,7 +14,7 @@ use serde_json::json;
 use super::actor::{Actor, Done, Reply};
 use super::approvals::settle_closed;
 use super::profiles::Profile;
-use super::servers::ServerKey;
+use super::servers::{CloseReason, ServerKey};
 use super::threads::{Turn, TurnWork};
 use super::{ProviderError, policy, wire};
 use crate::providers::worktree_gone;
@@ -728,7 +728,7 @@ impl Actor {
             .and_then(|thread| thread.turn.work_mut());
         if current.is_some_and(|work| work.stop_id == Some(stop_id)) {
             let key = ServerKey::Thread(thread_id.clone());
-            if let Some(codex) = self.servers.begin_close(&key) {
+            if let Some(codex) = self.servers.begin_close(&key, CloseReason::StopTimeout) {
                 tokio::spawn(async move { codex.terminate().await });
             }
         }

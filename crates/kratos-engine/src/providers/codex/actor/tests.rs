@@ -800,7 +800,13 @@ async fn the_idle_check_asks_a_server_found_busy_again_after_another_idle_time()
         )
         .await;
     let past_idle = || Instant::now() + THREAD_IDLE_CLOSE + Duration::from_secs(1);
-    let check = |harness: &Harness| harness.actor.servers.get(&key).map(|slot| slot.terminals);
+    let check = |harness: &Harness| {
+        harness
+            .actor
+            .servers
+            .running(&key)
+            .map(|running| running.terminals)
+    };
 
     harness.actor.retire_idle(past_idle());
     harness
@@ -907,4 +913,265 @@ async fn close_archived_removes_a_queued_thread_from_the_wait_queue() {
     assert!(closed.is_ok(), "{closed:?}");
     assert!(!harness.actor.servers.waits(&key));
     harness.close().await;
+}
+
+#[tokio::test]
+async fn stop_server_moves_dying_process_out_of_up_state() {
+    let mut harness = Harness::start().await;
+    harness
+        .attached_reply()
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    let key = harness.key();
+
+    harness.actor.stop_server(&key, "write failed").await;
+
+    assert!(
+        harness.actor.servers.codex(&key).is_none(),
+        "dying server must no longer be returned by codex()"
+    );
+    assert!(
+        harness.actor.servers.any_up().is_none(),
+        "dying server must no longer be returned by any_up()"
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn stop_timeout_records_restart_failure_instead_of_clearing_backoff() {
+    let mut harness = Harness::start().await;
+    harness
+        .attached_reply()
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    let message_id = MessageId::new("hung".into());
+    harness.send(&harness.thread_id.clone(), &message_id).await;
+    harness.actor.dispatch(&harness.thread_id).await;
+    harness.held("turn/start").await;
+    harness
+        .control(
+            "test/settleTurn",
+            json!({
+                "method": "turn/start",
+                "result": { "turn": { "id": "hung-turn", "items": [], "status": "inProgress" } },
+            }),
+        )
+        .await;
+    harness
+        .completion(|done| matches!(done, Done::StartAnswered { .. }))
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    let (stop_tx, _stop_rx) = oneshot::channel();
+    harness.actor.stop(&harness.thread_id, stop_tx).await;
+    let stop_id = harness.actor.threads[&harness.thread_id]
+        .turn
+        .running_id()
+        .and_then(|_| match &harness.actor.threads[&harness.thread_id].turn {
+            crate::providers::codex::threads::Turn::Running { work, .. } => work.stop_id,
+            _ => None,
+        })
+        .expect("stop armed a stop_id");
+
+    let key = harness.key();
+    harness
+        .actor
+        .on_stop_expired(&harness.thread_id.clone(), stop_id);
+    loop {
+        let frame = tokio::time::timeout(WAIT, harness.actor.frames.recv())
+            .await
+            .expect("terminated server exits")
+            .expect("actor holds a sender");
+        let exited = frame.key == key && matches!(frame.incoming, Incoming::Exited(_));
+        if frame.generation == harness.actor.servers.generation(&frame.key) {
+            harness.actor.on_incoming(frame.key, frame.incoming).await;
+        }
+        if exited {
+            break;
+        }
+    }
+
+    let in_backoff = harness
+        .actor
+        .servers
+        .get(&key)
+        .is_some_and(|slot| slot.restarts.in_backoff());
+    harness.close().await;
+    assert!(
+        in_backoff,
+        "stop-timeout termination must record a restart failure and enter backoff"
+    );
+}
+
+#[tokio::test]
+async fn archived_closing_refuses_deferred_commands_and_never_respawns_on_exit() {
+    let mut harness = Harness::start().await;
+    harness
+        .attached_reply()
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    let message_id = MessageId::new("uncertain".into());
+    harness.send(&harness.thread_id.clone(), &message_id).await;
+    let uncertain = message_id.clone();
+    harness
+        .actor
+        .write(&harness.thread_id, move |write| {
+            write.set_message_status(&uncertain, MessageStatus::Submitting)?;
+            queue::mark_uncertain(write, uncertain, "lost".into())
+        })
+        .await
+        .unwrap();
+    let key = harness.key();
+
+    let (close_tx, close_rx) = oneshot::channel();
+    harness
+        .actor
+        .close_archived(&harness.thread_id.clone(), close_tx);
+
+    let (skills_tx, mut skills_rx) = oneshot::channel();
+    harness
+        .actor
+        .on_command(Command::Skills {
+            thread_id: harness.thread_id.clone(),
+            reply: skills_tx,
+        })
+        .await;
+    let (run_tx, mut run_rx) = oneshot::channel();
+    harness
+        .actor
+        .on_command(Command::Run {
+            thread_id: harness.thread_id.clone(),
+            command: vec!["echo".into()],
+            timeout: WAIT,
+            reply: run_tx,
+        })
+        .await;
+    let (discard_tx, mut discard_rx) = oneshot::channel();
+    harness
+        .actor
+        .on_command(Command::Discard {
+            thread_id: harness.thread_id.clone(),
+            message_id,
+            reply: discard_tx,
+        })
+        .await;
+
+    let skills_reply = skills_rx.try_recv();
+    let run_reply = run_rx.try_recv();
+    let discard_reply = discard_rx.try_recv();
+
+    loop {
+        let frame = tokio::time::timeout(WAIT, harness.actor.frames.recv())
+            .await
+            .expect("archived server exits")
+            .expect("actor holds a sender");
+        let exited = frame.key == key && matches!(frame.incoming, Incoming::Exited(_));
+        if frame.generation == harness.actor.servers.generation(&frame.key) {
+            harness.actor.on_incoming(frame.key, frame.incoming).await;
+        }
+        if exited {
+            break;
+        }
+    }
+    tokio::time::timeout(WAIT, close_rx)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let slot_after_exit = harness.actor.servers.get(&key).is_some();
+    let waits_after_exit = harness.actor.servers.waits(&key);
+    harness.close().await;
+
+    assert!(
+        matches!(skills_reply, Ok(Err(ProviderError::Conflict(_)))),
+        "skills must be refused immediately while archived-closing: {skills_reply:?}"
+    );
+    assert!(
+        matches!(run_reply, Ok(Err(ProviderError::Conflict(_)))),
+        "run must be refused immediately while archived-closing: {run_reply:?}"
+    );
+    assert!(
+        matches!(discard_reply, Ok(Err(ProviderError::Conflict(_)))),
+        "discard must be refused immediately while archived-closing: {discard_reply:?}"
+    );
+    assert!(!waits_after_exit, "archived slot must not be re-queued");
+    assert!(
+        !slot_after_exit,
+        "archived slot must not respawn after exit"
+    );
+}
+
+#[tokio::test]
+async fn late_quiet_reply_does_not_mark_closing_server_keep_alive() {
+    use crate::providers::codex::servers::THREAD_IDLE_CLOSE;
+
+    let mut harness = Harness::start().await;
+    harness
+        .attached_reply()
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    let key = harness.key();
+    let terminal = json!({ "command": "npm run dev", "cwd": "/project", "itemId": "item-1",
+                           "processId": "process-1" });
+    harness
+        .control(
+            "test/backgroundTerminals",
+            json!({ "terminals": [terminal] }),
+        )
+        .await;
+
+    harness
+        .actor
+        .retire_idle(Instant::now() + THREAD_IDLE_CLOSE + Duration::from_secs(1));
+    let late_quiet = harness
+        .completion(|done| matches!(done, Done::Quiet { .. }))
+        .await;
+
+    let (close_tx, close_rx) = oneshot::channel();
+    harness
+        .actor
+        .close_archived(&harness.thread_id.clone(), close_tx);
+    late_quiet.apply(&mut harness.actor).await;
+
+    let terminals = harness
+        .actor
+        .servers
+        .running(&key)
+        .map(|running| running.terminals);
+    tokio::time::timeout(WAIT, close_rx)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    harness.close().await;
+    assert_eq!(
+        terminals, None,
+        "a closing server cannot hold a TerminalCheck or be marked KeepAlive by a late Done::Quiet"
+    );
+}
+
+#[tokio::test]
+async fn close_all_answers_closing_start_waiters() {
+    let mut harness = Harness::start().await;
+    let key = harness.key();
+    assert!(harness.actor.connection(&key).unwrap().is_none());
+
+    let (close_tx, mut close_rx) = oneshot::channel();
+    harness
+        .actor
+        .close_archived(&harness.thread_id.clone(), close_tx);
+
+    harness.actor.shutdown().await;
+
+    let answer = close_rx.try_recv();
+    harness.close().await;
+    assert!(
+        matches!(answer, Ok(Ok(()))),
+        "close_all must finish pending ClosingStart and answer its waiters: {answer:?}"
+    );
 }

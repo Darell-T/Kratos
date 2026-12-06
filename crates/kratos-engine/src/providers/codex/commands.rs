@@ -9,7 +9,7 @@ use kratos_codex_client::{Codex, methods, types};
 use kratos_protocol::{CommandResult, Skill, ThreadId};
 use serde_json::json;
 
-use super::actor::{Actor, Command, Reply};
+use super::actor::{Actor, Command, DeferredCommand, Reply};
 use super::profiles::{NpmCache, Profile};
 use super::servers::ServerKey;
 use super::{ProviderError, wire};
@@ -132,10 +132,10 @@ impl Actor {
             return;
         }
         let key = ServerKey::Thread(thread_id.clone());
-        let codex = match self.connection(&key) {
-            Ok(Some(codex)) => codex,
+        let (codex, pending_request) = match self.connection_with_guard(&key) {
+            Ok(Some(connected)) => connected,
             Ok(None) => {
-                let deferred = Command::Skills { thread_id, reply };
+                let deferred = DeferredCommand::Skills { thread_id, reply };
                 self.servers.slot(&key).deferred.push(deferred);
                 return;
             }
@@ -145,7 +145,6 @@ impl Actor {
             }
         };
         let folder = self.threads[&thread_id].folder.clone();
-        let pending_request = self.servers.request_guard(&key);
         tokio::spawn(async move {
             let _guard = pending_request;
             let _ = reply.send(list_skills(&codex, folder).await);
@@ -167,10 +166,10 @@ impl Actor {
             return;
         }
         let key = ServerKey::Thread(thread_id.clone());
-        let codex = match self.connection(&key) {
-            Ok(Some(codex)) => codex,
+        let (codex, pending_request) = match self.connection_with_guard(&key) {
+            Ok(Some(connected)) => connected,
             Ok(None) => {
-                let deferred = Command::Run {
+                let deferred = DeferredCommand::Run {
                     thread_id,
                     command,
                     timeout,
@@ -187,7 +186,6 @@ impl Actor {
         let thread = &self.threads[&thread_id];
         let profile = Profile::for_settings(&thread.settings);
         let folder = thread.folder.clone();
-        let pending_request = self.servers.request_guard(&key);
         tokio::spawn(async move {
             let _guard = pending_request;
             let mut reply = reply;

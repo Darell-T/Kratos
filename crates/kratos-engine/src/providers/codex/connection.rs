@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
@@ -8,10 +9,11 @@ use kratos_protocol::{ContextLimit, MessageStatus, Provider, RequiredText, Threa
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use super::actor::{Actor, Done, Frame, Opened};
+use super::actor::{Actor, Done, Frame, Opened, Reply};
 use super::profiles::{NpmCache, Profile, temp_folder};
 use super::recovery::{self, EndReason, EndingTurn, Unfinished};
-use super::servers::{Server, ServerKey, TerminalCheck};
+use super::room::backoff_error;
+use super::servers::{CloseReason, RunningServer, ServerKey, ServerState};
 use super::threads::{Link, ThreadState, Turn};
 use super::{CodexSettings, ProviderError, policy, wire};
 use crate::mcp::{self, McpServer};
@@ -22,6 +24,8 @@ const LONGEST_RETRY_WAIT: Duration = Duration::from_secs(60);
 /// An exit sooner than this after the start counts as a failed start.
 const SETTLED_AFTER: Duration = Duration::from_secs(60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+type PendingStarts = HashMap<(ServerKey, u64), Vec<Reply<()>>>;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum StartError {
@@ -53,22 +57,28 @@ impl Restarts {
         }
     }
 
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
     fn started(&mut self) {
         self.started_at = Some(Instant::now());
     }
 
-    /// A failed start, or an exit soon after one.
+    /// A failed start, a forced close, or an exit soon after a start.
     fn failed(&mut self) {
         let wait = FIRST_RETRY_WAIT
             .saturating_mul(1 << self.failures_in_a_row.min(6))
             .min(LONGEST_RETRY_WAIT);
         self.failures_in_a_row += 1;
         self.not_before = Some(Instant::now() + wait);
+        self.started_at = None;
     }
 
     fn exited(&mut self) {
         let settled = self
             .started_at
+            .take()
             .is_some_and(|started| started.elapsed() >= SETTLED_AFTER);
         if settled {
             self.failures_in_a_row = 0;
@@ -161,7 +171,7 @@ impl Actor {
                 let generation = self.servers.generation(&key);
                 let slot = self.servers.slot(&key);
                 slot.restarts.started();
-                slot.server = Server::Up(codex.clone());
+                slot.server = ServerState::Up(RunningServer::new(codex.clone()));
                 let deferred = std::mem::take(&mut slot.deferred);
                 tokio::spawn(forward(
                     key.clone(),
@@ -169,9 +179,9 @@ impl Actor {
                     incoming,
                     self.frame_sender.clone(),
                 ));
-                self.read_account(&key, codex);
+                self.read_account(&key);
                 for deferred in deferred {
-                    self.on_command(deferred).await;
+                    self.on_command(deferred.into_command()).await;
                 }
                 self.reconcile_waiting().await;
                 if let ServerKey::Thread(thread_id) = &key {
@@ -181,10 +191,10 @@ impl Actor {
             Err(error) => {
                 let slot = self.servers.slot(&key);
                 slot.restarts.failed();
-                slot.server = Server::Down;
+                slot.server = ServerState::Down;
                 let message = error.to_string();
                 for deferred in std::mem::take(&mut slot.deferred) {
-                    deferred.fail_deferred(ProviderError::Unavailable(message.clone()));
+                    deferred.fail(ProviderError::Unavailable(message.clone()));
                 }
                 if let ServerKey::Thread(thread_id) = &key {
                     self.pause_unavailable_if_waiting(thread_id, message).await;
@@ -197,12 +207,12 @@ impl Actor {
     fn finish_closing_start(
         &mut self,
         key: &ServerKey,
-        waiters: Vec<super::actor::Reply<()>>,
+        waiters: Vec<Reply<()>>,
         result: Result<(Codex, mpsc::Receiver<Incoming>), StartError>,
     ) {
         if let Some(slot) = self.servers.get_mut(key) {
             for deferred in std::mem::take(&mut slot.deferred) {
-                deferred.fail_deferred(ProviderError::Conflict("The thread is archived".into()));
+                deferred.fail(ProviderError::Conflict("The thread is archived".into()));
             }
         }
         self.servers.advance_generation(key);
@@ -227,10 +237,13 @@ impl Actor {
     ) -> Result<Option<String>, ProviderError> {
         self.load(thread_id).await?;
         let key = ServerKey::Thread(thread_id.clone());
+        if self.servers.is_closing_archived(&key) {
+            return Err(ProviderError::Conflict("The thread is archived".into()));
+        }
         if self
             .servers
             .get(&key)
-            .is_some_and(|slot| matches!(slot.server, Server::Closing(_) | Server::ClosingStart(_)))
+            .is_some_and(|slot| matches!(slot.server, ServerState::Closing { .. }))
         {
             return Ok(None);
         }
@@ -433,7 +446,7 @@ impl Actor {
                 && (self
                     .servers
                     .get(&key)
-                    .is_some_and(|slot| matches!(slot.server, Server::Starting))
+                    .is_some_and(|slot| matches!(slot.server, ServerState::Starting))
                     || self.servers.waits(&key));
             if waits_for_codex {
                 self.reconcile.push(thread_id);
@@ -509,42 +522,132 @@ impl Actor {
     pub(super) async fn on_exit(&mut self, key: ServerKey, exit: Exit) {
         self.servers.advance_generation(&key);
         let slot = self.servers.slot(&key);
-        let ended = std::mem::replace(&mut slot.server, Server::Down);
-        slot.terminals = TerminalCheck::NotAsked;
-        if matches!(ended, Server::Closing(_)) {
-            slot.restarts = Restarts::default();
-        } else {
-            slot.restarts.exited();
+        let ended = std::mem::replace(&mut slot.server, ServerState::Down);
+        let archived = matches!(
+            ended,
+            ServerState::Closing {
+                reason: CloseReason::Archived,
+                ..
+            }
+        );
+        match ended {
+            ServerState::Closing {
+                reason: CloseReason::Idle | CloseReason::Archived,
+                ..
+            } => slot.restarts.reset(),
+            ServerState::Closing {
+                reason: CloseReason::StopTimeout | CloseReason::WriteFailed,
+                ..
+            } => slot.restarts.failed(),
+            ServerState::Up(_)
+            | ServerState::Down
+            | ServerState::Starting
+            | ServerState::ClosingStart(_) => slot.restarts.exited(),
         }
-        if !slot.deferred.is_empty() {
-            self.servers.wait(&key);
-        }
+        self.settle_deferred_on_exit(&key, archived);
         if let ServerKey::Thread(thread_id) = &key {
             self.detach(thread_id, &exit.to_string()).await;
-            self.dispatch(thread_id).await;
+            if !archived {
+                self.dispatch(thread_id).await;
+            }
         }
         self.servers.forget_if_unused(&key);
         self.admit_waiting();
     }
 
+    fn settle_deferred_on_exit(&mut self, key: &ServerKey, archived: bool) {
+        let Some(slot) = self.servers.get_mut(key) else {
+            return;
+        };
+        if slot.deferred.is_empty() {
+            return;
+        }
+        if archived {
+            for deferred in std::mem::take(&mut slot.deferred) {
+                deferred.fail(ProviderError::Conflict("The thread is archived".into()));
+            }
+            return;
+        }
+        if let Err(wait) = slot.restarts.may_start() {
+            for deferred in std::mem::take(&mut slot.deferred) {
+                deferred.fail(backoff_error(wait));
+            }
+        } else {
+            self.servers.wait(key);
+        }
+    }
+
     pub(super) async fn stop_server(&mut self, key: &ServerKey, reason: &str) {
-        if let Some(codex) = self.servers.codex(key) {
+        if let Some(codex) = self.servers.begin_close(key, CloseReason::WriteFailed) {
             eprintln!("closing Codex for {key:?}: {reason}");
             tokio::spawn(async move { codex.close().await });
         }
     }
 
     pub(super) async fn close_all(&mut self) {
-        let closes = self.servers.keys().into_iter().filter_map(|key| {
-            match &self.servers.get(&key)?.server {
-                Server::Up(codex) | Server::Closing(codex) => {
-                    let codex = codex.clone();
-                    Some(async move { codex.close().await })
-                }
-                Server::Down | Server::Starting | Server::ClosingStart(_) => None,
+        self.servers.clear_waiting();
+        let (closes, pending_starts) = self.take_servers_for_shutdown();
+        futures_util::future::join_all(closes.into_iter().map(|codex| async move {
+            codex.close().await;
+        }))
+        .await;
+        self.drain_pending_starts(pending_starts).await;
+    }
+
+    fn take_servers_for_shutdown(&mut self) -> (Vec<Codex>, PendingStarts) {
+        let mut closes = Vec::new();
+        let mut pending_starts = HashMap::new();
+        for key in self.servers.keys() {
+            let Some(slot) = self.servers.get_mut(&key) else {
+                continue;
+            };
+            let archived = slot.is_closing_archived();
+            for deferred in std::mem::take(&mut slot.deferred) {
+                let error = if archived {
+                    ProviderError::Conflict("The thread is archived".into())
+                } else {
+                    ProviderError::Stopped
+                };
+                deferred.fail(error);
             }
-        });
-        futures_util::future::join_all(closes).await;
+            let generation = slot.generation;
+            match std::mem::replace(&mut slot.server, ServerState::Down) {
+                ServerState::Up(running) => closes.push(running.codex),
+                ServerState::Closing { codex, .. } => closes.push(codex),
+                ServerState::Starting => {
+                    pending_starts.insert((key, generation), Vec::new());
+                }
+                ServerState::ClosingStart(waiters) => {
+                    pending_starts.insert((key, generation), waiters);
+                }
+                ServerState::Down => {}
+            }
+        }
+        (closes, pending_starts)
+    }
+
+    async fn drain_pending_starts(&mut self, mut pending_starts: PendingStarts) {
+        while !pending_starts.is_empty() {
+            let Some(completion) = self.completions.recv().await else {
+                break;
+            };
+            if matches!(completion.done, Done::Connected { .. })
+                && let Some(waiters) =
+                    pending_starts.remove(&(completion.key, completion.generation))
+            {
+                if let Done::Connected {
+                    result: Ok((codex, _)),
+                } = completion.done
+                {
+                    codex.close().await;
+                }
+                for reply in waiters {
+                    let _ = reply.send(Ok(()));
+                }
+            } else {
+                completion.done.discard_stale().await;
+            }
+        }
     }
 
     /// The thread's state, read from the store the first time the actor sees the thread.
@@ -765,5 +868,20 @@ mod tests {
             "launch must not set npm_config_cache: {:?}",
             launched.env_set
         );
+    }
+
+    #[test]
+    fn restarts_clears_started_at_after_exit_and_failure() {
+        let mut restarts = Restarts::default();
+        restarts.started();
+        assert!(restarts.started_at.is_some());
+        restarts.exited();
+        assert!(restarts.started_at.is_none());
+        assert!(restarts.in_backoff());
+
+        restarts.started();
+        assert!(restarts.started_at.is_some());
+        restarts.failed();
+        assert!(restarts.started_at.is_none());
     }
 }

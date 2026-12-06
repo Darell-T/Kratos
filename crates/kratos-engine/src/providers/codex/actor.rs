@@ -116,16 +116,61 @@ pub(super) enum Command {
     },
 }
 
-impl Command {
-    pub(super) fn fail_deferred(self, error: ProviderError) {
+pub(super) enum DeferredCommand {
+    Discard {
+        thread_id: ThreadId,
+        message_id: MessageId,
+        reply: Reply<Message>,
+    },
+    RefreshUsage {
+        reply: Reply<()>,
+    },
+    Skills {
+        thread_id: ThreadId,
+        reply: Reply<Vec<Skill>>,
+    },
+    Run {
+        thread_id: ThreadId,
+        command: Vec<String>,
+        timeout: Duration,
+        reply: Reply<CommandResult>,
+    },
+}
+
+impl DeferredCommand {
+    pub(super) fn fail(self, error: ProviderError) {
         match self {
-            Command::Discard { reply, .. } => drop(reply.send(Err(error))),
-            Command::RefreshUsage { reply } => drop(reply.send(Err(error))),
-            Command::Skills { reply, .. } => drop(reply.send(Err(error))),
-            Command::Run { reply, .. } => drop(reply.send(Err(error))),
-            _ => {
-                unreachable!("only discard, refresh usage, skills and run commands wait for Codex")
-            }
+            Self::Discard { reply, .. } => drop(reply.send(Err(error))),
+            Self::RefreshUsage { reply } => drop(reply.send(Err(error))),
+            Self::Skills { reply, .. } => drop(reply.send(Err(error))),
+            Self::Run { reply, .. } => drop(reply.send(Err(error))),
+        }
+    }
+
+    pub(super) fn into_command(self) -> Command {
+        match self {
+            Self::Discard {
+                thread_id,
+                message_id,
+                reply,
+            } => Command::Discard {
+                thread_id,
+                message_id,
+                reply,
+            },
+            Self::RefreshUsage { reply } => Command::RefreshUsage { reply },
+            Self::Skills { thread_id, reply } => Command::Skills { thread_id, reply },
+            Self::Run {
+                thread_id,
+                command,
+                timeout,
+                reply,
+            } => Command::Run {
+                thread_id,
+                command,
+                timeout,
+                reply,
+            },
         }
     }
 }
@@ -191,9 +236,9 @@ pub(super) enum Done {
 }
 
 pub(super) struct Completion {
-    key: ServerKey,
-    generation: u64,
-    done: Done,
+    pub(super) key: ServerKey,
+    pub(super) generation: u64,
+    pub(super) done: Done,
 }
 
 impl Completion {
@@ -217,7 +262,7 @@ fn process_exited() -> ProviderError {
 }
 
 impl Done {
-    async fn discard_stale(self) {
+    pub(super) async fn discard_stale(self) {
         match self {
             Done::Connected {
                 result: Ok((codex, _)),
