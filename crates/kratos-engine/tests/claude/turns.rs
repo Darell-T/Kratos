@@ -1,4 +1,4 @@
-//! The scenarios of `packages/engine/test/claude-turns.test.ts` against the Rust provider: when a
+//! The TypeScript engine's Claude turn scenarios against the Rust provider: when a
 //! message is written to Claude, what accepts it, what ends a turn, and how a stop settles.
 
 use std::time::Duration;

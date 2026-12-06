@@ -1,4 +1,4 @@
-//! The scenarios of `packages/engine/test/claude-reliability.test.ts` against the Rust provider:
+//! The TypeScript engine's Claude reliability scenarios against the Rust provider:
 //! what becomes of a message when Claude exits, what an engine restart leaves, and what a change
 //! of settings does to the process.
 

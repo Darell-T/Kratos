@@ -45,7 +45,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version-file: .nvmrc
+          node-version: 24
       - name: Install pinned native Codex without package scripts
         shell: pwsh
         run: |
@@ -75,16 +75,3 @@ jobs:
       # gets rethought rather than split into a tiny helper. kratos-command-safety is Codex's code,
       # copied unchanged so it can be compared with upstream, so its functions keep Codex's shape.
       - run: pipx run --spec lizard==1.24.2 lizard -l rust -C 11 -w -x "crates/kratos-command-safety/*" crates tools
-
-  node:
-    name: Node tools
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
-      - run: npm run check
