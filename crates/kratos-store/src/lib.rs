@@ -1,10 +1,8 @@
 //! The engine's SQLite records.
 //!
 //! [`Store::open`] locks the data directory, backs up a database that has an older schema, and runs
-//! the migrations. Migrations 1 to 4 are the TypeScript engine's, so the Rust engine opens what
-//! that engine wrote; from migration 5 on the schema is the Rust engine's own. The store is
-//! synchronous and owns one connection. Everything that appends to a thread's log goes through a
-//! [`ThreadWrite`].
+//! the migrations. The store is synchronous and owns one connection. Everything that appends to a
+//! thread's log goes through a [`ThreadWrite`].
 
 mod backups;
 mod columns;
@@ -72,9 +70,9 @@ impl Store {
                 supported: SCHEMA_VERSION,
             });
         }
-        // The TypeScript store's settings, plus synchronous = FULL. FULL is SQLite's default,
-        // written down because a commit lost to a power cut would hand its seq to the next event,
-        // and a client that already saw that seq would drop the new event as a duplicate.
+        // synchronous = FULL is SQLite's default, written down because a commit lost to a power cut
+        // would hand its seq to the next event, and a client that already saw that seq would drop
+        // the new event as a duplicate.
         for (name, value) in [
             ("journal_mode", "WAL"),
             ("foreign_keys", "ON"),

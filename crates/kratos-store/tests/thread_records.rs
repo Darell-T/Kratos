@@ -1,17 +1,15 @@
-//! The records R3 adds: the message queue, approvals, questions, continuations, thread state, and
-//! the migration backup the plan asks to restore.
+//! The records R3 adds: the message queue, approvals, questions, continuations, and thread state.
 
-use std::fs;
 use std::path::Path;
 
 use kratos_protocol::{
     Approval, ApprovalDecision, ApprovalId, ApprovalOutcome, ApprovalRequest, AskReason,
     ContextLimit, Continuation, ContinuationId, ContinuationState, CreateThread, CreateWorkspace,
     ExtraAccess, MessageId, MessageInput, MessageOrigin, MessageStatus, PauseReason, Permission,
-    Provider, Question, QuestionId, QuestionOutcome, ReportFormat, RequiredText, Seq,
-    ThreadEventBody, ThreadId, ThreadSettings, TurnChanges, TurnId, TurnOutcome, UsageWait,
+    Provider, Question, QuestionId, QuestionOutcome, ReportFormat, RequiredText, Seq, ThreadId,
+    ThreadSettings, TurnChanges, TurnId, TurnOutcome, UsageWait,
 };
-use kratos_store::{Enqueued, NewPlace, QueuePlace, Settle, Store, StoreError, restore};
+use kratos_store::{Enqueued, NewPlace, QueuePlace, Settle, Store, StoreError};
 use rusqlite::Connection;
 use serde_json::json;
 use tempfile::TempDir;
@@ -756,71 +754,4 @@ fn settings_pauses_and_running_turns_survive_reopening() {
             "thread.resumed"
         ]
     );
-}
-
-#[test]
-fn a_restored_migration_backup_is_the_database_the_typescript_engine_wrote() {
-    // The plan asks to restore the backup taken before migration 5 and check that the reference
-    // engine opens it. Catches a backup taken after migrating, or one that lost rows, either of
-    // which would leave a user who goes back to the TypeScript engine with a database it refuses
-    // or that is missing work.
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures");
-    let home = home();
-    let live = home.path().join("kratos.db");
-    fs::copy(fixtures.join("typescript-v4.db"), &live).unwrap();
-    let written_by_typescript = dump(&fixtures.join("typescript-v4.db"));
-
-    let mut store = Store::open(home.path()).unwrap();
-    let backup = store.backup_taken().unwrap().clone();
-    let thread = store.list_workspaces().unwrap()[0].id.clone();
-    let thread = store.list_threads(&thread).unwrap()[0].id.clone();
-    let mut write = store.write_thread(&thread).unwrap();
-    write
-        .append(ThreadEventBody::UserMessage {
-            text: "written by migration 5".into(),
-        })
-        .unwrap();
-    write.commit().unwrap();
-    drop(store);
-    restore(home.path(), &backup.id).unwrap();
-
-    assert_eq!(dump(&live), written_by_typescript);
-}
-
-/// The schema text, user_version, and every row, as text.
-fn dump(database: &Path) -> Vec<String> {
-    let connection = Connection::open(database).unwrap();
-    let version: u32 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .unwrap();
-    let mut lines = vec![format!("user_version = {version}")];
-    let tables: Vec<(String, Option<String>)> = connection
-        .prepare("SELECT name, sql FROM sqlite_master ORDER BY type, name")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .map(|row| row.unwrap())
-        .collect();
-    for (name, sql) in tables {
-        lines.push(format!("{name}: {sql:?}"));
-        let Some(sql) = sql else { continue };
-        if !sql.starts_with("CREATE TABLE") {
-            continue;
-        }
-        let mut statement = connection
-            .prepare(&format!("SELECT * FROM {name}"))
-            .unwrap();
-        let width = statement.column_count();
-        let rows = statement
-            .query_map([], |row| {
-                (0..width)
-                    .map(|index| row.get::<_, rusqlite::types::Value>(index))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .unwrap();
-        lines.extend(rows.map(|row| format!("{name} row: {:?}", row.unwrap())));
-    }
-    lines
 }

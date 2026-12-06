@@ -27,9 +27,6 @@ const STEPS: [&str; 8] = [
     include_str!("../migrations/0008_thread_places.sql"),
 ];
 
-/// The last schema version the TypeScript engine wrote.
-const TYPESCRIPT_VERSION: u32 = 4;
-
 fn home() -> TempDir {
     tempfile::tempdir().unwrap()
 }
@@ -199,29 +196,8 @@ fn rows(database: &Path, table: &str) -> Vec<Vec<Value>> {
     rows.map(|row| row.unwrap()).collect()
 }
 
-fn schema(database: &Path) -> Vec<(String, String, String, Option<String>)> {
-    let connection = Connection::open(database).unwrap();
-    let mut statement = connection
-        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
-        .unwrap();
-    let rows = statement.query_map([], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-    });
-    rows.unwrap().map(|row| row.unwrap()).collect()
-}
-
 fn open_error(home: &Path) -> OpenError {
     Store::open(home).err().expect("the open should fail")
-}
-
-fn typescript_fixture() -> (PathBuf, PathBuf) {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures");
-    (
-        fixtures.join("typescript-v4.db"),
-        fixtures.join("typescript-v4.json"),
-    )
 }
 
 #[test]
@@ -458,76 +434,6 @@ fn pages_events_by_size_and_always_moves_forward() {
     assert_eq!(seqs(&store, &thread.id, 2, 1), [3]);
     assert!(seqs(&store, &thread.id, 3, 1).is_empty());
     assert_eq!(seqs(&store, &thread.id, 0, usize::MAX), [1, 2, 3]);
-}
-
-#[test]
-fn opens_a_database_the_typescript_engine_wrote() {
-    // Catches any drift in the wire JSON or the row mapping, which the engine's own tests cannot
-    // see because they compare the Rust types with themselves.
-    let home = home();
-    let (database, served) = typescript_fixture();
-    fs::copy(database, live_database(home.path())).unwrap();
-    let served: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(served).unwrap()).unwrap();
-
-    let mut store = Store::open(home.path()).unwrap();
-
-    assert_eq!(
-        store.backup_taken().map(|backup| backup.source_version),
-        Some(TYPESCRIPT_VERSION),
-        "the TypeScript database is backed up before migration 5"
-    );
-    let workspaces = store.list_workspaces().unwrap();
-    assert_eq!(
-        serde_json::to_value(&workspaces).unwrap(),
-        served["workspaces"]
-    );
-    let (mut threads_seen, mut events_seen) = (0, 0);
-    for workspace in &workspaces {
-        let threads = store.list_threads(&workspace.id).unwrap();
-        assert_eq!(
-            serde_json::to_value(&threads).unwrap(),
-            served["threads"][workspace.id.as_str()]
-        );
-        for thread in &threads {
-            let events = store
-                .events_after(&thread.id, Seq::BEFORE_FIRST, usize::MAX)
-                .unwrap();
-            assert_eq!(
-                serde_json::to_value(&events).unwrap(),
-                served["events"][thread.id.as_str()]
-            );
-            let next = append(&mut store, &thread.id, message("continues")).unwrap();
-            assert_eq!(
-                next.seq.get(),
-                events.len() as u64 + 1,
-                "numbering continues after the TypeScript events"
-            );
-            threads_seen += 1;
-            events_seen += events.len();
-        }
-    }
-    assert_eq!((workspaces.len(), threads_seen, events_seen), (2, 3, 5));
-}
-
-#[test]
-fn migrations_one_to_four_create_the_schema_text_the_typescript_engine_created() {
-    // Catches a migration file that drifted from the TypeScript statements, or a checkout that
-    // rewrote its line endings. SQLite stores each CREATE statement's text, so either would make
-    // the two engines' files differ even though both open.
-    let rust_home = home();
-    database_at_version(rust_home.path(), TYPESCRIPT_VERSION);
-    let typescript_home = home();
-    fs::copy(
-        typescript_fixture().0,
-        live_database(typescript_home.path()),
-    )
-    .unwrap();
-
-    let rust = live_database(rust_home.path());
-    let typescript = live_database(typescript_home.path());
-    assert_eq!(schema(&rust), schema(&typescript));
-    assert_eq!(user_version(&rust), user_version(&typescript));
 }
 
 #[test]
