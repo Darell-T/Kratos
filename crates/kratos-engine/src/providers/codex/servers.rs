@@ -55,6 +55,8 @@ pub(super) struct OutstandingRequest {
 
 pub(super) struct RunningServer {
     pub codex: Codex,
+    /// When the process connected. An exit soon after counts as a failed start.
+    pub started_at: Instant,
     pub last_used: Instant,
     pub terminal_check: TerminalCheck,
     outstanding: Arc<()>,
@@ -64,6 +66,7 @@ impl RunningServer {
     pub(super) fn new(codex: Codex) -> Self {
         Self {
             codex,
+            started_at: Instant::now(),
             last_used: Instant::now(),
             terminal_check: TerminalCheck::NotAsked,
             outstanding: Arc::new(()),
@@ -102,6 +105,7 @@ pub(super) enum ServerState {
     Up(RunningServer),
     Closing {
         codex: Codex,
+        started_at: Instant,
         reason: CloseReason,
         deferred: Vec<DeferrableCommand>,
     },
@@ -288,9 +292,11 @@ impl Servers {
     }
 
     pub(super) fn begin_close(&mut self, key: &ServerKey, reason: CloseReason) -> Option<Codex> {
-        let codex = self.codex(key)?;
+        let running = self.running(key)?;
+        let (codex, started_at) = (running.codex.clone(), running.started_at);
         self.slot(key).server = ServerState::Closing {
             codex: codex.clone(),
+            started_at,
             reason,
             deferred: Vec::new(),
         };

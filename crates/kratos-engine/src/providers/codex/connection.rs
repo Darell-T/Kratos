@@ -41,7 +41,6 @@ pub(super) enum StartError {
 pub(super) struct Restarts {
     failures_in_a_row: u32,
     not_before: Option<Instant>,
-    started_at: Option<Instant>,
 }
 
 impl Restarts {
@@ -61,10 +60,6 @@ impl Restarts {
         *self = Self::default();
     }
 
-    fn started(&mut self) {
-        self.started_at = Some(Instant::now());
-    }
-
     /// A failed start, a forced close, or an exit soon after a start.
     fn failed(&mut self) {
         let wait = FIRST_RETRY_WAIT
@@ -72,15 +67,11 @@ impl Restarts {
             .min(LONGEST_RETRY_WAIT);
         self.failures_in_a_row += 1;
         self.not_before = Some(Instant::now() + wait);
-        self.started_at = None;
     }
 
-    fn exited(&mut self) {
-        let settled = self
-            .started_at
-            .take()
-            .is_some_and(|started| started.elapsed() >= SETTLED_AFTER);
-        if settled {
+    /// The process that connected at `started_at` exited.
+    fn exited(&mut self, started_at: Instant) {
+        if started_at.elapsed() >= SETTLED_AFTER {
             self.failures_in_a_row = 0;
             self.not_before = None;
         } else {
@@ -179,7 +170,6 @@ impl Actor {
         };
         match result {
             Ok((codex, incoming)) => {
-                slot.restarts.started();
                 slot.server = ServerState::Up(RunningServer::new(codex.clone()));
                 tokio::spawn(forward(
                     key.clone(),
@@ -531,16 +521,23 @@ impl Actor {
             }
             ServerState::Closing {
                 reason: CloseReason::WriteFailed,
+                started_at,
                 deferred,
                 ..
-            }
-            | ServerState::Starting { deferred }
-            | ServerState::WaitingForRoom { deferred, .. } => {
-                slot.restarts.exited();
+            } => {
+                slot.restarts.exited(started_at);
                 deferred
             }
-            ServerState::Up(_) | ServerState::Down | ServerState::StartingThenArchived { .. } => {
-                slot.restarts.exited();
+            ServerState::Up(running) => {
+                slot.restarts.exited(running.started_at);
+                Vec::new()
+            }
+            ServerState::Starting { deferred } | ServerState::WaitingForRoom { deferred, .. } => {
+                slot.restarts.failed();
+                deferred
+            }
+            ServerState::Down | ServerState::StartingThenArchived { .. } => {
+                slot.restarts.failed();
                 Vec::new()
             }
         };
@@ -857,17 +854,17 @@ mod tests {
     }
 
     #[test]
-    fn restarts_clears_started_at_after_exit_and_failure() {
+    fn an_exit_soon_after_its_start_counts_as_a_failed_start() {
         let mut restarts = Restarts::default();
-        restarts.started();
-        assert!(restarts.started_at.is_some());
-        restarts.exited();
-        assert!(restarts.started_at.is_none());
+        restarts.exited(Instant::now());
         assert!(restarts.in_backoff());
+    }
 
-        restarts.started();
-        assert!(restarts.started_at.is_some());
+    #[test]
+    fn an_exit_long_after_its_start_clears_the_backoff() {
+        let mut restarts = Restarts::default();
         restarts.failed();
-        assert!(restarts.started_at.is_none());
+        restarts.exited(Instant::now() - SETTLED_AFTER);
+        assert!(!restarts.in_backoff());
     }
 }
