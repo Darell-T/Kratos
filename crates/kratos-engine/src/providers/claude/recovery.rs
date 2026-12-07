@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 use super::actor::{Actor, Done, TranscriptWork};
 use super::ends::{TurnEnd, end_turn};
 use super::session::answer_stops;
-use super::threads::{InFlight, OpenSession};
+use super::threads::{EndedWork, InFlight, OpenSession};
 use super::{ClaudeSettings, wire};
 use crate::hub::Hub;
 use crate::providers::changes::ChangesRecorder;
@@ -155,26 +155,29 @@ impl Actor {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
-        let stopped = thread.is_stopping();
-        let Some(mut open) = thread.take_open_session() else {
+        let Some(open) = thread.take_open_session() else {
             return;
         };
-        answer_stops(open.finish_stop());
         let OpenSession {
             worked,
             started,
-            in_flight,
-            turn,
+            work,
             close_reason,
             ..
         } = *open;
+        let EndedWork {
+            in_flight,
+            turn_id: run,
+            stopped,
+            stop_waiters,
+        } = work.end();
+        answer_stops(stop_waiters);
         let reason = close_reason.unwrap_or_else(|| exit.to_string());
         if !worked {
             thread
                 .restarts
                 .failed(Instant::now(), self.settings.restart_wait, reason.clone());
         }
-        let run = turn.map(|turn| turn.id().clone());
         if in_flight.is_empty() && run.is_none() {
             return;
         }

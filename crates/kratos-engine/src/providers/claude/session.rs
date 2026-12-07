@@ -264,7 +264,6 @@ impl Actor {
                 self.pause_unavailable_if_waiting(&thread_id, reason).await;
             }
         }
-        self.settle_idle_stops(&thread_id);
     }
 
     async fn on_started(
@@ -295,7 +294,6 @@ impl Actor {
             config,
             plan,
             initialized.commands,
-            stop_waiters,
         )));
         // A new process has seen no rate limit event, so one left by an earlier process must not
         // decide how this process's first turn ended.
@@ -311,6 +309,11 @@ impl Actor {
             self.serve(&thread_id, waiter);
         }
         self.dispatch(&thread_id).await;
+        let nothing_to_stop = match self.threads.get_mut(&thread_id) {
+            Some(thread) => thread.stop_after_send(stop_waiters),
+            None => stop_waiters,
+        };
+        answer_stops(nothing_to_stop);
     }
 
     /// Ends the thread's CLI while it is idle, so the next message starts one with the settings

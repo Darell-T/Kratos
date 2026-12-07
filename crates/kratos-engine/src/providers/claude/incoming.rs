@@ -58,7 +58,7 @@ impl Actor {
                 self.mark_started(thread_id);
                 let nothing_in_flight = self.threads[thread_id]
                     .open()
-                    .is_some_and(|open| open.in_flight.is_empty());
+                    .is_some_and(|open| !open.work.has_in_flight());
                 if nothing_in_flight {
                     self.start_background_turn(thread_id).await;
                 }

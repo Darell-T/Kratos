@@ -14,7 +14,7 @@ use kratos_store::{StoreError, ThreadWrite};
 use super::actor::{Actor, Done, Reply};
 use super::ends::{Stop, TurnEnd, end_turn};
 use super::session::answer_stops;
-use super::threads::{ActiveTurn, InFlight, SessionConfig, StopId, StopState, ThreadState};
+use super::threads::{InFlight, SessionConfig, StopId, ThreadState};
 use super::{ProviderError, wire};
 use crate::providers::queue::mark_refused;
 use crate::providers::worktree_gone;
@@ -145,7 +145,7 @@ impl Actor {
         };
         let claude = open.claude.clone();
         let native = wire::native_id(&message.id).to_string();
-        open.in_flight.push(InFlight {
+        open.work.send(InFlight {
             message_id: message.id.clone(),
             native: native.clone(),
         });
@@ -177,27 +177,27 @@ impl Actor {
         }
         match result {
             Ok(()) => {
-                let asked_before_send = thread.open_mut().and_then(|open| match &mut open.stop {
-                    StopState::AfterSend { waiters } => Some(std::mem::take(waiters)),
-                    StopState::NotStopping | StopState::Interrupting { .. } => None,
-                });
-                if let Some(waiters) = asked_before_send {
-                    self.interrupt(&thread_id, waiters);
+                let asked_before_send = thread
+                    .open_mut()
+                    .map(|open| open.work.take_stops_after_send())
+                    .unwrap_or_default();
+                if !asked_before_send.is_empty() {
+                    self.interrupt(&thread_id, asked_before_send);
                 }
             }
             Err(error) => {
                 // The message never reached Claude's input, so sending it again is safe.
-                if let Some(open) = thread.open_mut() {
-                    open.in_flight
-                        .retain(|flight| flight.message_id != message_id);
-                }
+                let nothing_to_stop = thread
+                    .open_mut()
+                    .map(|open| open.work.unsent(&message_id))
+                    .unwrap_or_default();
                 let error = format!("Claude was not sent the message: {error}");
                 let _ = self
                     .write(&thread_id, move |write| {
                         mark_refused(write, message_id, error)
                     })
                     .await;
-                self.settle_idle_stops(&thread_id);
+                answer_stops(nothing_to_stop);
             }
         }
     }
@@ -211,7 +211,7 @@ impl Actor {
         self.refuse_if_parked()?;
         self.load(thread_id).await?;
         let thread = &self.threads[thread_id];
-        let has_in_flight = thread.open().is_some_and(|open| !open.in_flight.is_empty());
+        let has_in_flight = thread.open().is_some_and(|open| open.work.has_in_flight());
         if !has_in_flight || thread.is_stopping() {
             return Err(ProviderError::Conflict(
                 "Only a running turn can be steered".into(),
@@ -256,10 +256,9 @@ impl Actor {
         let Some(open) = thread.open() else {
             return;
         };
-        let Some(flight) = open.in_flight.iter().find(|flight| flight.native == uuid) else {
+        let Some((message_id, starts_turn)) = open.work.taken(uuid) else {
             return;
         };
-        let (message_id, starts_turn) = (flight.message_id.clone(), open.turn.is_none());
         if starts_turn {
             // The CLI's stdout is ordered, and it echoes a turn's first message before that turn
             // makes any request. So whatever the CLI wrote before the echo, between turns or
@@ -336,16 +335,6 @@ impl Actor {
             }
             .report(&self.limit_stops);
         }
-        if let Some(open) = self
-            .threads
-            .get_mut(thread_id)
-            .and_then(ThreadState::open_mut)
-        {
-            open.in_flight
-                .retain(|flight| !ended.contains(&flight.message_id));
-            open.turn = None;
-            answer_stops(open.finish_stop());
-        }
         self.dispatch(thread_id).await;
     }
 
@@ -354,7 +343,10 @@ impl Actor {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
-        let Some(open) = thread.open_mut().filter(|open| open.turn.is_none()) else {
+        let Some(open) = thread
+            .open_mut()
+            .filter(|open| open.work.turn_id().is_none())
+        else {
             return;
         };
         let finished = open
@@ -379,7 +371,7 @@ impl Actor {
                 .get_mut(thread_id)
                 .and_then(ThreadState::open_mut)
         {
-            open.turn = Some(ActiveTurn::Background(turn_id));
+            open.work.start_background_turn(turn_id);
         }
     }
 
@@ -397,14 +389,14 @@ impl Actor {
         let Some(open) = thread.open() else {
             return Err(ProviderError::Unavailable("Claude is not running".into()));
         };
-        let Some((turn_id, started)) = open.turn_joined_by(&accept) else {
+        let Some((turn_id, started)) = open.work.turn_joined_by(&accept) else {
             return Err(ProviderError::Conflict(
                 "No Claude turn runs for this result".into(),
             ));
         };
         let session =
             (!thread.recorded).then(|| (thread.session_id.to_string(), open.plan.clone()));
-        let ends = end.is_some();
+        let reported = end.is_some().then(|| accept.clone());
         let end = end.map(|end| {
             let thread = self
                 .threads
@@ -414,37 +406,18 @@ impl Actor {
         });
         let recorded_turn = turn_id.clone();
         self.write(thread_id, move |write| {
-            if let Some((native_id, plan)) = session {
-                write.begin_provider_session(Provider::Claude, &native_id, plan)?;
-            }
-            accept_submitted(write, &accept, &recorded_turn)?;
-            if !started {
-                write.start_turn(recorded_turn.clone(), TurnOrigin::Messages)?;
-            }
-            end.map_or(Ok(()), |(end, changes)| {
-                end_turn(write, recorded_turn, end, changes)
-            })
+            write_run(write, session, &accept, recorded_turn, started, end)
         })
         .await?;
         let thread = self.threads.get_mut(thread_id).expect("found above");
         thread.recorded = true;
         if let Some(open) = thread.open_mut() {
-            open.note_recorded_turn(&turn_id, ends);
+            match reported {
+                Some(reported) => answer_stops(open.work.end_turn(&reported)),
+                None => open.work.note_turn_started(&turn_id),
+            }
         }
         Ok(turn_id)
-    }
-
-    /// Answers every stop that waited for work, when no work is left for it to stop.
-    pub(super) fn settle_idle_stops(&mut self, thread_id: &ThreadId) {
-        let Some(thread) = self.threads.get_mut(thread_id) else {
-            return;
-        };
-        if thread.is_busy() {
-            return;
-        }
-        if let Some(open) = thread.open_mut() {
-            answer_stops(open.finish_stop());
-        }
     }
 
     pub(super) async fn stop(&mut self, thread_id: &ThreadId, reply: Reply<()>) {
@@ -478,12 +451,10 @@ impl Actor {
             return;
         };
         let stop_id = StopId(uuid::Uuid::new_v4());
-        let mut all_waiters = open.finish_stop();
-        all_waiters.extend(waiters);
-        open.stop = StopState::Interrupting {
-            id: stop_id,
-            waiters: all_waiters,
-        };
+        if let Err(nothing_to_stop) = open.work.begin_interrupt(stop_id, waiters) {
+            answer_stops(nothing_to_stop);
+            return;
+        }
         let claude = open.claude.clone();
         let (timeout, control_timeout) =
             (self.settings.stop_timeout, self.settings.control_timeout);
@@ -519,15 +490,10 @@ impl Actor {
             .threads
             .get_mut(thread_id)
             .and_then(ThreadState::open_mut)
+            .filter(|open| open.work.is_interrupting(stop_id))
         else {
             return;
         };
-        let StopState::Interrupting { id, waiters } = &mut open.stop else {
-            return;
-        };
-        if *id != stop_id {
-            return;
-        }
         match result {
             // The CLI is ending, and its exit answers every waiting stop.
             Err(
@@ -538,7 +504,7 @@ impl Actor {
                 if let Err(error) = other {
                     eprintln!("Claude did not answer the stop of thread {thread_id}: {error}");
                 }
-                answer_stops(std::mem::take(waiters));
+                answer_stops(open.work.interrupt_answered(stop_id));
             }
         }
     }
@@ -549,13 +515,33 @@ impl Actor {
             .threads
             .get(thread_id)
             .and_then(ThreadState::open)
-            .is_some_and(
-                |open| matches!(open.stop, StopState::Interrupting { id, .. } if id == stop_id),
-            );
+            .is_some_and(|open| open.work.is_interrupting(stop_id));
         if expired {
             self.close_session(thread_id, STOP_FAILED);
         }
     }
+}
+
+/// The write of `record_run`: the thread's first session, the messages Claude took, the turn they
+/// start unless it already `started`, and its end when it has one.
+fn write_run(
+    write: &mut ThreadWrite<'_>,
+    session: Option<(String, Option<String>)>,
+    accept: &[MessageId],
+    turn_id: TurnId,
+    started: bool,
+    end: Option<(TurnEnd, kratos_protocol::TurnChanges)>,
+) -> Result<(), StoreError> {
+    if let Some((native_id, plan)) = session {
+        write.begin_provider_session(Provider::Claude, &native_id, plan)?;
+    }
+    accept_submitted(write, accept, &turn_id)?;
+    if !started {
+        write.start_turn(turn_id.clone(), TurnOrigin::Messages)?;
+    }
+    end.map_or(Ok(()), |(end, changes)| {
+        end_turn(write, turn_id, end, changes)
+    })
 }
 
 /// Accepts each of `messages` that is still being sent into `turn_id`, in the caller's write.

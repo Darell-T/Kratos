@@ -80,21 +80,17 @@ pub(super) struct ReportId(pub uuid::Uuid);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct StopId(pub uuid::Uuid);
 
-/// Where a stop of the session's work stands. Every stop ends with the work it stopped or with
-/// the session, so an idle or closed session is never stopping.
-pub(super) enum StopState {
+/// Where a stop of the session's work stands.
+#[derive(Default)]
+enum StopState {
+    #[default]
     NotStopping,
     /// A stop asked before the message being written reached Claude. Claude is interrupted once
     /// it has the message.
-    AfterSend {
-        waiters: Vec<Reply<()>>,
-    },
+    AfterSend { waiters: Vec<Reply<()>> },
     /// Claude was asked to interrupt. `waiters` hear once Claude acknowledges, or the stopped work
     /// ends.
-    Interrupting {
-        id: StopId,
-        waiters: Vec<Reply<()>>,
-    },
+    Interrupting { id: StopId, waiters: Vec<Reply<()>> },
 }
 
 impl StopState {
@@ -102,6 +98,199 @@ impl StopState {
         match self {
             StopState::NotStopping => Vec::new(),
             StopState::AfterSend { waiters } | StopState::Interrupting { waiters, .. } => waiters,
+        }
+    }
+}
+
+/// What a session is doing: the messages written to it, the turn they make, and a stop of that
+/// work. Every change that ends the work also ends its stop, so idle work is never stopping.
+#[derive(Default)]
+pub(super) struct SessionWork {
+    /// Messages written to the process that no result has reported yet. The thread is busy while
+    /// any remain (D11).
+    in_flight: Vec<InFlight>,
+    /// The turn the log shows running. It ends at a result, and messages still in flight after it
+    /// start the next turn when Claude takes them.
+    turn: Option<ActiveTurn>,
+    stop: StopState,
+}
+
+/// The work a session held when it ended, for its exit to settle.
+pub(super) struct EndedWork {
+    pub in_flight: Vec<InFlight>,
+    pub turn_id: Option<TurnId>,
+    /// Claude was asked to interrupt the work, so its turn ends interrupted.
+    pub stopped: bool,
+    pub stop_waiters: Vec<Reply<()>>,
+}
+
+impl SessionWork {
+    pub(super) fn is_working(&self) -> bool {
+        !self.in_flight.is_empty() || self.turn.is_some()
+    }
+
+    pub(super) fn has_in_flight(&self) -> bool {
+        !self.in_flight.is_empty()
+    }
+
+    /// `flight` was written to the process.
+    pub(super) fn send(&mut self, flight: InFlight) {
+        self.in_flight.push(flight);
+    }
+
+    /// Drops a message that never reached Claude. Returns the stop's waiters when no work is left
+    /// for the stop.
+    pub(super) fn unsent(&mut self, message_id: &MessageId) -> Vec<Reply<()>> {
+        self.in_flight
+            .retain(|flight| &flight.message_id != message_id);
+        if self.is_working() {
+            Vec::new()
+        } else {
+            self.finish_stop()
+        }
+    }
+
+    pub(super) fn in_flight_named(&self, natives: &[String]) -> Vec<MessageId> {
+        self.in_flight
+            .iter()
+            .filter(|flight| natives.contains(&flight.native))
+            .map(|flight| flight.message_id.clone())
+            .collect()
+    }
+
+    /// The message in flight that Claude took, by its native id, and whether it starts a turn.
+    pub(super) fn taken(&self, native: &str) -> Option<(MessageId, bool)> {
+        let flight = self
+            .in_flight
+            .iter()
+            .find(|flight| flight.native == native)?;
+        Some((flight.message_id.clone(), self.turn.is_none()))
+    }
+
+    pub(super) fn turn_id(&self) -> Option<&TurnId> {
+        self.turn.as_ref().map(ActiveTurn::id)
+    }
+
+    pub(super) fn runs_background_turn(&self) -> bool {
+        matches!(self.turn, Some(ActiveTurn::Background(_)))
+    }
+
+    /// Claude began a turn of its own to report background commands.
+    pub(super) fn start_background_turn(&mut self, turn_id: TurnId) {
+        self.turn.get_or_insert(ActiveTurn::Background(turn_id));
+    }
+
+    /// The log now shows `turn_id` running.
+    pub(super) fn note_turn_started(&mut self, turn_id: &TurnId) {
+        self.turn
+            .get_or_insert_with(|| ActiveTurn::Messages(turn_id.clone()));
+    }
+
+    /// The turn that messages Claude took join, and whether the log already shows it started: the
+    /// running turn, or a new one named for the first of `accepted`.
+    pub(super) fn turn_joined_by(&self, accepted: &[MessageId]) -> Option<(TurnId, bool)> {
+        match (&self.turn, accepted.first()) {
+            (Some(turn), _) => Some((turn.id().clone(), true)),
+            (None, Some(first)) => Some((super::wire::turn_of(first), false)),
+            (None, None) => None,
+        }
+    }
+
+    /// The running turn reached its result: it ends, the messages it reported leave, and any stop
+    /// ends with it. Returns the stop's waiters.
+    pub(super) fn end_turn(&mut self, reported: &[MessageId]) -> Vec<Reply<()>> {
+        self.turn = None;
+        self.in_flight
+            .retain(|flight| !reported.contains(&flight.message_id));
+        self.finish_stop()
+    }
+
+    /// Claude was asked to interrupt the work, which has not ended yet.
+    pub(super) fn is_stopping(&self) -> bool {
+        matches!(self.stop, StopState::Interrupting { .. })
+    }
+
+    pub(super) fn is_interrupting(&self, id: StopId) -> bool {
+        matches!(self.stop, StopState::Interrupting { id: current, .. } if current == id)
+    }
+
+    /// Adds `reply` to the interrupt under way. Returns it when Claude must be interrupted now.
+    pub(super) fn join_stop(&mut self, reply: Reply<()>) -> Option<Reply<()>> {
+        match &mut self.stop {
+            StopState::Interrupting { waiters, .. } => {
+                waiters.push(reply);
+                None
+            }
+            StopState::NotStopping | StopState::AfterSend { .. } => Some(reply),
+        }
+    }
+
+    /// Holds stops asked while the CLI started until the message it started for reaches Claude.
+    /// Returns them when no message is on its way, as there is nothing to stop.
+    pub(super) fn stop_after_send(&mut self, mut waiters: Vec<Reply<()>>) -> Vec<Reply<()>> {
+        if waiters.is_empty() || !self.has_in_flight() {
+            return waiters;
+        }
+        waiters.extend(self.finish_stop());
+        self.stop = StopState::AfterSend { waiters };
+        Vec::new()
+    }
+
+    /// The stops that waited for the message being written to reach Claude, which it now has.
+    pub(super) fn take_stops_after_send(&mut self) -> Vec<Reply<()>> {
+        match std::mem::take(&mut self.stop) {
+            StopState::AfterSend { waiters } => waiters,
+            other => {
+                self.stop = other;
+                Vec::new()
+            }
+        }
+    }
+
+    /// Marks the work as interrupted by `id`, joining the stops already waiting to `waiters`. Idle
+    /// work has nothing to interrupt, so it hands every waiter back.
+    pub(super) fn begin_interrupt(
+        &mut self,
+        id: StopId,
+        waiters: Vec<Reply<()>>,
+    ) -> Result<(), Vec<Reply<()>>> {
+        let mut all_waiters = self.finish_stop();
+        all_waiters.extend(waiters);
+        if !self.is_working() {
+            return Err(all_waiters);
+        }
+        self.stop = StopState::Interrupting {
+            id,
+            waiters: all_waiters,
+        };
+        Ok(())
+    }
+
+    /// Claude acknowledged the interrupt `id`: returns its waiters. The work stays stopping until
+    /// it ends.
+    pub(super) fn interrupt_answered(&mut self, id: StopId) -> Vec<Reply<()>> {
+        match &mut self.stop {
+            StopState::Interrupting {
+                id: current,
+                waiters,
+            } if *current == id => std::mem::take(waiters),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Ends the stop, if one is under way, and returns the callers waiting for it.
+    fn finish_stop(&mut self) -> Vec<Reply<()>> {
+        std::mem::take(&mut self.stop).into_waiters()
+    }
+
+    /// The work of a session that ended, with its stop's waiters to answer.
+    pub(super) fn end(mut self) -> EndedWork {
+        let stopped = self.is_stopping();
+        EndedWork {
+            stop_waiters: self.finish_stop(),
+            stopped,
+            turn_id: self.turn.map(|turn| turn.id().clone()),
+            in_flight: self.in_flight,
         }
     }
 }
@@ -120,15 +309,9 @@ pub(super) struct OpenSession {
     pub last_active: Instant,
     pub background_tasks: usize,
     pub report: Option<DueReport>,
-    /// Messages written to this process that no result has reported yet. The thread is busy while
-    /// any remain (D11).
-    pub in_flight: Vec<InFlight>,
-    /// The turn the log shows running. It ends at a result, and messages still in flight after it
-    /// start the next turn when Claude takes them.
-    pub turn: Option<ActiveTurn>,
+    pub work: SessionWork,
     /// Why Kratos is closing this process, when it chose to, in place of the exit's own text.
     pub close_reason: Option<String>,
-    pub stop: StopState,
     pub requests: WaitingRequests,
 }
 
@@ -147,7 +330,6 @@ impl OpenSession {
         config: SessionConfig,
         plan: Option<String>,
         commands: Vec<kratos_claude_client::SlashCommand>,
-        stops_asked_while_starting: Vec<Reply<()>>,
     ) -> OpenSession {
         OpenSession {
             claude,
@@ -159,46 +341,9 @@ impl OpenSession {
             last_active: Instant::now(),
             background_tasks: 0,
             report: None,
-            in_flight: Vec::new(),
-            turn: None,
+            work: SessionWork::default(),
             close_reason: None,
             requests: WaitingRequests::default(),
-            stop: if stops_asked_while_starting.is_empty() {
-                StopState::NotStopping
-            } else {
-                StopState::AfterSend {
-                    waiters: stops_asked_while_starting,
-                }
-            },
-        }
-    }
-
-    /// Ends the stop, if one is under way, and returns the callers waiting for it.
-    pub(super) fn finish_stop(&mut self) -> Vec<Reply<()>> {
-        std::mem::replace(&mut self.stop, StopState::NotStopping).into_waiters()
-    }
-
-    fn is_working(&self) -> bool {
-        !self.in_flight.is_empty() || self.turn.is_some()
-    }
-
-    /// The log now shows `turn_id` running, or ended when `ended`.
-    pub(super) fn note_recorded_turn(&mut self, turn_id: &TurnId, ended: bool) {
-        if ended {
-            self.turn = None;
-        } else {
-            self.turn
-                .get_or_insert_with(|| ActiveTurn::Messages(turn_id.clone()));
-        }
-    }
-
-    /// The turn that messages Claude took join, and whether the log already shows it started: the
-    /// running turn, or a new one named for the first of `accepted`.
-    pub(super) fn turn_joined_by(&self, accepted: &[MessageId]) -> Option<(TurnId, bool)> {
-        match (&self.turn, accepted.first()) {
-            (Some(turn), _) => Some((turn.id().clone(), true)),
-            (None, Some(first)) => Some((super::wire::turn_of(first), false)),
-            (None, None) => None,
         }
     }
 
@@ -369,13 +514,13 @@ impl Restarts {
     }
 }
 
-pub(super) enum ActiveTurn {
+enum ActiveTurn {
     Messages(TurnId),
     Background(TurnId),
 }
 
 impl ActiveTurn {
-    pub fn id(&self) -> &TurnId {
+    fn id(&self) -> &TurnId {
         match self {
             Self::Messages(id) | Self::Background(id) => id,
         }
@@ -433,54 +578,55 @@ impl ThreadState {
         match &self.session {
             Session::Closed => false,
             Session::Opening(_) => true,
-            Session::Open(open) => open.is_working(),
+            Session::Open(open) => open.work.is_working(),
         }
     }
 
     pub(super) fn runs_own_turn(&self) -> bool {
         self.open()
-            .is_some_and(|open| matches!(open.turn, Some(ActiveTurn::Background(_))))
+            .is_some_and(|open| open.work.runs_background_turn())
     }
 
     pub(super) fn awaits_background_turn(&self) -> bool {
         self.open()
-            .is_some_and(|open| open.turn.is_none() && open.report.is_some())
+            .is_some_and(|open| open.work.turn_id().is_none() && open.report.is_some())
     }
 
     pub(super) fn messages_named(&self, ids: &[String]) -> Vec<MessageId> {
         self.open()
-            .map(|open| {
-                open.in_flight
-                    .iter()
-                    .filter(|flight| ids.contains(&flight.native))
-                    .map(|flight| flight.message_id.clone())
-                    .collect()
-            })
+            .map(|open| open.work.in_flight_named(ids))
             .unwrap_or_default()
     }
 
     pub fn running_id(&self) -> Option<&TurnId> {
-        self.open()?.turn.as_ref().map(ActiveTurn::id)
+        self.open()?.work.turn_id()
     }
 
     /// Claude was asked to interrupt the session's work, which has not ended yet.
     pub(super) fn is_stopping(&self) -> bool {
-        self.open()
-            .is_some_and(|open| matches!(open.stop, StopState::Interrupting { .. }))
+        self.open().is_some_and(|open| open.work.is_stopping())
     }
 
     /// Adds `reply` to the interrupt under way, or to the stops a starting CLI holds. Returns it
     /// when Claude must be interrupted now.
     pub(super) fn join_stop(&mut self, reply: Reply<()>) -> Option<Reply<()>> {
         match &mut self.session {
-            Session::Opening(opening) => opening.stop_waiters.push(reply),
-            Session::Open(open) => match &mut open.stop {
-                StopState::Interrupting { waiters, .. } => waiters.push(reply),
-                StopState::NotStopping | StopState::AfterSend { .. } => return Some(reply),
-            },
-            Session::Closed => return Some(reply),
+            Session::Opening(opening) => {
+                opening.stop_waiters.push(reply);
+                None
+            }
+            Session::Open(open) => open.work.join_stop(reply),
+            Session::Closed => Some(reply),
         }
-        None
+    }
+
+    /// Holds stops asked while the CLI started until its message reaches Claude. Returns those
+    /// with nothing to stop.
+    pub(super) fn stop_after_send(&mut self, waiters: Vec<Reply<()>>) -> Vec<Reply<()>> {
+        match self.open_mut() {
+            Some(open) => open.work.stop_after_send(waiters),
+            None => waiters,
+        }
     }
 
     pub(super) fn holds_background_work(&self) -> bool {
@@ -528,7 +674,7 @@ impl ThreadState {
         self.epoch += 1;
         match std::mem::replace(&mut self.session, Session::Closed) {
             Session::Open(mut open) => Some(TakenSession {
-                stop_waiters: open.finish_stop(),
+                stop_waiters: open.work.finish_stop(),
                 process: TakenProcess::Open(open),
                 start_waiters: Vec::new(),
             }),
@@ -623,5 +769,107 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(restarts.start_at(start, 3), Start::Now);
+    }
+
+    fn sent(work: &mut SessionWork, id: &str) -> MessageId {
+        let message_id = MessageId::new(id.to_owned());
+        work.send(InFlight {
+            message_id: message_id.clone(),
+            native: id.to_owned(),
+        });
+        message_id
+    }
+
+    fn stop_waiter() -> (
+        Reply<()>,
+        oneshot::Receiver<Result<(), super::super::ProviderError>>,
+    ) {
+        oneshot::channel()
+    }
+
+    fn stop_id() -> StopId {
+        StopId(uuid::Uuid::new_v4())
+    }
+
+    #[test]
+    fn a_message_that_never_reached_claude_ends_the_stop_once_no_work_is_left() {
+        // Catches a stop that outlives the only message it waited on, which left an idle session
+        // stopping: its next turn's tools were denied and an old stop timer closed it.
+        let mut work = SessionWork::default();
+        let message = sent(&mut work, "b");
+        let (reply, _answer) = stop_waiter();
+        assert!(work.begin_interrupt(stop_id(), vec![reply]).is_ok());
+
+        let answered = work.unsent(&message);
+
+        assert_eq!(answered.len(), 1);
+        assert!(!work.is_working());
+        assert!(!work.is_stopping());
+    }
+
+    #[test]
+    fn a_failed_send_keeps_the_stop_while_a_turn_still_runs_and_the_turn_end_ends_it() {
+        // Catches a stop answered while its turn still runs, and one the turn's end leaves behind.
+        let mut work = SessionWork::default();
+        let first = sent(&mut work, "a");
+        work.note_turn_started(&TurnId::new("turn".to_owned()));
+        let steered = sent(&mut work, "b");
+        let (reply, _answer) = stop_waiter();
+        assert!(work.begin_interrupt(stop_id(), vec![reply]).is_ok());
+
+        let early = work.unsent(&steered);
+        let at_the_end = work.end_turn(&[first]);
+
+        assert!(early.is_empty(), "the turn still runs, so the stop waits");
+        assert_eq!(at_the_end.len(), 1);
+        assert!(!work.is_working());
+        assert!(!work.is_stopping());
+    }
+
+    #[test]
+    fn idle_work_hands_an_interrupt_back_instead_of_stopping() {
+        // Catches an interrupt that marks idle work as stopping, which no result or exit would end.
+        let mut work = SessionWork::default();
+        let (reply, _answer) = stop_waiter();
+
+        let refused = work.begin_interrupt(stop_id(), vec![reply]);
+
+        assert!(matches!(refused, Err(waiters) if waiters.len() == 1));
+        assert!(!work.is_stopping());
+    }
+
+    #[test]
+    fn stops_asked_while_starting_wait_for_a_message_on_its_way_and_return_when_none_is() {
+        // Catches a starting CLI's stops held by a session with nothing to stop.
+        let mut idle = SessionWork::default();
+        let (early, _early_answer) = stop_waiter();
+        assert_eq!(idle.stop_after_send(vec![early]).len(), 1);
+        assert!(idle.take_stops_after_send().is_empty());
+
+        let mut sending = SessionWork::default();
+        sent(&mut sending, "a");
+        let (held, _held_answer) = stop_waiter();
+        assert!(sending.stop_after_send(vec![held]).is_empty());
+        assert_eq!(sending.take_stops_after_send().len(), 1);
+    }
+
+    #[test]
+    fn only_the_current_interrupts_answer_releases_its_waiters() {
+        // Catches an earlier interrupt's answer or timer that ends a later stop.
+        let mut work = SessionWork::default();
+        sent(&mut work, "a");
+        let (earlier, later) = (stop_id(), stop_id());
+        let (first, _first_answer) = stop_waiter();
+        let (second, _second_answer) = stop_waiter();
+        assert!(work.begin_interrupt(earlier, vec![first]).is_ok());
+        assert!(work.begin_interrupt(later, vec![second]).is_ok());
+
+        let stale = work.interrupt_answered(earlier);
+        let current = work.interrupt_answered(later);
+
+        assert!(stale.is_empty());
+        assert!(!work.is_interrupting(earlier));
+        assert_eq!(current.len(), 2);
+        assert!(work.is_stopping(), "the work stays stopping until it ends");
     }
 }
