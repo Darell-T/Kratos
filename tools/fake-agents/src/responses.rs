@@ -147,23 +147,31 @@ async fn respond(State(script): State<Arc<Mutex<Script>>>, body: Bytes) -> Respo
             "content": [{ "type": "output_text", "text": text, "annotations": [] }],
         }),
     };
-    let events = [
-        json!({ "type": "response.created", "response": { "id": response_id, "status": "in_progress", "output": [] } }),
-        json!({ "type": "response.output_item.added", "output_index": 0, "item": item }),
-        json!({ "type": "response.output_item.done", "output_index": 0, "item": item }),
-        json!({ "type": "response.completed", "response": {
-            "id": response_id, "status": "completed", "output": [item],
-            "usage": { "input_tokens": 10, "output_tokens": 1, "total_tokens": 11 },
-        } }),
-    ];
-    let stream: String = events
-        .iter()
-        .map(|event| {
-            format!(
-                "event: {}\ndata: {event}\n\n",
-                event["type"].as_str().unwrap()
-            )
-        })
-        .collect();
+    let event = |event_type: &str, mut data: Value| {
+        data["type"] = json!(event_type);
+        format!("event: {event_type}\ndata: {data}\n\n")
+    };
+    let stream = [
+        event(
+            "response.created",
+            json!({ "response": { "id": response_id, "status": "in_progress", "output": [] } }),
+        ),
+        event(
+            "response.output_item.added",
+            json!({ "output_index": 0, "item": item }),
+        ),
+        event(
+            "response.output_item.done",
+            json!({ "output_index": 0, "item": item }),
+        ),
+        event(
+            "response.completed",
+            json!({ "response": {
+                "id": response_id, "status": "completed", "output": [item],
+                "usage": { "input_tokens": 10, "output_tokens": 1, "total_tokens": 11 },
+            } }),
+        ),
+    ]
+    .concat();
     ([(header::CONTENT_TYPE, "text/event-stream")], stream).into_response()
 }
