@@ -8,6 +8,7 @@ use kratos_protocol::{
 };
 
 use super::actor::Reply;
+use super::approvals::WaitingRequests;
 use super::profiles::NpmCache;
 use super::recovery::EndingTurn;
 use crate::providers::changes::ChangesRecorder;
@@ -21,6 +22,11 @@ pub(super) struct ThreadState {
     /// `None` before the first turn, when settings changes have no running work to affect.
     pub turn_settings: Option<ThreadSettings>,
     pub link: ThreadLink,
+    /// Requests that wait on the user outside the turn under way: ones naming no turn Kratos
+    /// runs, ones from a start that ended with no turn, and ones whose turn's end could not be
+    /// recorded. They wait until the user settles them, Codex withdraws them, or the thread
+    /// detaches from Codex.
+    pub requests_outside_turn: WaitingRequests,
 }
 
 impl ThreadState {
@@ -30,6 +36,7 @@ impl ThreadState {
             turn_settings: None,
             settings,
             link: ThreadLink::Detached,
+            requests_outside_turn: WaitingRequests::default(),
         }
     }
 
@@ -61,6 +68,43 @@ impl ThreadState {
             (Some(model), _) => Some(model.as_str()),
             (None, Some(attached)) => Some(&attached.model),
             (None, None) => None,
+        }
+    }
+
+    /// Every request of the thread that waits on the user: the turn's under way, then those
+    /// outside it.
+    pub(super) fn waiting_requests(&self) -> impl Iterator<Item = &WaitingRequests> {
+        let turn_requests = self
+            .attached()
+            .and_then(|attached| attached.turn.work())
+            .map(|work| &work.requests);
+        turn_requests
+            .into_iter()
+            .chain([&self.requests_outside_turn])
+    }
+
+    pub(super) fn waiting_requests_mut(&mut self) -> impl Iterator<Item = &mut WaitingRequests> {
+        let turn_requests = match &mut self.link {
+            ThreadLink::Attached(attached) => {
+                attached.turn.work_mut().map(|work| &mut work.requests)
+            }
+            ThreadLink::Detached | ThreadLink::Attaching { .. } => None,
+        };
+        turn_requests
+            .into_iter()
+            .chain([&mut self.requests_outside_turn])
+    }
+
+    /// Where a request Codex sent for `turn_id` waits: with the starting turn, whose id Codex has
+    /// not answered yet, or with the running turn of that id. Any other waits outside the turn.
+    pub(super) fn where_request_waits(&mut self, turn_id: &TurnId) -> &mut WaitingRequests {
+        let turn_work = match &mut self.link {
+            ThreadLink::Attached(attached) => attached.turn.work_for_request_mut(turn_id),
+            ThreadLink::Detached | ThreadLink::Attaching { .. } => None,
+        };
+        match turn_work {
+            Some(work) => &mut work.requests,
+            None => &mut self.requests_outside_turn,
         }
     }
 
@@ -151,12 +195,12 @@ impl AttachedThread {
     }
 
     /// What the session leaves unsettled when Codex lets go of the thread: the messages Codex may
-    /// or may not have taken, and the turn under way. Stops that waited for a start succeed, since
-    /// no turn runs.
-    pub(super) fn into_unsettled(self) -> (Vec<MessageId>, Option<EndingTurn>) {
+    /// or may not have taken, the turn under way, and that turn's waiting requests. Stops that
+    /// waited for a start succeed, since no turn runs.
+    pub(super) fn into_unsettled(self) -> (Vec<MessageId>, Option<EndingTurn>, WaitingRequests) {
         let mut sending: Vec<MessageId> = self.steering.into_iter().collect();
-        let running_turn = match self.turn {
-            TurnState::Idle => None,
+        let (running_turn, requests) = match self.turn {
+            TurnState::Idle => (None, WaitingRequests::default()),
             TurnState::Starting {
                 message_id,
                 mut work,
@@ -164,12 +208,15 @@ impl AttachedThread {
             } => {
                 sending.push(message_id);
                 answer_stopped(work.stop.take_waiters());
-                None
+                (None, work.requests)
             }
-            TurnState::Running { turn_id, work } => Some(work.into_ending(turn_id)),
-            TurnState::EndNotRecorded(ending) => Some(ending),
+            TurnState::Running { turn_id, work } => {
+                let (ending, requests) = work.into_ending(turn_id);
+                (Some(ending), requests)
+            }
+            TurnState::EndNotRecorded(ending) => (Some(ending), WaitingRequests::default()),
         };
-        (sending, running_turn)
+        (sending, running_turn, requests)
     }
 }
 
@@ -230,6 +277,8 @@ pub(super) struct TurnWork {
     pub context: Option<ContextUsage>,
     /// The text of the turn's latest reply, which is the report under a report format.
     pub last_reply: Option<String>,
+    /// The turn's approvals and questions that wait on the user, so they end with it.
+    pub requests: WaitingRequests,
 }
 
 impl TurnWork {
@@ -237,13 +286,15 @@ impl TurnWork {
         matches!(self.stop, StopRequest::Requested { .. })
     }
 
-    pub(super) fn into_ending(self, turn_id: TurnId) -> EndingTurn {
-        EndingTurn {
+    /// The turn's end as the records keep it, and its requests still waiting.
+    pub(super) fn into_ending(self, turn_id: TurnId) -> (EndingTurn, WaitingRequests) {
+        let ending = EndingTurn {
             stopped: self.is_stop_requested(),
             id: turn_id,
             changes: self.changes.finish(),
             context: self.context,
-        }
+        };
+        (ending, self.requests)
     }
 }
 
@@ -287,6 +338,24 @@ impl TurnState {
         }
     }
 
+    fn work(&self) -> Option<&TurnWork> {
+        match self {
+            TurnState::Starting { work, .. } | TurnState::Running { work, .. } => Some(work),
+            TurnState::Idle | TurnState::EndNotRecorded(_) => None,
+        }
+    }
+
+    fn work_for_request_mut(&mut self, turn_id: &TurnId) -> Option<&mut TurnWork> {
+        match self {
+            TurnState::Starting { work, .. } => Some(work),
+            TurnState::Running {
+                turn_id: running,
+                work,
+            } if running == turn_id => Some(work),
+            TurnState::Idle | TurnState::Running { .. } | TurnState::EndNotRecorded(_) => None,
+        }
+    }
+
     pub(super) fn running_id(&self) -> Option<&TurnId> {
         match self {
             TurnState::Running { turn_id, .. } => Some(turn_id),
@@ -318,13 +387,14 @@ impl TurnState {
         }
     }
 
-    /// Leaves a starting turn, returning the stops that waited for it. Any other turn stays.
-    pub(super) fn end_start(&mut self) -> Vec<Reply<()>> {
+    /// Leaves a starting turn, returning the stops that waited for it and the requests Codex sent
+    /// during the start. Any other turn stays.
+    pub(super) fn end_start(&mut self) -> (Vec<Reply<()>>, WaitingRequests) {
         match std::mem::replace(self, TurnState::Idle) {
-            TurnState::Starting { mut work, .. } => work.stop.take_waiters(),
+            TurnState::Starting { mut work, .. } => (work.stop.take_waiters(), work.requests),
             other => {
                 *self = other;
-                Vec::new()
+                (Vec::new(), WaitingRequests::default())
             }
         }
     }

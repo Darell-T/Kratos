@@ -10,7 +10,6 @@ use kratos_protocol::{
 use kratos_store::{StoreError, ThreadWrite};
 use tokio::sync::{mpsc, oneshot};
 
-use super::approvals::Requests;
 use super::connection::StartError;
 use super::profiles::NpmCache;
 use super::servers::{ServerKey, Servers};
@@ -263,7 +262,6 @@ pub(crate) struct Actor {
     /// The plan that pays for the running server's account (D24).
     pub(super) plan: Option<String>,
     pub(super) threads: HashMap<ThreadId, ThreadState>,
-    pub(super) requests: Requests,
     pub(super) reconcile: Vec<ThreadId>,
     pub(super) done: mpsc::UnboundedSender<Completion>,
     pub(super) completions: mpsc::UnboundedReceiver<Completion>,

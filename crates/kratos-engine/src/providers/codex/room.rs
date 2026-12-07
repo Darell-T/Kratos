@@ -6,6 +6,7 @@ use serde_json::json;
 
 use super::ProviderError;
 use super::actor::{Actor, DeferrableCommand, Done, Reply};
+use super::approvals::WaitingRequests;
 use super::connection::{connect_ready, launch};
 use super::servers::{
     CloseReason, MAX_SERVERS, OutstandingRequest, RunningServer, ServerKey, ServerState,
@@ -225,15 +226,15 @@ impl Actor {
         let ServerKey::Thread(thread_id) = key else {
             return quiet_slot;
         };
-        let thread_idle = self
-            .threads
-            .get(thread_id)
-            .is_none_or(|thread| match &thread.link {
+        let thread_idle = self.threads.get(thread_id).is_none_or(|thread| {
+            let link_idle = match &thread.link {
                 ThreadLink::Detached => true,
                 ThreadLink::Attaching { .. } => false,
                 ThreadLink::Attached(attached) => !attached.is_busy(),
-            });
-        quiet_slot && thread_idle && !self.requests.awaits_user(thread_id)
+            };
+            link_idle && thread.waiting_requests().all(WaitingRequests::is_empty)
+        });
+        quiet_slot && thread_idle
     }
 
     fn retire_if_quiet(&mut self, key: &ServerKey) {

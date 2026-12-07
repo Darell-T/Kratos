@@ -550,14 +550,16 @@ impl Actor {
         }
     }
 
-    /// Leaves the starting state. No turn runs, so any stop that waited for the start succeeded.
+    /// Leaves the starting state. No turn runs, so any stop that waited for the start succeeded,
+    /// and the requests Codex sent during the start wait outside any turn.
     pub(super) fn end_start(&mut self, thread_id: &ThreadId) {
-        if let Some(attached) = self
-            .threads
-            .get_mut(thread_id)
-            .and_then(ThreadState::attached_mut)
-        {
-            answer_stopped(attached.turn.end_start());
+        let Some(thread) = self.threads.get_mut(thread_id) else {
+            return;
+        };
+        if let Some(attached) = thread.attached_mut() {
+            let (stop_waiters, requests) = attached.turn.end_start();
+            answer_stopped(stop_waiters);
+            thread.requests_outside_turn.append(requests);
         }
     }
 
@@ -647,10 +649,8 @@ impl Actor {
             .filter(|_| outcome == TurnOutcome::Completed)
             .and(work.last_reply.take())
             .and_then(|reply| serde_json::from_str(&reply).ok());
-        let ending = work.into_ending(turn_id);
-        let closing = self
-            .requests
-            .select(thread_id, |waiting_turn| *waiting_turn == ending.id);
+        let (ending, requests) = work.into_ending(turn_id);
+        let closing = requests.ids();
         let (turn_id, changes, context) = (
             ending.id.clone(),
             ending.changes.clone(),
@@ -666,29 +666,26 @@ impl Actor {
                     })?;
                 }
                 write.complete_turn(turn_id, outcome, changes, context)?;
-                after.record(write)?;
-                Ok(closing)
+                after.record(write)
             })
             .await;
-        let attached = self
-            .threads
-            .get_mut(thread_id)
-            .and_then(ThreadState::attached_mut);
-        match written {
-            Ok(closed) => {
-                self.requests.remove(&closed);
-                if let Some(attached) = attached {
+        let Some(thread) = self.threads.get_mut(thread_id) else {
+            return written;
+        };
+        match &written {
+            Ok(()) => {
+                if let Some(attached) = thread.attached_mut() {
                     attached.file_items.clear();
                 }
-                Ok(())
             }
-            Err(error) => {
-                if let Some(attached) = attached {
+            Err(_) => {
+                thread.requests_outside_turn.append(requests);
+                if let Some(attached) = thread.attached_mut() {
                     attached.turn = TurnState::EndNotRecorded(ending);
                 }
-                Err(error)
             }
         }
+        written
     }
 
     pub(super) async fn stop(&mut self, thread_id: &ThreadId, reply: Reply<()>) {

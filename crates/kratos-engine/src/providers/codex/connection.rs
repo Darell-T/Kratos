@@ -10,6 +10,7 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use super::actor::{Actor, Done, Frame, Opened, Reply};
+use super::approvals::WaitingRequests;
 use super::profiles::{NpmCache, Profile, temp_folder};
 use super::recovery::{self, EndReason, Unfinished};
 use super::servers::{CloseReason, RunningServer, ServerKey, ServerState};
@@ -483,22 +484,23 @@ impl Actor {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
-        let (sending, running_turn) =
+        let (sending, running_turn, mut requests) =
             match std::mem::replace(&mut thread.link, ThreadLink::Detached) {
-                ThreadLink::Detached => (Vec::new(), None),
+                ThreadLink::Detached => (Vec::new(), None, WaitingRequests::default()),
                 ThreadLink::Attaching { discards } => {
                     fail_discards(
                         discards,
                         &format!("Codex could not load the thread: {error}"),
                     );
-                    (Vec::new(), None)
+                    (Vec::new(), None, WaitingRequests::default())
                 }
                 ThreadLink::Attached(attached) => attached.into_unsettled(),
             };
+        requests.append(std::mem::take(&mut thread.requests_outside_turn));
         let unfinished = Unfinished {
             running_turn,
             sending,
-            requests: self.requests.close(thread_id, |_| true),
+            requests: requests.ids(),
         };
         let reason = EndReason::Exited(error.to_owned());
         let _ = self

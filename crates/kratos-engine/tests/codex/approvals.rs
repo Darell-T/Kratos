@@ -307,6 +307,137 @@ async fn the_end_of_a_turn_closes_the_requests_it_left_waiting() {
 }
 
 #[tokio::test]
+async fn a_request_naming_another_turn_outlives_the_running_turn_and_waits_for_the_user() {
+    // Pins that the end of a turn closes only that turn's requests: one naming another turn keeps
+    // waiting, and the user's decision still reaches Codex.
+    let mut harness = Harness::start(Options::default()).await;
+    harness.running_turn("a", "turn-1").await;
+    let mut params = command("item-1", "ls");
+    params["turnId"] = json!("turn-other");
+    harness.ask("ask-1", COMMAND, params).await;
+    let approval = requested(&mut harness).await;
+
+    harness.complete(THREAD, "turn-1", "completed").await;
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
+        .await;
+
+    assert_eq!(
+        harness.details().await.approvals,
+        std::slice::from_ref(&approval)
+    );
+    let decided = harness
+        .provider
+        .decide(approval.id, ApprovalDecision::Accept)
+        .await
+        .unwrap();
+    assert_eq!(
+        decided,
+        ApprovalOutcome::Decided {
+            decision: ApprovalDecision::Accept
+        }
+    );
+    let answers = harness.answered(1).await;
+    assert_eq!(answers[0]["id"], "ask-1");
+    assert_eq!(answers[0]["result"], json!({ "decision": "accept" }));
+}
+
+#[tokio::test]
+async fn a_request_with_no_turn_waits_until_codex_exits() {
+    // Pins that a request arriving while no turn runs reaches the user and waits, and that Codex
+    // exiting closes it.
+    let mut harness = Harness::start(Options::default()).await;
+    harness.running_turn("a", "turn-1").await;
+    harness.complete(THREAD, "turn-1", "completed").await;
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
+        .await;
+
+    harness.ask("ask-1", COMMAND, command("item-1", "ls")).await;
+    let approval = requested(&mut harness).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(harness.details().await.approvals, [approval]);
+    assert!(
+        harness.answers().await.is_empty(),
+        "Codex waits for the user"
+    );
+
+    harness.exit_fake(1).await;
+
+    let closed = harness
+        .wait_for(|event| matches!(event, ThreadEventBody::ApprovalClosed { .. }))
+        .await;
+    assert!(
+        matches!(closed, ThreadEventBody::ApprovalClosed { ref reason, .. } if reason == "Codex exited"),
+        "{closed:?}"
+    );
+    assert!(harness.details().await.approvals.is_empty());
+}
+
+#[tokio::test]
+async fn a_request_sent_during_a_start_that_finds_no_turn_waits_until_codex_exits() {
+    // Pins that a request Codex sends while a turn starts outlives a start that ends with no turn:
+    // it keeps waiting for the user, and Codex exiting closes it, so its row never blocks an
+    // archive.
+    let mut harness = Harness::start(Options::default()).await;
+    harness.send("a", "first").await;
+    harness.held("turn/start", 1).await;
+    harness.ask("ask-1", COMMAND, command("item-1", "ls")).await;
+    let approval = requested(&mut harness).await;
+
+    harness
+        .refuse("turn/start", -32000, "connection reset")
+        .await;
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::ThreadPaused { .. }))
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    assert_eq!(harness.details().await.approvals, [approval]);
+    assert!(
+        harness.answers().await.is_empty(),
+        "Codex still waits for the user"
+    );
+
+    harness.exit_fake(1).await;
+    let closed = harness
+        .wait_for(|event| matches!(event, ThreadEventBody::ApprovalClosed { .. }))
+        .await;
+    assert!(
+        matches!(closed, ThreadEventBody::ApprovalClosed { ref reason, .. } if reason == "Codex exited"),
+        "{closed:?}"
+    );
+    assert!(harness.details().await.approvals.is_empty());
+}
+
+#[tokio::test]
+async fn a_request_from_a_start_that_finds_no_turn_closes_when_codex_exits() {
+    // Catches the row of a request from a failed start left waiting after Codex is gone.
+    let mut harness = Harness::start(Options::default()).await;
+    harness.send("a", "first").await;
+    harness.held("turn/start", 1).await;
+    harness.ask("ask-1", COMMAND, command("item-1", "ls")).await;
+    requested(&mut harness).await;
+    harness
+        .refuse("turn/start", -32000, "connection reset")
+        .await;
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::ThreadPaused { .. }))
+        .await;
+
+    harness.exit_fake(1).await;
+
+    let closed = harness
+        .wait_for(|event| matches!(event, ThreadEventBody::ApprovalClosed { .. }))
+        .await;
+    assert!(
+        matches!(closed, ThreadEventBody::ApprovalClosed { ref reason, .. } if reason == "Codex exited"),
+        "{closed:?}"
+    );
+    assert!(harness.details().await.approvals.is_empty());
+}
+
+#[tokio::test]
 async fn codex_exiting_closes_every_waiting_request() {
     // Catches approvals left waiting on a process that is gone.
     let mut harness = Harness::start(Options::default()).await;

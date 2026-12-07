@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 
 use super::CodexSettings;
 use super::actor::Actor;
-use super::approvals::{Closed, Requests, settle_closed};
+use super::approvals::{Closed, settle_closed};
 use crate::hub::{Hub, PAGE_BYTES};
 use crate::providers::changes::ChangesRecorder;
 use crate::providers::queue;
@@ -97,7 +97,6 @@ impl Actor {
             windows: HashMap::new(),
             plan: None,
             threads: HashMap::new(),
-            requests: Requests::default(),
             reconcile: Vec::new(),
             done,
             completions,
