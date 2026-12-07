@@ -126,17 +126,6 @@ impl ThreadWrite<'_> {
         self.update_continuation(id, resets_at, state)
     }
 
-    /// Why the continuation cannot queue its message now, or `None` when it can: it is scheduled
-    /// and no turn runs. A scheduled continuation's thread is always paused at its stop, because
-    /// the store refuses any write that would part them.
-    /// `Err(UnknownContinuation)` when this thread has no such continuation.
-    pub fn why_continuation_cannot_send(
-        &self,
-        id: &ContinuationId,
-    ) -> Result<Option<ContinuationNotSendable>, StoreError> {
-        Ok(self.sendable_continuation(id)?.err())
-    }
-
     /// Moves the open continuation off its stop when the thread's pause becomes `new_pause`, in
     /// the same write, so a scheduled continuation never sits beside a pause it cannot lift. A
     /// later usage-limit stop cancels it; any other pause, or none, hands it to the user.
@@ -168,18 +157,20 @@ impl ThreadWrite<'_> {
     }
 
     /// Queues the continuation's message ahead of every waiting message and marks it sent, in this
-    /// one write. Returns `None`, writing nothing, when
-    /// [`ThreadWrite::why_continuation_cannot_send`] names a reason. `Err(UnknownContinuation)`
-    /// when this thread has no such continuation.
+    /// one write. It can send only while it is scheduled and no turn runs; otherwise it writes
+    /// nothing and returns the reason. A scheduled continuation's thread is always paused at its
+    /// stop, because the store refuses any write that would part them.
+    /// `Err(UnknownContinuation)` when this thread has no such continuation.
     pub fn send_continuation(
         &mut self,
         id: &ContinuationId,
         message_id: &MessageId,
         input: Vec<MessageInput>,
         max_pending: usize,
-    ) -> Result<Option<Enqueued>, StoreError> {
-        let Ok(open) = self.sendable_continuation(id)? else {
-            return Ok(None);
+    ) -> Result<Result<Enqueued, ContinuationNotSendable>, StoreError> {
+        let open = match self.sendable_continuation(id)? {
+            Ok(open) => open,
+            Err(reason) => return Ok(Err(reason)),
         };
         let origin = MessageOrigin::Continuation {
             continuation_id: id.clone(),
@@ -192,7 +183,7 @@ impl ThreadWrite<'_> {
             };
             self.update_continuation(id, open.resets_at, state)?;
         }
-        Ok(Some(enqueued))
+        Ok(Ok(enqueued))
     }
 
     fn sendable_continuation(

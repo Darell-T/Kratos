@@ -9,7 +9,9 @@ use kratos_protocol::{
     Provider, Question, QuestionId, QuestionOutcome, ReportFormat, RequiredText, Seq, ThreadId,
     ThreadSettings, TurnChanges, TurnId, TurnOutcome, UsageWait,
 };
-use kratos_store::{Enqueued, NewPlace, QueuePlace, Settle, Store, StoreError};
+use kratos_store::{
+    ContinuationNotSendable, Enqueued, NewPlace, QueuePlace, Settle, Store, StoreError,
+};
 use rusqlite::Connection;
 use serde_json::json;
 use tempfile::TempDir;
@@ -458,8 +460,12 @@ fn a_thread_has_one_open_continuation_and_sending_it_queues_its_message_once() {
     let second_send = send(&mut store);
 
     assert!(matches!(second, Err(StoreError::Sqlite(_))), "{second:?}");
-    assert!(matches!(first_send, Some(Enqueued::Added(_))));
-    assert_eq!(second_send, None, "a sent continuation sends nothing more");
+    assert!(matches!(first_send, Ok(Enqueued::Added(_))));
+    assert_eq!(
+        second_send,
+        Err(ContinuationNotSendable::NotScheduled),
+        "a sent continuation sends nothing more"
+    );
     assert_eq!(queue(&store, &thread), ["continue", "later"]);
     let message = store.message(&thread, &id("continue")).unwrap().unwrap();
     assert_eq!(
@@ -565,7 +571,7 @@ fn a_continuation_cannot_send_after_its_source_pause_changes() {
                     MAX_PENDING
                 )
                 .unwrap(),
-            None
+            Err(ContinuationNotSendable::NotScheduled)
         );
         assert!(write.commit().unwrap().is_empty());
         assert!(queue(&store, &thread).is_empty());

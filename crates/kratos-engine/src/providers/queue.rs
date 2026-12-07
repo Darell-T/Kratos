@@ -166,30 +166,20 @@ pub(crate) fn continuation_write(
         if let Some(action) = write.pending_messages()?.iter().find_map(settling_action) {
             return Ok(Continued::NeedsUser(action));
         }
-        if let Some(reason) = write.why_continuation_cannot_send(&continuation_id)? {
-            return Ok(continued_when_not_sendable(reason));
-        }
         let sent =
             write.send_continuation(&continuation_id, &message_id, input, MAX_PENDING_MESSAGES)?;
         Ok(match sent {
-            Some(Enqueued::Added(_) | Enqueued::Existing(_)) => {
+            Ok(Enqueued::Added(_) | Enqueued::Existing(_)) => {
                 write.resume()?;
                 Continued::Queued
             }
-            Some(Enqueued::Full { pending }) => Continued::NeedsUser(format!(
+            Ok(Enqueued::Full { pending }) => Continued::NeedsUser(format!(
                 "The thread's queue is full with {pending} messages: remove one, then let Kratos continue"
             )),
-            None => Continued::NotOpen,
+            Err(ContinuationNotSendable::NotScheduled) => Continued::NotOpen,
+            Err(ContinuationNotSendable::TurnRunning) => Continued::NeedsUser(
+                "A turn is running in the thread; let Kratos continue once it ends".to_owned(),
+            ),
         })
     }
-}
-
-fn continued_when_not_sendable(reason: ContinuationNotSendable) -> Continued {
-    let why = match reason {
-        ContinuationNotSendable::NotScheduled => return Continued::NotOpen,
-        ContinuationNotSendable::TurnRunning => {
-            "A turn is running in the thread; let Kratos continue once it ends"
-        }
-    };
-    Continued::NeedsUser(why.to_owned())
 }
