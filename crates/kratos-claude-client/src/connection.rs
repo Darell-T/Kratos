@@ -210,19 +210,12 @@ pub struct Claude {
 
 #[derive(Debug)]
 struct Lease {
-    close: watch::Sender<Option<Duration>>,
+    shared: Arc<Shared>,
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.close.send_if_modified(|value| {
-            if value.is_none() {
-                *value = Some(Duration::ZERO);
-                true
-            } else {
-                false
-            }
-        });
+        self.shared.shutdown(Duration::ZERO);
     }
 }
 
@@ -232,6 +225,8 @@ struct Shared {
     next_id: AtomicU64,
     state: Mutex<State>,
     control_slots: Arc<Semaphore>,
+    /// Wakes the tasks that wait for a close, with how long the CLI may take to exit. It is only
+    /// sent together with the lifecycle's move to closing or exited.
     close: watch::Sender<Option<Duration>>,
     exited: watch::Receiver<Option<Exit>>,
     control_timeout: Duration,
@@ -239,21 +234,25 @@ struct Shared {
     max_line_bytes: usize,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 enum Lifecycle {
-    #[default]
+    /// `connect` waits for `initialize`, and reverse controls go to its callback.
+    Starting {
+        startup: mpsc::UnboundedSender<IncomingControl>,
+    },
     Running,
-    Closing,
+    /// A close was asked. `cause` is set when Kratos ended the session for a reason of its own.
+    Closing {
+        cause: Option<ExitCause>,
+    },
     Exited(Exit),
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct State {
     lifecycle: Lifecycle,
     pending: HashMap<String, oneshot::Sender<Result<Value, RequestError>>>,
     awaiting_answer: HashSet<String>,
-    startup: Option<mpsc::UnboundedSender<IncomingControl>>,
-    cause: Option<ExitCause>,
 }
 
 impl Shared {
@@ -265,16 +264,28 @@ impl Shared {
 
     fn running(state: &State) -> Result<(), RequestError> {
         match &state.lifecycle {
-            Lifecycle::Running => Ok(()),
-            Lifecycle::Closing => Err(RequestError::Closing),
+            Lifecycle::Starting { .. } | Lifecycle::Running => Ok(()),
+            Lifecycle::Closing { .. } => Err(RequestError::Closing),
             Lifecycle::Exited(exit) => Err(RequestError::Exited(exit.clone())),
         }
     }
 
     fn shutdown(&self, timeout: Duration) {
+        self.close_within(timeout, None);
+    }
+
+    fn end_because(&self, cause: ExitCause) {
+        self.close_within(Duration::ZERO, Some(cause));
+    }
+
+    /// Marks the session closing and wakes the tasks that wait for it, giving the CLI `timeout`
+    /// to exit. The first close's timeout and the first cause stay.
+    fn close_within(&self, timeout: Duration, cause: Option<ExitCause>) {
         let mut state = self.state();
-        if matches!(state.lifecycle, Lifecycle::Running) {
-            state.lifecycle = Lifecycle::Closing;
+        match &mut state.lifecycle {
+            Lifecycle::Closing { cause: kept } => *kept = kept.or(cause),
+            Lifecycle::Exited(_) => {}
+            starting_or_running => *starting_or_running = Lifecycle::Closing { cause },
         }
         self.close.send_if_modified(|value| {
             if value.is_none() {
@@ -286,23 +297,28 @@ impl Shared {
         });
     }
 
-    fn end_because(&self, cause: ExitCause) {
-        self.state().cause.get_or_insert(cause);
-        self.shutdown(Duration::ZERO);
-    }
-
-    fn finish(&self, exit: &Exit) {
+    /// Records the process's exit and fails every request still waiting on it.
+    fn finish(&self, code: Option<i32>, stderr: Vec<String>) -> Exit {
         self.control_slots.close();
-        let pending = {
+        let (exit, pending) = {
             let mut state = self.state();
+            let cause = match state.lifecycle {
+                Lifecycle::Closing { cause } => cause,
+                _ => None,
+            };
+            let exit = Exit {
+                code,
+                stderr,
+                cause,
+            };
             state.lifecycle = Lifecycle::Exited(exit.clone());
             state.awaiting_answer.clear();
-            state.startup.take();
-            std::mem::take(&mut state.pending)
+            (exit, std::mem::take(&mut state.pending))
         };
         for sender in pending.into_values() {
             let _ = sender.send(Err(RequestError::Exited(exit.clone())));
         }
+        exit
     }
 }
 
@@ -372,11 +388,14 @@ pub async fn connect(
         writer,
         next_id: AtomicU64::new(1),
         state: Mutex::new(State {
-            startup: Some(startup_sender),
-            ..State::default()
+            lifecycle: Lifecycle::Starting {
+                startup: startup_sender,
+            },
+            pending: HashMap::new(),
+            awaiting_answer: HashSet::new(),
         }),
         control_slots: Arc::new(Semaphore::new(QUEUE_CAPACITY)),
-        close: close.clone(),
+        close,
         exited,
         control_timeout: launch.control_timeout,
         close_timeout: launch.close_timeout,
@@ -384,7 +403,9 @@ pub async fn connect(
     });
     let claude = Claude {
         shared: shared.clone(),
-        _lease: Arc::new(Lease { close }),
+        _lease: Arc::new(Lease {
+            shared: shared.clone(),
+        }),
     };
     let stderr = tokio::spawn(keep_stderr(stderr));
     tokio::spawn(write_lines(
@@ -411,7 +432,12 @@ pub async fn connect(
             }
         }
     };
-    shared.state().startup.take();
+    {
+        let mut state = shared.state();
+        if matches!(state.lifecycle, Lifecycle::Starting { .. }) {
+            state.lifecycle = Lifecycle::Running;
+        }
+    }
     while let Ok(control) = startup.try_recv() {
         on_startup_control(control);
     }
@@ -624,12 +650,7 @@ async fn keep(
             None
         }
     };
-    let exit = Exit {
-        code,
-        stderr,
-        cause: shared.state().cause,
-    };
-    shared.finish(&exit);
+    let exit = shared.finish(code, stderr);
     shared.close.send_replace(Some(Duration::ZERO));
     exited.send_replace(Some(exit));
 }
@@ -759,7 +780,7 @@ fn reverse_control(shared: &Arc<Shared>, message: Value) -> Option<Incoming> {
         let _ = control.fail(&error);
         return None;
     }
-    if let Some(startup) = &state.startup {
+    if let Lifecycle::Starting { startup } = &state.lifecycle {
         let _ = startup.send(control);
         return None;
     }
