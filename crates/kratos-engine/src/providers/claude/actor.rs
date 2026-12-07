@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::recovery::Settling;
 use super::session::fail_all;
-use super::threads::{SessionConfig, ThreadState, Waiter};
+use super::threads::{SessionConfig, StopId, ThreadState, Waiter};
 use super::{ClaudeSettings, Continued, ProviderError, Sent};
 use crate::hub::Hub;
 use crate::store_thread::StoreThread;
@@ -177,13 +177,12 @@ pub(super) enum Done {
     },
     Interrupted {
         thread_id: ThreadId,
-        epoch: u64,
-        stop_epoch: u64,
+        stop_id: StopId,
         result: Result<(), RequestError>,
     },
     StopExpired {
         thread_id: ThreadId,
-        stop_epoch: u64,
+        stop_id: StopId,
     },
     /// The wait after a CLI failure ended.
     RestartDue { thread_id: ThreadId },
@@ -341,17 +340,10 @@ impl Actor {
             } => self.on_sent(thread_id, epoch, message_id, result).await,
             Done::Interrupted {
                 thread_id,
-                epoch,
-                stop_epoch,
+                stop_id,
                 result,
-            } => {
-                self.on_interrupted(thread_id, epoch, stop_epoch, result)
-                    .await
-            }
-            Done::StopExpired {
-                thread_id,
-                stop_epoch,
-            } => self.on_stop_expired(&thread_id, stop_epoch),
+            } => self.on_interrupted(&thread_id, stop_id, result),
+            Done::StopExpired { thread_id, stop_id } => self.on_stop_expired(&thread_id, stop_id),
             Done::RestartDue { thread_id } => self.on_restart_due(thread_id).await,
             Done::ReportOverdue {
                 thread_id,
@@ -414,12 +406,12 @@ impl Actor {
         }
         for thread in self.threads.values_mut() {
             thread.restarts.cancel_timer();
-            if let Some((process, waiters)) = thread.take_session() {
-                self.retiring.spawn(process.close());
-                fail_all(waiters, &reason);
-            }
-            thread.stopping = false;
-            for waiter in std::mem::take(&mut thread.stop_waiters) {
+            let Some(taken) = thread.take_session() else {
+                continue;
+            };
+            self.retiring.spawn(taken.process.close());
+            fail_all(taken.start_waiters, &reason);
+            for waiter in taken.stop_waiters {
                 let _ = waiter.send(Err(ProviderError::Unavailable(reason.clone())));
             }
         }
@@ -439,8 +431,8 @@ impl Actor {
         for thread in self.threads.values_mut() {
             thread.restarts.cancel_timer();
             // Dropping the callers that waited for a start tells them the provider stopped.
-            if let Some((process, _waiters)) = thread.take_session() {
-                self.retiring.spawn(process.close());
+            if let Some(taken) = thread.take_session() {
+                self.retiring.spawn(taken.process.close());
             }
         }
         self.completions.close();

@@ -13,7 +13,8 @@ use kratos_store::{StoreError, ThreadWrite};
 
 use super::actor::{Actor, Done, Reply};
 use super::ends::{Stop, TurnEnd, end_turn};
-use super::threads::{ActiveTurn, InFlight, SessionConfig, ThreadState};
+use super::session::answer_stops;
+use super::threads::{ActiveTurn, InFlight, SessionConfig, StopId, StopState, ThreadState};
 use super::{ProviderError, wire};
 use crate::providers::queue::mark_refused;
 use crate::providers::worktree_gone;
@@ -176,8 +177,11 @@ impl Actor {
         }
         match result {
             Ok(()) => {
-                if !thread.stop_waiters.is_empty() && !thread.stopping {
-                    let waiters = std::mem::take(&mut thread.stop_waiters);
+                let asked_before_send = thread.open_mut().and_then(|open| match &mut open.stop {
+                    StopState::AfterSend { waiters } => Some(std::mem::take(waiters)),
+                    StopState::NotStopping | StopState::Interrupting { .. } => None,
+                });
+                if let Some(waiters) = asked_before_send {
                     self.interrupt(&thread_id, waiters);
                 }
             }
@@ -208,7 +212,7 @@ impl Actor {
         self.load(thread_id).await?;
         let thread = &self.threads[thread_id];
         let has_in_flight = thread.open().is_some_and(|open| !open.in_flight.is_empty());
-        if !has_in_flight || thread.stopping {
+        if !has_in_flight || thread.is_stopping() {
             return Err(ProviderError::Conflict(
                 "Only a running turn can be steered".into(),
             ));
@@ -327,16 +331,15 @@ impl Actor {
             }
             .report(&self.limit_stops);
         }
-        let thread = self.threads.get_mut(thread_id).expect("found above");
-        if let Some(open) = thread.open_mut() {
+        if let Some(open) = self
+            .threads
+            .get_mut(thread_id)
+            .and_then(ThreadState::open_mut)
+        {
             open.in_flight
                 .retain(|flight| !ended.contains(&flight.message_id));
             open.turn = None;
-        }
-        thread.stopping = false;
-        thread.stop_epoch += 1;
-        for waiter in std::mem::take(&mut thread.stop_waiters) {
-            let _ = waiter.send(Ok(()));
+            answer_stops(open.finish_stop());
         }
         self.dispatch(thread_id).await;
     }
@@ -434,8 +437,8 @@ impl Actor {
         if thread.is_busy() {
             return;
         }
-        for waiter in std::mem::take(&mut thread.stop_waiters) {
-            let _ = waiter.send(Ok(()));
+        if let Some(open) = thread.open_mut() {
+            answer_stops(open.finish_stop());
         }
     }
 
@@ -447,31 +450,36 @@ impl Actor {
         let thread = self.threads.get_mut(thread_id).expect("loaded above");
         if !thread.is_busy() {
             let _ = reply.send(Ok(()));
-        } else if thread.stopping || thread.open().is_none() {
-            // Stopped when the interrupt is answered, or once the message is written.
-            thread.stop_waiters.push(reply);
-        } else {
+            return;
+        }
+        if let Some(reply) = thread.join_stop(reply) {
             self.interrupt(thread_id, vec![reply]);
         }
     }
 
+    /// Asks Claude to interrupt the session's work. `waiters` and the stops already waiting hear
+    /// once Claude acknowledges or the work ends.
     pub(super) fn interrupt(&mut self, thread_id: &ThreadId, waiters: Vec<Reply<()>>) {
-        let Some(thread) = self.threads.get_mut(thread_id) else {
-            return;
-        };
-        thread.stop_waiters.extend(waiters);
-        let Some(open) = thread.open() else {
-            for waiter in std::mem::take(&mut thread.stop_waiters) {
+        let Some(open) = self
+            .threads
+            .get_mut(thread_id)
+            .and_then(ThreadState::open_mut)
+        else {
+            for waiter in waiters {
                 let _ = waiter.send(Err(ProviderError::Unavailable(
                     "Claude is not running".into(),
                 )));
             }
             return;
         };
+        let stop_id = StopId(uuid::Uuid::new_v4());
+        let mut all_waiters = open.finish_stop();
+        all_waiters.extend(waiters);
+        open.stop = StopState::Interrupting {
+            id: stop_id,
+            waiters: all_waiters,
+        };
         let claude = open.claude.clone();
-        thread.stopping = true;
-        thread.stop_epoch += 1;
-        let (epoch, stop_epoch) = (thread.epoch, thread.stop_epoch);
         let (timeout, control_timeout) =
             (self.settings.stop_timeout, self.settings.control_timeout);
         let thread_id = thread_id.clone();
@@ -483,8 +491,7 @@ impl Actor {
                 .map(|_| ());
             Done::Interrupted {
                 thread_id,
-                epoch,
-                stop_epoch,
+                stop_id,
                 result,
             }
         });
@@ -492,22 +499,28 @@ impl Actor {
             tokio::time::sleep(timeout).await;
             Done::StopExpired {
                 thread_id: expired,
-                stop_epoch,
+                stop_id,
             }
         });
     }
 
-    pub(super) async fn on_interrupted(
+    pub(super) fn on_interrupted(
         &mut self,
-        thread_id: ThreadId,
-        epoch: u64,
-        stop_epoch: u64,
+        thread_id: &ThreadId,
+        stop_id: StopId,
         result: Result<(), kratos_claude_client::RequestError>,
     ) {
-        let Some(thread) = self.threads.get_mut(&thread_id) else {
+        let Some(open) = self
+            .threads
+            .get_mut(thread_id)
+            .and_then(ThreadState::open_mut)
+        else {
             return;
         };
-        if thread.epoch != epoch || thread.stop_epoch != stop_epoch || !thread.stopping {
+        let StopState::Interrupting { id, waiters } = &mut open.stop else {
+            return;
+        };
+        if *id != stop_id {
             return;
         }
         match result {
@@ -520,19 +533,20 @@ impl Actor {
                 if let Err(error) = other {
                     eprintln!("Claude did not answer the stop of thread {thread_id}: {error}");
                 }
-                for waiter in std::mem::take(&mut thread.stop_waiters) {
-                    let _ = waiter.send(Ok(()));
-                }
+                answer_stops(std::mem::take(waiters));
             }
         }
     }
 
     /// The turn was asked to stop and still runs, so Claude is closed.
-    pub(super) fn on_stop_expired(&mut self, thread_id: &ThreadId, stop_epoch: u64) {
+    pub(super) fn on_stop_expired(&mut self, thread_id: &ThreadId, stop_id: StopId) {
         let expired = self
             .threads
             .get(thread_id)
-            .is_some_and(|thread| thread.stopping && thread.stop_epoch == stop_epoch);
+            .and_then(ThreadState::open)
+            .is_some_and(
+                |open| matches!(open.stop, StopState::Interrupting { id, .. } if id == stop_id),
+            );
         if expired {
             self.close_session(thread_id, STOP_FAILED);
         }

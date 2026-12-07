@@ -227,7 +227,7 @@ impl Actor {
         if !control.is_pending() {
             return;
         }
-        if self.threads[thread_id].stopping
+        if self.threads[thread_id].is_stopping()
             && matches!(control.request, ControlRequest::CanUseTool(_))
         {
             let _ = control

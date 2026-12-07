@@ -84,7 +84,7 @@ impl Actor {
 
     pub(super) fn allow_pending(&mut self, mut pending: Pending) {
         let thread = &self.threads[&pending.thread_id];
-        if thread.stopping || thread.running_id() != Some(&pending.turn_id) {
+        if thread.is_stopping() || thread.running_id() != Some(&pending.turn_id) {
             pending.deny();
             return;
         }
@@ -115,7 +115,7 @@ impl Actor {
         };
         let lookup = id.clone();
         let settlement =
-            if pending.control.is_pending() && !self.threads[&pending.thread_id].stopping {
+            if pending.control.is_pending() && !self.threads[&pending.thread_id].is_stopping() {
                 Settle::Decide(decision)
             } else {
                 Settle::Close("Claude no longer needs an answer".into())
@@ -172,7 +172,7 @@ impl Actor {
                 .ok_or(ProviderError::UnknownQuestion(id));
         };
         let settlement =
-            if pending.control.is_pending() && !self.threads[&pending.thread_id].stopping {
+            if pending.control.is_pending() && !self.threads[&pending.thread_id].is_stopping() {
                 Settle::Decide(())
             } else {
                 Settle::Close("Claude no longer needs an answer".into())

@@ -1,14 +1,16 @@
-//! A thread's session lifecycle across parking, archiving, and closing: what a session owns must
-//! end with it.
+//! A thread's session lifecycle across parking, archiving, closing, and stopping: what a session
+//! owns must end with it.
 
 use std::time::Duration;
 
 use kratos_engine::providers::ProviderError;
-use kratos_protocol::{MessageStatus, RequiredText, ThreadEventBody, ThreadSettings};
+use kratos_protocol::{
+    MessageOrigin, MessageStatus, RequiredText, ThreadEventBody, ThreadSettings,
+};
 use serde_json::json;
 
-use crate::harness::{A, B, Harness, Launch, Options, WAIT, message_id};
-use crate::requests::{approval, send as ask_tool};
+use crate::harness::{A, B, C, Harness, Launch, Options, WAIT, message_id, text_input};
+use crate::requests::{approval, response, send as ask_tool};
 
 async fn finished_turn(harness: &mut Harness) -> Launch {
     let launch = harness.begin(A, 1).await;
@@ -160,5 +162,95 @@ async fn a_cli_closed_by_kratos_and_then_retired_leaves_no_close_reason_for_the_
         matches!(&refused.status, MessageStatus::Failed { error } if error.contains("code 7")),
         "the second process's own exit explains why B failed: {:?}",
         refused.status
+    );
+}
+
+#[tokio::test]
+async fn a_stop_whose_message_never_reached_claude_leaves_the_next_session_free_to_work() {
+    // Catches a stop that ended with the message it stopped but kept the thread stopping: a
+    // retired session then carried the stop into the next one, which denied its tools and was
+    // closed by the old stop's timer.
+    let limit = 128 * 1024;
+    let mut harness = Harness::start(Options {
+        max_line_bytes: limit,
+        stop_timeout: Duration::from_millis(1500),
+        exit_delay: Duration::from_secs(2),
+        ..Options::default()
+    })
+    .await;
+    let first = finished_turn(&mut harness).await;
+    let oversized = json!({ "type": "system", "subtype": "note", "text": "x".repeat(2 * limit) });
+    harness.emit(&first, oversized).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // Both commands wait in the actor's queue, so the stop finds B still being written.
+    let mut sent = Box::pin(harness.provider.send(
+        harness.thread_id.clone(),
+        message_id(B),
+        text_input("B"),
+        MessageOrigin::User,
+    ));
+    let mut stopped = Box::pin(harness.provider.stop(harness.thread_id.clone()));
+    let _ = tokio::time::timeout(Duration::ZERO, &mut sent).await;
+    let _ = tokio::time::timeout(Duration::ZERO, &mut stopped).await;
+    sent.await.unwrap();
+    stopped.await.unwrap();
+    harness
+        .message_becomes(B, |status| matches!(status, MessageStatus::Failed { .. }))
+        .await;
+    harness
+        .provider
+        .set_settings(
+            harness.thread_id.clone(),
+            ThreadSettings {
+                model: RequiredText::new("claude-opus-test"),
+                ..ThreadSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    harness
+        .provider
+        .remove(harness.thread_id.clone(), message_id(B))
+        .await
+        .unwrap();
+
+    harness.send(C, "C").await;
+    let second = harness.launch(2).await;
+    harness.wait_written(&second, &[C]).await;
+    harness.init(&second).await;
+    harness.accept(&second, C).await;
+    ask_tool(
+        &harness,
+        &second,
+        "write",
+        "Write",
+        json!({ "file_path": "notes.txt" }),
+    )
+    .await;
+    let asked = tokio::time::timeout(Duration::from_secs(1), approval(&mut harness))
+        .await
+        .is_ok();
+    let denial = if asked {
+        serde_json::Value::Null
+    } else {
+        response(&harness, &second, "write").await
+    };
+    let closed_by_the_earlier_stop = tokio::time::timeout(
+        Duration::from_secs(4),
+        harness.wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. })),
+    )
+    .await
+    .is_ok();
+
+    assert!(
+        asked,
+        "the new turn's tool must reach the user, but Claude was answered {}; the earlier stop's \
+         timer also ended the new turn: {closed_by_the_earlier_stop}",
+        denial
+    );
+    assert!(
+        !closed_by_the_earlier_stop,
+        "the earlier stop's timer must not close the new session"
     );
 }

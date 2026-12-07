@@ -75,6 +75,36 @@ impl Waiter {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ReportId(pub uuid::Uuid);
 
+/// One interrupt Kratos sent, so an earlier interrupt's answer or timer is ignored.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct StopId(pub uuid::Uuid);
+
+/// Where a stop of the session's work stands. Every stop ends with the work it stopped or with
+/// the session, so an idle or closed session is never stopping.
+pub(super) enum StopState {
+    NotStopping,
+    /// A stop asked before the message being written reached Claude. Claude is interrupted once
+    /// it has the message.
+    AfterSend {
+        waiters: Vec<Reply<()>>,
+    },
+    /// Claude was asked to interrupt. `waiters` hear once Claude acknowledges, or the stopped work
+    /// ends.
+    Interrupting {
+        id: StopId,
+        waiters: Vec<Reply<()>>,
+    },
+}
+
+impl StopState {
+    fn into_waiters(self) -> Vec<Reply<()>> {
+        match self {
+            StopState::NotStopping => Vec::new(),
+            StopState::AfterSend { waiters } | StopState::Interrupting { waiters, .. } => waiters,
+        }
+    }
+}
+
 pub(super) struct OpenSession {
     pub claude: Claude,
     pub config: SessionConfig,
@@ -97,6 +127,7 @@ pub(super) struct OpenSession {
     pub turn: Option<ActiveTurn>,
     /// Why Kratos is closing this process, when it chose to, in place of the exit's own text.
     pub close_reason: Option<String>,
+    pub stop: StopState,
 }
 
 /// A turn Claude owes to report background commands that finished.
@@ -114,6 +145,7 @@ impl OpenSession {
         config: SessionConfig,
         plan: Option<String>,
         commands: Vec<kratos_claude_client::SlashCommand>,
+        stops_asked_while_starting: Vec<Reply<()>>,
     ) -> OpenSession {
         OpenSession {
             claude,
@@ -128,7 +160,19 @@ impl OpenSession {
             in_flight: Vec::new(),
             turn: None,
             close_reason: None,
+            stop: if stops_asked_while_starting.is_empty() {
+                StopState::NotStopping
+            } else {
+                StopState::AfterSend {
+                    waiters: stops_asked_while_starting,
+                }
+            },
         }
+    }
+
+    /// Ends the stop, if one is under way, and returns the callers waiting for it.
+    pub(super) fn finish_stop(&mut self) -> Vec<Reply<()>> {
+        std::mem::replace(&mut self.stop, StopState::NotStopping).into_waiters()
     }
 
     fn is_working(&self) -> bool {
@@ -217,6 +261,16 @@ pub(super) struct OpeningSession {
     pub connect_finished: oneshot::Receiver<()>,
     /// Callers that wait for the CLI to be up, answered when it is or when it cannot start.
     pub waiters: Vec<Waiter>,
+    /// Stops asked while the CLI starts. They wait for the message it is started for.
+    pub stop_waiters: Vec<Reply<()>>,
+}
+
+/// A session taken out of its thread, with the callers that waited on it, for the caller to
+/// answer.
+pub(super) struct TakenSession {
+    pub process: TakenProcess,
+    pub start_waiters: Vec<Waiter>,
+    pub stop_waiters: Vec<Reply<()>>,
 }
 
 /// A CLI process taken out of its thread, so nothing it sends is heard again.
@@ -338,11 +392,6 @@ pub(super) struct ThreadState {
     pub session: Session,
     /// Advances whenever the session ends or another starts, so work for an earlier one is dropped.
     pub epoch: u64,
-    pub stopping: bool,
-    /// Stops asked for, answered when Claude acknowledges the interrupt or the stopped turn ends.
-    pub stop_waiters: Vec<Reply<()>>,
-    /// Changes whenever a stop starts or ends, so an earlier stop's timer or answer is ignored.
-    pub stop_epoch: u64,
     pub restarts: Restarts,
     /// The refusal the latest rate limit event reports, or nothing when that event allowed. Read by
     /// the turn's result.
@@ -370,9 +419,6 @@ impl ThreadState {
             session_id,
             session: Session::Closed,
             epoch: 0,
-            stopping: false,
-            stop_waiters: Vec::new(),
-            stop_epoch: 0,
             restarts: Restarts::default(),
             rejection: None,
             answering_model: None,
@@ -414,8 +460,24 @@ impl ThreadState {
         self.open()?.turn.as_ref().map(ActiveTurn::id)
     }
 
-    pub(super) fn is_busy_or_stopping(&self) -> bool {
-        self.is_busy() || self.stopping
+    /// Claude was asked to interrupt the session's work, which has not ended yet.
+    pub(super) fn is_stopping(&self) -> bool {
+        self.open()
+            .is_some_and(|open| matches!(open.stop, StopState::Interrupting { .. }))
+    }
+
+    /// Adds `reply` to the interrupt under way, or to the stops a starting CLI holds. Returns it
+    /// when Claude must be interrupted now.
+    pub(super) fn join_stop(&mut self, reply: Reply<()>) -> Option<Reply<()>> {
+        match &mut self.session {
+            Session::Opening(opening) => opening.stop_waiters.push(reply),
+            Session::Open(open) => match &mut open.stop {
+                StopState::Interrupting { waiters, .. } => waiters.push(reply),
+                StopState::NotStopping | StopState::AfterSend { .. } => return Some(reply),
+            },
+            Session::Closed => return Some(reply),
+        }
+        None
     }
 
     pub(super) fn holds_background_work(&self) -> bool {
@@ -425,7 +487,7 @@ impl ThreadState {
     /// When the open process last did anything, if it has nothing to do.
     pub(super) fn idle_since(&self) -> Option<Instant> {
         let open = self.open()?;
-        (!self.is_busy_or_stopping() && !self.holds_background_work()).then_some(open.last_active)
+        (!self.is_busy() && !self.holds_background_work()).then_some(open.last_active)
     }
 
     pub(super) fn turn_settings(&self) -> &ThreadSettings {
@@ -448,24 +510,46 @@ impl ThreadState {
 
     /// Takes the open CLI out of the thread, leaving a starting or closed one in place.
     pub(super) fn take_open_session(&mut self) -> Option<Box<OpenSession>> {
-        self.open()?;
-        match self.take_session() {
-            Some((TakenProcess::Open(open), _)) => Some(open),
-            Some((TakenProcess::Starting(_), _)) | None => None,
+        if !matches!(self.session, Session::Open(_)) {
+            return None;
+        }
+        self.epoch += 1;
+        match std::mem::replace(&mut self.session, Session::Closed) {
+            Session::Open(open) => Some(open),
+            Session::Closed | Session::Opening(_) => None,
         }
     }
 
-    /// Takes the CLI out of the thread, so nothing it sends is heard again, with the callers
-    /// that waited for it to start. The caller answers them.
-    pub(super) fn take_session(&mut self) -> Option<(TakenProcess, Vec<Waiter>)> {
+    /// Takes the CLI out of the thread, so nothing it sends is heard again.
+    pub(super) fn take_session(&mut self) -> Option<TakenSession> {
         self.epoch += 1;
         match std::mem::replace(&mut self.session, Session::Closed) {
-            Session::Open(open) => Some((TakenProcess::Open(open), Vec::new())),
+            Session::Open(mut open) => Some(TakenSession {
+                stop_waiters: open.finish_stop(),
+                process: TakenProcess::Open(open),
+                start_waiters: Vec::new(),
+            }),
             Session::Opening(OpeningSession {
                 connect_finished,
                 waiters,
-            }) => Some((TakenProcess::Starting(connect_finished), waiters)),
+                stop_waiters,
+            }) => Some(TakenSession {
+                process: TakenProcess::Starting(connect_finished),
+                start_waiters: waiters,
+                stop_waiters,
+            }),
             Session::Closed => None,
+        }
+    }
+
+    /// Takes the starting session out of the thread, once its start's result arrived.
+    pub(super) fn take_opening(&mut self) -> Option<OpeningSession> {
+        match std::mem::replace(&mut self.session, Session::Closed) {
+            Session::Opening(opening) => Some(opening),
+            other => {
+                self.session = other;
+                None
+            }
         }
     }
 }

@@ -12,7 +12,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::actor::{Actor, Connected, Done, ProviderLifecycle, Reply, SessionEvent};
 use super::threads::{
-    OpenSession, OpeningSession, Session, SessionConfig, Start, TakenProcess, ThreadState, Waiter,
+    OpenSession, OpeningSession, Session, SessionConfig, Start, TakenProcess, TakenSession,
+    ThreadState, Waiter,
 };
 use super::{ClaudeSettings, ProviderError, hooks, permissions, release, wire};
 
@@ -99,6 +100,7 @@ impl Actor {
         thread.session = Session::Opening(OpeningSession {
             connect_finished: settled_rx,
             waiters,
+            stop_waiters: Vec::new(),
         });
         let epoch = thread.epoch;
         let thread_id = thread_id.clone();
@@ -232,11 +234,8 @@ impl Actor {
             .threads
             .get_mut(&thread_id)
             .filter(|thread| thread.epoch == epoch)
-            .and_then(|thread| match &mut thread.session {
-                Session::Opening(opening) => Some(std::mem::take(&mut opening.waiters)),
-                Session::Closed | Session::Open(_) => None,
-            });
-        let Some(waiters) = opening else {
+            .and_then(ThreadState::take_opening);
+        let Some(opening) = opening else {
             if let Ok(connected) = result {
                 self.retiring.spawn(async move {
                     connected.claude.close().await;
@@ -248,14 +247,14 @@ impl Actor {
         drop(settled);
         match result {
             Ok(connected) => {
-                self.on_started(thread_id.clone(), epoch, config, *connected, waiters)
+                self.on_started(thread_id.clone(), epoch, config, *connected, opening)
                     .await;
             }
             Err(error) => {
                 let reason = format!("Claude could not start: {error}");
-                fail_all(waiters, &reason);
+                fail_all(opening.waiters, &reason);
+                answer_stops(opening.stop_waiters);
                 if let Some(thread) = self.threads.get_mut(&thread_id) {
-                    thread.session = Session::Closed;
                     thread.restarts.failed(
                         Instant::now(),
                         self.settings.restart_wait,
@@ -274,13 +273,18 @@ impl Actor {
         epoch: u64,
         config: SessionConfig,
         connected: Connected,
-        waiters: Vec<Waiter>,
+        opening: OpeningSession,
     ) {
         let Connected {
             claude,
             incoming,
             initialized,
         } = connected;
+        let OpeningSession {
+            waiters,
+            stop_waiters,
+            ..
+        } = opening;
         let plan = wire::plan(&initialized);
         self.note_plan(plan.as_deref());
         let Some(thread) = self.threads.get_mut(&thread_id) else {
@@ -291,6 +295,7 @@ impl Actor {
             config,
             plan,
             initialized.commands,
+            stop_waiters,
         )));
         // A new process has seen no rate limit event, so one left by an earlier process must not
         // decide how this process's first turn ended.
@@ -331,14 +336,19 @@ impl Actor {
     }
 
     /// Takes the thread's CLI out of its state. Callers waiting for a CLI that was still starting
-    /// hear `why_waiters_fail`.
+    /// hear `why_waiters_fail`, and stops are answered: nothing is left running to stop.
     fn take_session(
         &mut self,
         thread_id: &ThreadId,
         why_waiters_fail: &str,
     ) -> Option<TakenProcess> {
-        let (process, waiters) = self.threads.get_mut(thread_id)?.take_session()?;
-        fail_all(waiters, why_waiters_fail);
+        let TakenSession {
+            process,
+            start_waiters,
+            stop_waiters,
+        } = self.threads.get_mut(thread_id)?.take_session()?;
+        fail_all(start_waiters, why_waiters_fail);
+        answer_stops(stop_waiters);
         Some(process)
     }
 
@@ -360,7 +370,7 @@ impl Actor {
                 return;
             }
         }
-        if self.threads.values().any(ThreadState::is_busy_or_stopping) {
+        if self.threads.values().any(ThreadState::is_busy) {
             let _ = reply.send(Err(ProviderError::Conflict(
                 "Claude Code cannot update while a Claude thread is working. Update once its turn ends"
                     .to_owned(),
@@ -462,6 +472,12 @@ impl Actor {
             open.close_reason = Some(reason.to_owned());
         }
         self.retiring.spawn(async move { claude.close().await });
+    }
+}
+
+pub(super) fn answer_stops(waiters: Vec<Reply<()>>) {
+    for waiter in waiters {
+        let _ = waiter.send(Ok(()));
     }
 }
 

@@ -37,7 +37,7 @@ impl ThreadState {
     pub(super) fn reported_end(&mut self, result: &TurnResult) -> TurnEnd {
         let rejection = self.rejection.take();
         let model = self.answering_model.as_deref();
-        if self.stopping {
+        if self.is_stopping() {
             return TurnEnd {
                 context: context_usage(&result.context, model),
                 ..TurnEnd::interrupted()
