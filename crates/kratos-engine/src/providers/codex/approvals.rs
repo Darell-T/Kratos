@@ -57,7 +57,7 @@ pub(super) struct Requests {
     pub questions: HashMap<QuestionId, Waiting>,
 }
 
-/// The requests a closing step removed, to settle in the records.
+/// The requests a closing step settles in the records.
 #[derive(Default)]
 pub(super) struct Closed {
     pub approvals: Vec<ApprovalId>,
@@ -65,17 +65,35 @@ pub(super) struct Closed {
 }
 
 impl Requests {
+    /// Removes `thread_id`'s requests whose turn `in_turn` picks, answering Codex if it still
+    /// waits.
     pub(super) fn close(
         &mut self,
         thread_id: &ThreadId,
         in_turn: impl Fn(&TurnId) -> bool,
     ) -> Closed {
+        let closed = self.select(thread_id, in_turn);
+        self.remove(&closed);
+        closed
+    }
+
+    /// `thread_id`'s requests whose turn `in_turn` picks. They wait until removed.
+    pub(super) fn select(&self, thread_id: &ThreadId, in_turn: impl Fn(&TurnId) -> bool) -> Closed {
         let selected = |waiting_thread: &ThreadId, waiting_turn: &TurnId| {
             waiting_thread == thread_id && in_turn(waiting_turn)
         };
         Closed {
-            approvals: take_where(&mut self.approvals, selected),
-            questions: take_where(&mut self.questions, selected),
+            approvals: ids_where(&self.approvals, selected),
+            questions: ids_where(&self.questions, selected),
+        }
+    }
+
+    pub(super) fn remove(&mut self, closed: &Closed) {
+        for id in &closed.approvals {
+            self.approvals.remove(id);
+        }
+        for id in &closed.questions {
+            self.questions.remove(id);
         }
     }
 
@@ -115,19 +133,14 @@ impl Requests {
     }
 }
 
-fn take_where<K: Clone + Eq + std::hash::Hash, A>(
-    map: &mut HashMap<K, Waiting<A>>,
+fn ids_where<K: Clone, A>(
+    map: &HashMap<K, Waiting<A>>,
     selected: impl Fn(&ThreadId, &TurnId) -> bool,
 ) -> Vec<K> {
-    let ids: Vec<K> = map
-        .iter()
+    map.iter()
         .filter(|(_, waiting)| selected(&waiting.thread_id, &waiting.turn_id))
         .map(|(id, _)| id.clone())
-        .collect();
-    for id in &ids {
-        map.remove(id);
-    }
-    ids
+        .collect()
 }
 
 fn find_id<K: Clone, A>(
@@ -193,7 +206,10 @@ impl Actor {
             }
             ServerRequest::FileChangeApproval(params) => {
                 let thread = &self.threads[&thread_id];
-                let changes = thread.file_items.get(&params.item_id).cloned();
+                let changes = thread
+                    .attached()
+                    .and_then(|attached| attached.file_items.get(&params.item_id))
+                    .cloned();
                 let verdict = policy::decide_patch(
                     thread.turn_settings(),
                     changes.as_deref(),

@@ -67,17 +67,12 @@ impl Actor {
 
     /// Learns a model's own context window from Codex's report on `thread_id` (D76).
     pub(super) fn learn_window(&mut self, thread_id: &ThreadId, reported: Option<i64>) {
-        let thread = self
-            .threads
-            .get_mut(thread_id)
-            .expect("the caller found the thread");
-        let loaded_without_limit = matches!(
-            thread.link,
-            super::threads::Link::Attached {
-                context_limit: None,
-                ..
-            }
-        );
+        let Some(thread) = self.threads.get(thread_id) else {
+            return;
+        };
+        let loaded_without_limit = thread
+            .attached()
+            .is_some_and(|attached| attached.context_limit.is_none());
         if loaded_without_limit
             && let (Some(window), Some(model)) = (reported, thread.model())
             && let Ok(window) = u64::try_from(window)

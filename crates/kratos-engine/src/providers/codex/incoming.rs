@@ -6,7 +6,7 @@ use kratos_protocol::{AgentItem, LiveUpdate, Provider, ThreadEventBody, ThreadId
 
 use super::actor::Actor;
 use super::servers::ServerKey;
-use super::threads::{Link, Turn};
+use super::threads::{ThreadLink, ThreadState};
 use super::wire;
 
 impl Actor {
@@ -72,8 +72,8 @@ impl Actor {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
-        if matches!(thread.turn, Turn::Idle) && thread.steering.is_empty() {
-            thread.link = Link::Detached;
+        if !thread.is_busy() {
+            thread.link = ThreadLink::Detached;
             return;
         }
         self.detach(thread_id, "Codex closed the thread while it worked")
@@ -95,10 +95,15 @@ impl Actor {
         };
         if let types::ThreadItem::FileChange { id, changes, .. } = &started.item {
             // The patch's approval arrives after this, and is decided by these paths.
-            let thread = self.threads.get_mut(&thread_id).expect("found above");
-            thread
-                .file_items
-                .insert(id.clone(), wire::file_changes(changes));
+            if let Some(attached) = self
+                .threads
+                .get_mut(&thread_id)
+                .and_then(ThreadState::attached_mut)
+            {
+                attached
+                    .file_items
+                    .insert(id.clone(), wire::file_changes(changes));
+            }
         }
         if let Some(item) = wire::agent_item(&started.item) {
             self.hub.publish(
@@ -122,8 +127,7 @@ impl Actor {
         let Some(item) = wire::agent_item(&completed.item) else {
             return;
         };
-        let thread = self.threads.get_mut(&thread_id).expect("found above");
-        if let Some(work) = thread.turn.work_mut() {
+        if let Some(work) = self.turn_work_mut(&thread_id) {
             work.changes.record(&item);
             if let AgentItem::Message { text, .. } = &item {
                 work.last_reply = Some(text.clone());
@@ -165,8 +169,7 @@ impl Actor {
         };
         let context = wire::context_usage(&usage.token_usage);
         self.learn_window(&thread_id, context.context_window);
-        let thread = self.threads.get_mut(&thread_id).expect("found above");
-        if let Some(work) = thread.turn.work_mut() {
+        if let Some(work) = self.turn_work_mut(&thread_id) {
             work.context = Some(context.clone());
         }
         self.hub.publish(

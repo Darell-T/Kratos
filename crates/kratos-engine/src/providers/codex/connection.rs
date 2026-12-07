@@ -11,10 +11,10 @@ use tokio::sync::mpsc;
 
 use super::actor::{Actor, Done, Frame, Opened, Reply};
 use super::profiles::{NpmCache, Profile, temp_folder};
-use super::recovery::{self, EndReason, EndingTurn, Unfinished};
+use super::recovery::{self, EndReason, Unfinished};
 use super::room::backoff_error;
 use super::servers::{CloseReason, RunningServer, ServerKey, ServerState};
-use super::threads::{Link, ThreadState, Turn};
+use super::threads::{AttachedThread, ThreadLink, ThreadState};
 use super::{CodexSettings, ProviderError, policy, wire};
 use crate::mcp::{self, McpServer};
 use crate::providers::queue;
@@ -267,7 +267,7 @@ impl Actor {
             .await?
             .native_id;
         let thread = self.threads.get_mut(thread_id).expect("loaded above");
-        thread.link = Link::Attaching;
+        thread.link = ThreadLink::attaching();
         let profile = Profile::for_settings(&effective).id().to_owned();
         let context_limit = effective.context_limit_tokens;
         let config = thread_config(
@@ -315,15 +315,16 @@ impl Actor {
         let Some(thread) = self.threads.get_mut(&thread_id) else {
             return;
         };
+        let discards = thread.link.take_discards();
         match result {
             Ok(opened) => {
-                thread.link = Link::Attached {
-                    native_id: opened.native_id.clone(),
-                    model: opened.model.clone(),
+                thread.link = ThreadLink::Attached(Box::new(AttachedThread::new(
+                    opened.native_id.clone(),
+                    opened.model.clone(),
                     context_limit,
                     access,
                     npm_cache,
-                };
+                )));
                 let recorded = if opened.is_new {
                     let plan = self.plan.clone();
                     let native_id = opened.native_id.clone();
@@ -334,11 +335,6 @@ impl Actor {
                 } else {
                     self.reconcile_history(&thread_id, &opened.turns).await
                 };
-                let discards = self
-                    .threads
-                    .get_mut(&thread_id)
-                    .map(|thread| std::mem::take(&mut thread.discards))
-                    .unwrap_or_default();
                 for (message_id, reply) in discards {
                     self.discard(thread_id.clone(), message_id, reply).await;
                 }
@@ -348,14 +344,14 @@ impl Actor {
             }
             Err(error) => {
                 let message = format!("Codex could not load the thread: {error}");
-                thread.link = Link::Detached;
+                thread.link = ThreadLink::Detached;
                 if error.is_missing_rollout() {
-                    for (message_id, reply) in std::mem::take(&mut thread.discards) {
+                    for (message_id, reply) in discards {
                         self.settle_discard(&thread_id, message_id, None, reply)
                             .await;
                     }
                 } else {
-                    fail_discards(thread, &message);
+                    fail_discards(discards, &message);
                 }
                 self.pause_unavailable_if_waiting(&thread_id, message).await;
             }
@@ -368,15 +364,17 @@ impl Actor {
         thread_id: &ThreadId,
         limit: Option<kratos_protocol::AccessLimit>,
     ) -> bool {
-        let thread = self.threads.get_mut(thread_id).expect("thread loaded");
-        let settings = thread.settings.limited_by(limit);
-        let Link::Attached {
-            native_id, access, ..
-        } = &thread.link
+        let key = ServerKey::Thread(thread_id.clone());
+        let (Some(codex), Some(thread)) =
+            (self.servers.codex(&key), self.threads.get_mut(thread_id))
         else {
-            unreachable!("the caller attached this thread");
+            return false;
         };
-        if !needs_access_fork(thread, &settings, *access) {
+        let settings = thread.settings.limited_by(limit);
+        let Some(attached) = thread.attached() else {
+            return false;
+        };
+        if !needs_access_fork(thread, &settings, attached.access) {
             return false;
         }
         let context_limit = settings.context_limit_tokens;
@@ -384,7 +382,7 @@ impl Actor {
         let profile = Profile::for_settings(&settings);
         let npm_cache = NpmCache::for_profile(profile);
         let mut params: types::ThreadForkParams = wire::required(json!({
-            "threadId": native_id, "ephemeral": false, "excludeTurns": true,
+            "threadId": attached.native_id, "ephemeral": false, "excludeTurns": true,
             "deferGoalContinuation": true,
         }));
         params.cwd = Some(thread.folder.clone());
@@ -399,13 +397,8 @@ impl Actor {
             thread_id,
             npm_cache,
         ));
-        let native_id = native_id.clone();
-        thread.link = Link::Attaching;
-        let key = ServerKey::Thread(thread_id.clone());
-        let codex = self
-            .servers
-            .codex(&key)
-            .expect("an attached thread's server is up");
+        let native_id = attached.native_id.clone();
+        thread.link = ThreadLink::attaching();
         let thread_id = thread_id.clone();
         self.spawn(&key, async move {
             let result = codex
@@ -490,27 +483,23 @@ impl Actor {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
-        thread.link = Link::Detached;
-        fail_discards(thread, &format!("Codex could not load the thread: {error}"));
-        let mut sending = std::mem::take(&mut thread.steering);
-        if let Turn::Starting { message_id, .. } = &thread.turn {
-            sending.insert(message_id.clone());
-        }
-        let mut unfinished = Unfinished {
-            sending: sending.into_iter().collect(),
+        let (sending, running_turn) =
+            match std::mem::replace(&mut thread.link, ThreadLink::Detached) {
+                ThreadLink::Detached => (Vec::new(), None),
+                ThreadLink::Attaching { discards } => {
+                    fail_discards(
+                        discards,
+                        &format!("Codex could not load the thread: {error}"),
+                    );
+                    (Vec::new(), None)
+                }
+                ThreadLink::Attached(attached) => attached.into_unsettled(),
+            };
+        let unfinished = Unfinished {
+            running_turn,
+            sending,
             requests: self.requests.close(thread_id, |_| true),
-            ..Unfinished::default()
         };
-        if let Some((turn_id, work)) = thread.turn.end_running() {
-            unfinished.running_turn = Some(EndingTurn {
-                id: turn_id,
-                stopped: work.stop_id.is_some(),
-                changes: work.changes.finish(),
-                context: work.context,
-            });
-        }
-        thread.file_items.clear();
-        self.end_start(thread_id);
         let reason = EndReason::Exited(error.to_owned());
         let _ = self
             .write(thread_id, move |write| {
@@ -725,34 +714,35 @@ fn attach_action(
     desired_npm_cache: NpmCache,
 ) -> AttachAction {
     match &thread.link {
-        Link::Attached {
-            native_id,
-            context_limit,
-            access,
-            npm_cache,
-            ..
-        } => {
-            let matches =
-                *context_limit == effective.context_limit_tokens && *npm_cache == desired_npm_cache;
-            if needs_access_fork(thread, effective, *access) || matches {
-                AttachAction::Ready(native_id.clone())
+        ThreadLink::Attached(attached) => {
+            let matches = attached.context_limit == effective.context_limit_tokens
+                && attached.npm_cache == desired_npm_cache;
+            // Loading again would let go of the turn and steers under way.
+            if attached.is_busy()
+                || needs_access_fork(thread, effective, attached.access)
+                || matches
+            {
+                AttachAction::Ready(attached.native_id.clone())
             } else {
                 AttachAction::Open {
-                    reload: Some(native_id.clone()),
-                    access: *access,
+                    reload: Some(attached.native_id.clone()),
+                    access: attached.access,
                 }
             }
         }
-        Link::Attaching => AttachAction::Wait,
-        Link::Detached => AttachAction::Open {
+        ThreadLink::Attaching { .. } => AttachAction::Wait,
+        ThreadLink::Detached => AttachAction::Open {
             reload: None,
             access: thread.turn_settings().access(),
         },
     }
 }
 
-fn fail_discards(thread: &mut ThreadState, error: &str) {
-    for (_, reply) in std::mem::take(&mut thread.discards) {
+fn fail_discards(
+    discards: Vec<(kratos_protocol::MessageId, Reply<kratos_protocol::Message>)>,
+    error: &str,
+) {
+    for (_, reply) in discards {
         let _ = reply.send(Err(ProviderError::Unavailable(error.to_owned())));
     }
 }

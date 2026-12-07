@@ -12,7 +12,7 @@ use kratos_store::{Enqueued, QueuePlace};
 
 use super::actor::{Actor, DeferredCommand, Done, Reply};
 use super::servers::ServerKey;
-use super::threads::{Link, Turn};
+use super::threads::ThreadLink;
 use super::turns::read_history;
 use super::{Continued, MAX_PENDING_MESSAGES, ProviderError, Sent, wire};
 use crate::providers::queue::{
@@ -102,9 +102,12 @@ impl Actor {
             Ok(Some(native_id)) => native_id,
             Ok(None) => {
                 // This runs again once Codex has loaded the thread, or once Codex has started.
-                let thread = self.threads.get_mut(&thread_id).expect("loaded above");
-                if matches!(thread.link, Link::Attaching) {
-                    thread.discards.push((message_id, reply));
+                if let Some(ThreadLink::Attaching { discards }) = self
+                    .threads
+                    .get_mut(&thread_id)
+                    .map(|thread| &mut thread.link)
+                {
+                    discards.push((message_id, reply));
                 } else {
                     let key = ServerKey::Thread(thread_id.clone());
                     let deferred = DeferredCommand::Discard {
@@ -152,8 +155,7 @@ impl Actor {
                 "Only a message whose delivery is uncertain can be discarded".into(),
             ));
         }
-        let thread = &self.threads[thread_id];
-        if !matches!(thread.turn, Turn::Idle) || !thread.steering.is_empty() {
+        if self.threads[thread_id].is_busy() {
             return Err(ProviderError::Conflict(
                 "Stop the turn before discarding a message".into(),
             ));

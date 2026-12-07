@@ -10,7 +10,7 @@ use super::connection::{connect_ready, launch};
 use super::servers::{
     CloseReason, MAX_SERVERS, RequestGuard, ServerKey, ServerState, TerminalCheck,
 };
-use super::threads::Turn;
+use super::threads::ThreadLink;
 
 pub(super) fn backoff_error(wait: Duration) -> ProviderError {
     ProviderError::Unavailable(format!(
@@ -223,12 +223,14 @@ impl Actor {
         let ServerKey::Thread(thread_id) = key else {
             return quiet_slot;
         };
-        let thread_idle = self.threads.get(thread_id).is_none_or(|thread| {
-            !matches!(thread.link, super::threads::Link::Attaching)
-                && matches!(thread.turn, Turn::Idle)
-                && thread.steering.is_empty()
-                && thread.discards.is_empty()
-        });
+        let thread_idle = self
+            .threads
+            .get(thread_id)
+            .is_none_or(|thread| match &thread.link {
+                ThreadLink::Detached => true,
+                ThreadLink::Attaching { .. } => false,
+                ThreadLink::Attached(attached) => !attached.is_busy(),
+            });
         quiet_slot && thread_idle && !self.requests.awaits_user(thread_id)
     }
 

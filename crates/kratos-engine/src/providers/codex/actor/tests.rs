@@ -153,6 +153,49 @@ impl Harness {
         }
     }
 
+    /// Applies what the thread's Codex sends until something that `matches` has been applied.
+    async fn apply_incoming_until(&mut self, matches: impl Fn(&Incoming) -> bool) {
+        let key = self.key();
+        loop {
+            let frame = tokio::time::timeout(WAIT, self.actor.frames.recv())
+                .await
+                .unwrap()
+                .expect("the actor holds a sender");
+            let matched = frame.key == key && matches(&frame.incoming);
+            if frame.generation == self.actor.servers.generation(&frame.key) {
+                self.actor.on_incoming(frame.key, frame.incoming).await;
+            }
+            if matched {
+                return;
+            }
+        }
+    }
+
+    fn native_id(&self) -> String {
+        self.actor.threads[&self.thread_id]
+            .native_id()
+            .expect("the thread is attached")
+            .to_owned()
+    }
+
+    async fn emit(&self, method: &str, params: serde_json::Value) {
+        self.control("test/emit", json!({ "method": method, "params": params }))
+            .await;
+    }
+
+    fn database(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.root.path().join("kratos/kratos.db")).unwrap()
+    }
+
+    async fn details(&self) -> kratos_protocol::ThreadDetails {
+        let thread_id = self.thread_id.clone();
+        self.actor
+            .store
+            .call(move |store| store.thread_details(&thread_id))
+            .await
+            .unwrap()
+    }
+
     async fn control(&self, method: &str, params: serde_json::Value) -> serde_json::Value {
         self.control_on(&self.key(), method, params).await
     }
@@ -966,14 +1009,24 @@ async fn stop_timeout_records_restart_failure_instead_of_clearing_backoff() {
         .await;
     let (stop_tx, _stop_rx) = oneshot::channel();
     harness.actor.stop(&harness.thread_id, stop_tx).await;
-    let stop_id = harness.actor.threads[&harness.thread_id]
-        .turn
-        .running_id()
-        .and_then(|_| match &harness.actor.threads[&harness.thread_id].turn {
-            crate::providers::codex::threads::Turn::Running { work, .. } => work.stop_id,
-            _ => None,
-        })
-        .expect("stop armed a stop_id");
+    let stop_id =
+        harness.actor.threads[&harness.thread_id]
+            .attached()
+            .and_then(|attached| match &attached.turn {
+                crate::providers::codex::threads::TurnState::Running {
+                    work:
+                        crate::providers::codex::threads::TurnWork {
+                            stop:
+                                crate::providers::codex::threads::StopRequest::Requested {
+                                    stop_id, ..
+                                },
+                            ..
+                        },
+                    ..
+                } => Some(*stop_id),
+                _ => None,
+            })
+            .expect("stop armed a stop_id");
 
     let key = harness.key();
     harness
@@ -1174,4 +1227,225 @@ async fn close_all_answers_closing_start_waiters() {
         matches!(answer, Ok(Ok(()))),
         "close_all must finish pending ClosingStart and answer its waiters: {answer:?}"
     );
+}
+
+async fn starting_turn() -> (Harness, MessageId) {
+    let mut harness = Harness::start().await;
+    harness
+        .attached_reply()
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    let message_id = MessageId::new("first".into());
+    harness.send(&harness.thread_id.clone(), &message_id).await;
+    harness.actor.dispatch(&harness.thread_id).await;
+    harness.held("turn/start").await;
+    (harness, message_id)
+}
+
+async fn answer_start(harness: &mut Harness, turn_id: &str) {
+    harness
+        .control(
+            "test/settleTurn",
+            json!({ "method": "turn/start", "result": {
+                "turn": { "id": turn_id, "items": [], "status": "inProgress" }
+            } }),
+        )
+        .await;
+    harness
+        .completion(|done| matches!(done, Done::StartAnswered { .. }))
+        .await
+        .apply(&mut harness.actor)
+        .await;
+}
+
+fn is_turn_completed(incoming: &Incoming) -> bool {
+    matches!(
+        incoming,
+        Incoming::Notification(kratos_codex_client::Notification::TurnCompleted(_))
+    )
+}
+
+#[tokio::test]
+async fn a_start_whose_acceptance_is_not_recorded_settles_its_message_and_stop_on_exit() {
+    // Catches a start whose Accepted write failed still becoming the running turn: the stop that
+    // waited on it is dropped, and the exit's settlement tries to end a turn the store never
+    // started, so it fails and leaves the message submitting.
+    let (mut harness, message_id) = starting_turn().await;
+    let (reply, mut stopped) = oneshot::channel();
+    harness.actor.stop(&harness.thread_id, reply).await;
+    let database = harness.database();
+    database
+        .execute_batch(
+            "CREATE TRIGGER refuse_accepted BEFORE UPDATE OF status ON thread_messages
+             WHEN NEW.status = 'accepted' BEGIN SELECT RAISE(ABORT, 'refuse accepted'); END;",
+        )
+        .unwrap();
+
+    answer_start(&mut harness, "unrecorded-turn").await;
+    database
+        .execute_batch("DROP TRIGGER refuse_accepted")
+        .unwrap();
+    harness
+        .apply_incoming_until(|incoming| matches!(incoming, Incoming::Exited(_)))
+        .await;
+
+    let message = harness
+        .actor
+        .message(&harness.thread_id, &message_id)
+        .await
+        .unwrap();
+    let details = harness.details().await;
+    let stopped = stopped.try_recv();
+    harness.close().await;
+    assert!(
+        matches!(message.status, MessageStatus::Unknown { .. })
+            && details.running_turn.is_none()
+            && matches!(stopped, Ok(Ok(()))),
+        "message {:?}, running turn {:?}, stop {stopped:?}",
+        message.status,
+        details.running_turn
+    );
+}
+
+#[tokio::test]
+async fn a_turn_end_that_is_not_recorded_is_settled_when_codex_exits() {
+    // Catches a turn end that forgets the turn and its waiting approvals before the write that
+    // records them, so a failed write leaves the store with a running turn and a waiting approval
+    // after Codex is gone.
+    let (mut harness, _) = starting_turn().await;
+    answer_start(&mut harness, "turn-1").await;
+    let native_id = harness.native_id();
+    harness
+        .control(
+            "test/ask",
+            json!({ "requestId": "ask-1", "method": "item/commandExecution/requestApproval",
+                    "params": { "threadId": native_id, "turnId": "turn-1", "itemId": "item-1",
+                                "startedAtMs": 0, "command": "ls", "cwd": "/work" } }),
+        )
+        .await;
+    harness
+        .apply_incoming_until(|incoming| matches!(incoming, Incoming::Request(_)))
+        .await;
+    let waiting_before = harness.details().await.approvals.len();
+    let database = harness.database();
+    database
+        .execute_batch(
+            "CREATE TRIGGER refuse_turn_end BEFORE UPDATE OF running_turn ON threads
+             WHEN NEW.running_turn IS NULL BEGIN SELECT RAISE(ABORT, 'refuse turn end'); END;",
+        )
+        .unwrap();
+
+    harness
+        .emit(
+            "turn/completed",
+            json!({ "threadId": native_id,
+                    "turn": { "id": "turn-1", "items": [], "status": "completed" } }),
+        )
+        .await;
+    harness.apply_incoming_until(is_turn_completed).await;
+    database
+        .execute_batch("DROP TRIGGER refuse_turn_end")
+        .unwrap();
+    harness
+        .apply_incoming_until(|incoming| matches!(incoming, Incoming::Exited(_)))
+        .await;
+
+    let details = harness.details().await;
+    harness.close().await;
+    assert_eq!(waiting_before, 1, "the approval waited on the user");
+    assert!(
+        details.running_turn.is_none() && details.approvals.is_empty(),
+        "running turn {:?}, waiting approvals {}",
+        details.running_turn,
+        details.approvals.len()
+    );
+}
+
+#[tokio::test]
+async fn a_delivery_check_from_before_codex_closed_the_thread_cannot_accept_its_message() {
+    // Catches a steer's history check, read before Codex closed the thread, marking the message
+    // accepted after the close already settled it as uncertain.
+    let (mut harness, message_id) = pending_steer().await;
+    let native_id = harness.native_id();
+    harness
+        .control(
+            "test/settleTurn",
+            json!({ "method": "turn/steer", "result": { "turnId": "old-turn" } }),
+        )
+        .await;
+    let mut steer = harness
+        .completion(|done| matches!(done, Done::Steered { .. }))
+        .await;
+    let Done::Steered { result, .. } = &mut steer.done else {
+        unreachable!("the completion predicate selected a steer")
+    };
+    *result = Err(RequestError::Rpc {
+        code: -32000,
+        message: "acknowledgement lost".into(),
+    });
+    steer.apply(&mut harness.actor).await;
+    let old_check = harness
+        .completion(|done| matches!(done, Done::DeliveryChecked { .. }))
+        .await;
+
+    harness
+        .emit("thread/closed", json!({ "threadId": native_id }))
+        .await;
+    harness
+        .apply_incoming_until(|incoming| {
+            matches!(
+                incoming,
+                Incoming::Notification(kratos_codex_client::Notification::ThreadClosed(_))
+            )
+        })
+        .await;
+    old_check.apply(&mut harness.actor).await;
+
+    let message = harness
+        .actor
+        .message(&harness.thread_id, &message_id)
+        .await
+        .unwrap();
+    harness.close().await;
+    assert!(
+        matches!(message.status, MessageStatus::Unknown { .. }),
+        "{:?}",
+        message.status
+    );
+}
+
+#[tokio::test]
+async fn another_turn_s_completion_cannot_hide_the_starting_turn_s_early_completion() {
+    // Catches a starting turn that keeps only the last completion Codex reported before the start's
+    // answer, so another turn's completion hides its own and it runs forever.
+    let (mut harness, message_id) = starting_turn().await;
+    let native_id = harness.native_id();
+    for turn_id in ["new-turn", "other-turn"] {
+        harness
+            .emit(
+                "turn/completed",
+                json!({ "threadId": native_id,
+                        "turn": { "id": turn_id, "items": [], "status": "completed" } }),
+            )
+            .await;
+        harness.apply_incoming_until(is_turn_completed).await;
+    }
+
+    answer_start(&mut harness, "new-turn").await;
+
+    let message = harness
+        .actor
+        .message(&harness.thread_id, &message_id)
+        .await
+        .unwrap();
+    let details = harness.details().await;
+    harness.close().await;
+    assert_eq!(
+        message.status,
+        MessageStatus::Accepted {
+            turn_id: TurnId::new("new-turn".into())
+        }
+    );
+    assert_eq!(details.running_turn, None, "the new turn already finished");
 }
