@@ -122,8 +122,8 @@ async fn archiving_a_thread_whose_cli_is_starting_answers_the_callers_waiting_fo
 }
 
 #[tokio::test]
-async fn a_cli_closed_by_kratos_and_then_retired_leaves_no_close_reason_for_the_next_process() {
-    // Catches a close reason kept on the thread after its process was retired, which the next
+async fn a_cli_closed_by_kratos_leaves_no_close_reason_for_the_next_process() {
+    // Catches a close reason kept on the thread after its process exited, which the next
     // process's exit reported in place of its own.
     let limit = 128 * 1024;
     let mut harness = Harness::start(Options {
@@ -193,8 +193,10 @@ async fn an_idle_cli_kratos_is_closing_takes_no_new_message_and_the_next_cli_run
 
 #[tokio::test]
 async fn a_stop_asked_while_kratos_closes_an_idle_cli_leaves_the_next_session_free_to_work() {
-    // Catches a stop that outlived the work it was asked for: the next session's turn then denied
-    // its tools and was closed by the old stop's timer.
+    // Catches a stop asked while Kratos closes an idle CLI reaching the next session: that
+    // session's turn then denied its tools and was closed by the old stop's timer. A stop left
+    // behind by a message that never reached Claude is covered by the SessionWork unit tests in
+    // providers/claude/threads.rs.
     let limit = 128 * 1024;
     let mut harness = Harness::start(Options {
         max_line_bytes: limit,
