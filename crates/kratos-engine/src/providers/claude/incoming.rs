@@ -7,7 +7,7 @@ use kratos_claude_client::{Assistant, Incoming, IterationTokens, StreamEvent, St
 use kratos_protocol::{LiveUpdate, ThreadEventBody, ThreadId, TurnId};
 
 use super::actor::{Actor, SessionEvent};
-use super::threads::ThreadState;
+use super::threads::{ProcessProgress, ThreadState};
 use super::{ends, wire};
 
 impl Actor {
@@ -55,7 +55,7 @@ impl Actor {
     async fn on_message(&mut self, thread_id: &ThreadId, message: StreamMessage) {
         match message {
             StreamMessage::Init(_) => {
-                self.mark_started(thread_id);
+                self.note_turn_began(thread_id);
                 let nothing_in_flight = self.threads[thread_id]
                     .open()
                     .is_some_and(|open| !open.work.has_in_flight());
@@ -65,7 +65,7 @@ impl Actor {
             }
 
             StreamMessage::Replay { uuid } => {
-                self.mark_started(thread_id);
+                self.note_turn_began(thread_id);
                 self.on_replay(thread_id, &uuid).await;
             }
             StreamMessage::Assistant(assistant) => self.on_assistant(thread_id, &assistant).await,
@@ -93,13 +93,14 @@ impl Actor {
     }
 
     /// Claude has begun a turn, so a message it was sent is no longer certain to be unseen.
-    fn mark_started(&mut self, thread_id: &ThreadId) {
+    fn note_turn_began(&mut self, thread_id: &ThreadId) {
         if let Some(open) = self
             .threads
             .get_mut(thread_id)
             .and_then(|thread| thread.open_mut())
+            && open.progress == ProcessProgress::Fresh
         {
-            open.started = true;
+            open.progress = ProcessProgress::BeganTurn;
         }
     }
 

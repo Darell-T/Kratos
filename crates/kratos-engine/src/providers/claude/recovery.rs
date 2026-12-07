@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 use super::actor::{Actor, Done, TranscriptWork};
 use super::ends::{TurnEnd, end_turn};
 use super::session::answer_stops;
-use super::threads::{EndedWork, OpenSession};
+use super::threads::{EndedWork, OpenSession, ProcessProgress};
 use super::{ClaudeSettings, wire};
 use crate::hub::Hub;
 use crate::providers::changes::ChangesRecorder;
@@ -38,7 +38,7 @@ pub(super) struct Settling {
     /// The turn the log shows running, which the accepted messages belong to.
     pub run: Option<TurnId>,
     /// Claude had begun a turn in the process, so a message it lacks may still have been taken.
-    pub started: bool,
+    pub began_turn: bool,
     /// Why the messages are in doubt: the exit's text.
     pub reason: String,
 }
@@ -51,10 +51,10 @@ enum Verdict {
     Uncertain,
 }
 
-fn verdict(native: &str, delivered: &DeliveredMessages, started: bool) -> Verdict {
+fn verdict(native: &str, delivered: &DeliveredMessages, began_turn: bool) -> Verdict {
     if delivered.ids.contains(native) {
         Verdict::Delivered
-    } else if !delivered.incomplete && !started {
+    } else if !delivered.incomplete && !began_turn {
         Verdict::NeverTaken
     } else {
         Verdict::Uncertain
@@ -79,7 +79,7 @@ pub(super) fn settle_messages(
         }
         let message_id = message_id.clone();
         let native = wire::native_id(&message_id).to_string();
-        match verdict(&native, delivered, settling.started) {
+        match verdict(&native, delivered, settling.began_turn) {
             Verdict::Delivered => {
                 let turn_id = settling
                     .run
@@ -111,7 +111,7 @@ impl Actor {
                 run: work.running,
                 // An earlier engine's process may have begun a turn, so a message its transcript
                 // does not hold is uncertain, even when there is no transcript at all.
-                started: true,
+                began_turn: true,
                 reason: RESTARTED.to_owned(),
             };
             hub.write(thread_id, move |write| {
@@ -153,12 +153,7 @@ impl Actor {
             return;
         };
         let closed_by_kratos = close_reason.is_some();
-        let OpenSession {
-            worked,
-            started,
-            work,
-            ..
-        } = *open;
+        let OpenSession { progress, work, .. } = *open;
         let EndedWork {
             in_flight,
             turn_id: run,
@@ -168,7 +163,7 @@ impl Actor {
         } = work.end();
         answer_stops(stop_waiters);
         let reason = close_reason.unwrap_or_else(|| exit.to_string());
-        if !worked {
+        if progress != ProcessProgress::FinishedTurn {
             thread
                 .restarts
                 .failed(Instant::now(), self.settings.restart_wait, reason.clone());
@@ -186,7 +181,7 @@ impl Actor {
                 .map(|flight| flight.message_id)
                 .collect(),
             run: run.clone(),
-            started,
+            began_turn: progress != ProcessProgress::Fresh,
             reason: reason.clone(),
         };
         let ended = self

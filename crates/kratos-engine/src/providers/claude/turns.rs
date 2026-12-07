@@ -15,7 +15,7 @@ use kratos_store::{StoreError, ThreadWrite};
 use super::actor::{Actor, Done, Reply};
 use super::ends::{Stop, TurnEnd, end_turn};
 use super::session::answer_stops;
-use super::threads::{InFlight, JoinedTurn, SessionConfig, StopId, ThreadState};
+use super::threads::{InFlight, JoinedTurn, ProcessProgress, SessionConfig, StopId, ThreadState};
 use super::{ProviderError, wire};
 use crate::providers::queue::mark_refused;
 use crate::providers::worktree_gone;
@@ -293,7 +293,7 @@ impl Actor {
             .get_mut(thread_id)
             .expect("matched a result for this thread");
         if let Some(open) = thread.open_mut() {
-            open.worked = true;
+            open.progress = ProcessProgress::FinishedTurn;
         }
         thread.restarts.reset();
         if self

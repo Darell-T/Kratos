@@ -354,10 +354,7 @@ impl JoinedTurn {
 pub(super) struct OpenSession {
     pub claude: Claude,
     pub config: SessionConfig,
-    /// Claude has begun a turn in this process, so it has taken a message.
-    pub started: bool,
-    /// Claude finished a turn in this process, so it works.
-    pub worked: bool,
+    pub progress: ProcessProgress,
     pub plan: Option<String>,
     /// The slash commands `initialize` listed, which the CLI fixes for the life of the process.
     pub commands: Vec<kratos_claude_client::SlashCommand>,
@@ -366,6 +363,17 @@ pub(super) struct OpenSession {
     pub background_tasks: usize,
     pub report: Option<DueReport>,
     pub work: SessionWork,
+}
+
+/// How far Claude got with turns in one process, which says how to read its exit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProcessProgress {
+    /// Claude has begun no turn, so it took no message.
+    Fresh,
+    /// Claude has begun a turn, so a message it was sent may have been taken.
+    BeganTurn,
+    /// Claude finished a turn, so the process works.
+    FinishedTurn,
 }
 
 /// A turn Claude owes to report background commands that finished.
@@ -387,8 +395,7 @@ impl OpenSession {
         OpenSession {
             claude,
             config,
-            started: false,
-            worked: false,
+            progress: ProcessProgress::Fresh,
             plan,
             commands,
             last_active: Instant::now(),
