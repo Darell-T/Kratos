@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 use super::actor::{Actor, Done, TranscriptWork};
 use super::ends::{TurnEnd, end_turn};
 use super::session::answer_stops;
-use super::threads::{EndedWork, InFlight, OpenSession};
+use super::threads::{EndedWork, OpenSession};
 use super::{ClaudeSettings, wire};
 use crate::hub::Hub;
 use crate::providers::changes::ChangesRecorder;
@@ -34,7 +34,7 @@ const RESTARTED: &str = "Kratos restarted before Claude confirmed it had the mes
 
 /// Messages written to a CLI that is gone, and what is known about the turn they were in.
 pub(super) struct Settling {
-    pub sent: Vec<InFlight>,
+    pub sent: Vec<MessageId>,
     /// The turn the log shows running, which the accepted messages belong to.
     pub run: Option<TurnId>,
     /// Claude had begun a turn in the process, so a message it lacks may still have been taken.
@@ -73,12 +73,13 @@ pub(super) fn settle_messages(
         .filter(|message| message.status == MessageStatus::Submitting)
         .map(|message| message.id)
         .collect();
-    for flight in &settling.sent {
-        if !submitting.contains(&flight.message_id) {
+    for message_id in &settling.sent {
+        if !submitting.contains(message_id) {
             continue;
         }
-        let message_id = flight.message_id.clone();
-        match verdict(&flight.native, delivered, settling.started) {
+        let message_id = message_id.clone();
+        let native = wire::native_id(&message_id).to_string();
+        match verdict(&native, delivered, settling.started) {
             Verdict::Delivered => {
                 let turn_id = settling
                     .run
@@ -106,14 +107,7 @@ impl Actor {
         for (thread_id, work) in unfinished {
             let delivered = read_transcript(&settings.claude_home, &thread_id, &work).await;
             let settling = Settling {
-                sent: work
-                    .sending
-                    .into_iter()
-                    .map(|message_id| InFlight {
-                        native: wire::native_id(&message_id).to_string(),
-                        message_id,
-                    })
-                    .collect(),
+                sent: work.sending,
                 run: work.running,
                 // An earlier engine's process may have begun a turn, so a message its transcript
                 // does not hold is uncertain, even when there is no transcript at all.
@@ -168,6 +162,7 @@ impl Actor {
         let EndedWork {
             in_flight,
             turn_id: run,
+            changes,
             stopped,
             stop_waiters,
         } = work.end();
@@ -186,19 +181,14 @@ impl Actor {
             return;
         }
         let settling = Settling {
-            sent: in_flight,
+            sent: in_flight
+                .into_iter()
+                .map(|flight| flight.message_id)
+                .collect(),
             run: run.clone(),
             started,
             reason: reason.clone(),
         };
-        let changes = std::mem::take(
-            &mut self
-                .threads
-                .get_mut(thread_id)
-                .expect("found above")
-                .changes,
-        )
-        .finish();
         let ended = self
             .write(thread_id, move |write| match run {
                 Some(turn_id) => {

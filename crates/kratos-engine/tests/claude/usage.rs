@@ -863,6 +863,50 @@ async fn a_rejection_seen_before_a_turn_is_accepted_does_not_decide_that_turn() 
 }
 
 #[tokio::test]
+async fn a_rejection_seen_while_idle_does_not_decide_a_turn_that_claudes_reply_starts() {
+    // Catches a turn started by Claude's first reply, with no echo before it, ending on a refusal
+    // the CLI wrote while the thread was idle. Its failure became a usage-limit stop that would be
+    // continued at a reset nobody asked for.
+    let mut harness = Harness::start(Options::default()).await;
+    let launch = harness.begin(A, 1).await;
+    harness.finish(&launch, &[A], json!({})).await;
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
+        .await;
+    harness
+        .emit(&launch, rate_limit_event("rejected", "five_hour", RESET))
+        .await;
+
+    harness.send(B, B).await;
+    harness.wait_written(&launch, &[A, B]).await;
+    harness
+        .emit(
+            &launch,
+            json!({ "type": "assistant", "uuid": "u-b", "session_id": "s",
+                    "user_message_uuids": [B],
+                    "message": { "id": "msg_b", "model": "claude-test",
+                                 "content": [{ "type": "text", "text": "working" }] } }),
+        )
+        .await;
+    harness.finish(&launch, &[B], limit_failure()).await;
+
+    harness
+        .wait_for(|event| {
+            matches!(event, ThreadEventBody::TurnCompleted { turn_id, .. } if turn_id.as_str() == B)
+        })
+        .await;
+    assert!(
+        !matches!(
+            harness.details().await.paused,
+            Some(PauseReason::UsageLimit { .. })
+        ),
+        "{:?}",
+        harness.details().await.paused
+    );
+    assert!(harness.stops.as_mut().unwrap().try_recv().is_err());
+}
+
+#[tokio::test]
 async fn a_stop_lost_in_a_restart_waits_for_the_user_with_the_pauses_reset() {
     // Catches the user's go refused after a restart: the recovered continuation waits for the user,
     // as D41 says missing evidence must, but without the reset the pause recorded, so "resume at

@@ -7,14 +7,15 @@
 
 use kratos_claude_client::{Control, TurnResult};
 use kratos_protocol::{
-    LiveUpdate, Message, MessageId, MessageStatus, Place, Provider, ThreadId, TurnId, TurnOrigin,
+    LiveUpdate, Message, MessageId, MessageStatus, Place, Provider, ThreadId, ThreadSettings,
+    TurnId, TurnOrigin,
 };
 use kratos_store::{StoreError, ThreadWrite};
 
 use super::actor::{Actor, Done, Reply};
 use super::ends::{Stop, TurnEnd, end_turn};
 use super::session::answer_stops;
-use super::threads::{InFlight, SessionConfig, StopId, ThreadState};
+use super::threads::{InFlight, JoinedTurn, SessionConfig, StopId, ThreadState};
 use super::{ProviderError, wire};
 use crate::providers::queue::mark_refused;
 use crate::providers::worktree_gone;
@@ -123,19 +124,17 @@ impl Actor {
         if recorded.is_err() {
             return;
         }
-        if let Some(lowered) = lowered {
-            self.threads
-                .get_mut(thread_id)
-                .expect("dispatch loaded the thread")
-                .settings = lowered;
-        }
         let thread = self.threads.get_mut(thread_id).expect("dispatch loaded it");
-        thread.turn_settings = Some(thread.settings.clone());
-        self.deliver(thread_id, &message);
+        if let Some(lowered) = lowered {
+            thread.settings = lowered;
+        }
+        let settings = thread.settings.clone();
+        self.deliver(thread_id, &message, settings);
     }
 
-    /// Writes `message` to Claude. It counts as in flight from here until a result names it.
-    fn deliver(&mut self, thread_id: &ThreadId, message: &Message) {
+    /// Writes `message` to Claude. It counts as in flight from here until a result names it, and a
+    /// turn it starts runs with `settings`.
+    fn deliver(&mut self, thread_id: &ThreadId, message: &Message, settings: ThreadSettings) {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
@@ -148,6 +147,7 @@ impl Actor {
         open.work.send(InFlight {
             message_id: message.id.clone(),
             native: native.clone(),
+            settings,
         });
         let (thread_id, message_id) = (thread_id.clone(), message.id.clone());
         let content = wire::user_content(message);
@@ -231,7 +231,8 @@ impl Actor {
         let submitting = self
             .set_message_status(thread_id, &message_id, MessageStatus::Submitting)
             .await?;
-        self.deliver(thread_id, &message);
+        let settings = self.threads[thread_id].turn_settings().clone();
+        self.deliver(thread_id, &message, settings);
         Ok(submitting)
     }
 
@@ -250,23 +251,14 @@ impl Actor {
 
     /// Claude took the message with this uuid: the turn it joins is the one running, or starts.
     pub(super) async fn on_replay(&mut self, thread_id: &ThreadId, uuid: &str) {
-        let Some(thread) = self.threads.get_mut(thread_id) else {
+        let taken = self
+            .threads
+            .get(thread_id)
+            .and_then(ThreadState::open)
+            .and_then(|open| open.work.taken(uuid));
+        let Some(message_id) = taken else {
             return;
         };
-        let Some(open) = thread.open() else {
-            return;
-        };
-        let Some((message_id, starts_turn)) = open.work.taken(uuid) else {
-            return;
-        };
-        if starts_turn {
-            // The CLI's stdout is ordered, and it echoes a turn's first message before that turn
-            // makes any request. So whatever the CLI wrote before the echo, between turns or
-            // while the message was on its way, is already handled, and no later event is from an
-            // earlier turn. What was left must not decide this turn's end.
-            thread.rejection = None;
-            thread.answering_model = None;
-        }
         let _ = self.record_run(thread_id, vec![message_id], None).await;
     }
 
@@ -357,9 +349,7 @@ impl Actor {
         let origin = TurnOrigin::BackgroundTask {
             summary: (!finished.is_empty()).then(|| finished.join("\n")),
         };
-        thread.rejection = None;
-        thread.answering_model = None;
-        thread.turn_settings = Some(thread.settings.clone());
+        let settings = thread.settings.clone();
         let turn_id = TurnId::new(uuid::Uuid::new_v4().to_string());
         let recorded = turn_id.clone();
         let started = self
@@ -371,7 +361,7 @@ impl Actor {
                 .get_mut(thread_id)
                 .and_then(ThreadState::open_mut)
         {
-            open.work.start_background_turn(turn_id);
+            open.work.start_background_turn(turn_id, settings);
         }
     }
 
@@ -389,7 +379,7 @@ impl Actor {
         let Some(open) = thread.open() else {
             return Err(ProviderError::Unavailable("Claude is not running".into()));
         };
-        let Some((turn_id, started)) = open.work.turn_joined_by(&accept) else {
+        let Some(joined) = open.work.turn_joined_by(&accept) else {
             return Err(ProviderError::Conflict(
                 "No Claude turn runs for this result".into(),
             ));
@@ -398,23 +388,30 @@ impl Actor {
             (!thread.recorded).then(|| (thread.session_id.to_string(), open.plan.clone()));
         let reported = end.is_some().then(|| accept.clone());
         let end = end.map(|end| {
-            let thread = self
+            let turn = self
                 .threads
                 .get_mut(thread_id)
-                .expect("recording a loaded thread");
-            (end, std::mem::take(&mut thread.changes).finish())
+                .and_then(ThreadState::running_turn_mut);
+            let changes = turn
+                .map(|turn| std::mem::take(&mut turn.changes))
+                .unwrap_or_default();
+            (end, changes.finish())
         });
-        let recorded_turn = turn_id.clone();
+        let recorded = joined.clone();
         self.write(thread_id, move |write| {
-            write_run(write, session, &accept, recorded_turn, started, end)
+            write_run(write, session, &accept, &recorded, end)
         })
         .await?;
+        let turn_id = joined.id().clone();
         let thread = self.threads.get_mut(thread_id).expect("found above");
         thread.recorded = true;
         if let Some(open) = thread.open_mut() {
-            match reported {
-                Some(reported) => answer_stops(open.work.end_turn(&reported)),
-                None => open.work.note_turn_started(&turn_id),
+            match (reported, joined) {
+                (Some(reported), _) => answer_stops(open.work.end_turn(&reported)),
+                (None, JoinedTurn::New { id, settings }) => {
+                    open.work.note_turn_started(id, settings);
+                }
+                (None, JoinedTurn::Running(_)) => {}
             }
         }
         Ok(turn_id)
@@ -523,24 +520,24 @@ impl Actor {
 }
 
 /// The write of `record_run`: the thread's first session, the messages Claude took, the turn they
-/// start unless it already `started`, and its end when it has one.
+/// join and its start when it is new, and its end when it has one.
 fn write_run(
     write: &mut ThreadWrite<'_>,
     session: Option<(String, Option<String>)>,
     accept: &[MessageId],
-    turn_id: TurnId,
-    started: bool,
+    joined: &JoinedTurn,
     end: Option<(TurnEnd, kratos_protocol::TurnChanges)>,
 ) -> Result<(), StoreError> {
     if let Some((native_id, plan)) = session {
         write.begin_provider_session(Provider::Claude, &native_id, plan)?;
     }
-    accept_submitted(write, accept, &turn_id)?;
-    if !started {
+    let turn_id = joined.id();
+    accept_submitted(write, accept, turn_id)?;
+    if let JoinedTurn::New { .. } = joined {
         write.start_turn(turn_id.clone(), TurnOrigin::Messages)?;
     }
     end.map_or(Ok(()), |(end, changes)| {
-        end_turn(write, turn_id, end, changes)
+        end_turn(write, turn_id.clone(), end, changes)
     })
 }
 

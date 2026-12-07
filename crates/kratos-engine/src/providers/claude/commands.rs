@@ -100,14 +100,10 @@ impl Actor {
                 let _ = reply.send(check_settings(&settings));
             }
             Command::Access { thread_id, reply } => {
-                let access = self.load(&thread_id).await.map(|()| {
-                    let thread = &self.threads[&thread_id];
-                    if thread.is_busy() {
-                        thread.turn_settings().access()
-                    } else {
-                        thread.settings.access()
-                    }
-                });
+                let access = self
+                    .load(&thread_id)
+                    .await
+                    .map(|()| self.threads[&thread_id].turn_settings().access());
                 let _ = reply.send(access);
             }
             Command::RunsBackgroundWork { thread_id, reply } => {

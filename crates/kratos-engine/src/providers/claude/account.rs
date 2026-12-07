@@ -139,10 +139,14 @@ impl Actor {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
-        thread.rejection = (info.status == RateLimitStatus::Rejected).then(|| Rejection {
-            resets_at: info.resets_at.and_then(timestamp_of_unix),
-            is_using_overage: info.is_using_overage == Some(true),
-        });
+        // The CLI echoes a turn's first message before that turn makes any request, so an event
+        // outside a turn belongs to no turn Kratos will end.
+        if let Some(turn) = thread.running_turn_mut() {
+            turn.rejection = (info.status == RateLimitStatus::Rejected).then(|| Rejection {
+                resets_at: info.resets_at.and_then(timestamp_of_unix),
+                is_using_overage: info.is_using_overage == Some(true),
+            });
+        }
         let plan = thread.open().and_then(|open| open.plan.clone());
         if !self.is_signed_in(plan.as_deref()) {
             return;

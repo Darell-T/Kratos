@@ -10,6 +10,7 @@ use tokio::task::AbortHandle;
 
 use super::actor::Reply;
 use super::requests::WaitingRequests;
+use crate::providers::changes::ChangesRecorder;
 
 /// The longest wait before a CLI that keeps dying is started again.
 const LONGEST_RESTART_WAIT: Duration = Duration::from_secs(60);
@@ -119,6 +120,8 @@ pub(super) struct SessionWork {
 pub(super) struct EndedWork {
     pub in_flight: Vec<InFlight>,
     pub turn_id: Option<TurnId>,
+    /// The files the running turn changed, empty when no turn ran.
+    pub changes: kratos_protocol::TurnChanges,
     /// Claude was asked to interrupt the work, so its turn ends interrupted.
     pub stopped: bool,
     pub stop_waiters: Vec<Reply<()>>,
@@ -158,13 +161,12 @@ impl SessionWork {
             .collect()
     }
 
-    /// The message in flight that Claude took, by its native id, and whether it starts a turn.
-    pub(super) fn taken(&self, native: &str) -> Option<(MessageId, bool)> {
-        let flight = self
-            .in_flight
+    /// The message in flight that Claude took, by its native id.
+    pub(super) fn taken(&self, native: &str) -> Option<MessageId> {
+        self.in_flight
             .iter()
-            .find(|flight| flight.native == native)?;
-        Some((flight.message_id.clone(), self.turn.is_none()))
+            .find(|flight| flight.native == native)
+            .map(|flight| flight.message_id.clone())
     }
 
     pub(super) fn turn_id(&self) -> Option<&TurnId> {
@@ -178,15 +180,24 @@ impl SessionWork {
     }
 
     /// Claude began a turn of its own to report background commands.
-    pub(super) fn start_background_turn(&mut self, turn_id: TurnId) {
+    pub(super) fn start_background_turn(&mut self, turn_id: TurnId, settings: ThreadSettings) {
         self.turn
-            .get_or_insert_with(|| RunningTurn::new(turn_id, TurnKind::BackgroundReport));
+            .get_or_insert_with(|| RunningTurn::new(turn_id, TurnKind::BackgroundReport, settings));
     }
 
-    /// The log now shows `turn_id` running.
-    pub(super) fn note_turn_started(&mut self, turn_id: &TurnId) {
+    /// The log now shows `turn_id` running, with the settings its first message was sent with.
+    pub(super) fn note_turn_started(&mut self, turn_id: TurnId, settings: ThreadSettings) {
         self.turn
-            .get_or_insert_with(|| RunningTurn::new(turn_id.clone(), TurnKind::Messages));
+            .get_or_insert_with(|| RunningTurn::new(turn_id, TurnKind::Messages, settings));
+    }
+
+    /// The settings the work runs with: the running turn's, else those of the first message on its
+    /// way to Claude.
+    fn settings(&self) -> Option<&ThreadSettings> {
+        match &self.turn {
+            Some(turn) => Some(&turn.settings),
+            None => self.in_flight.first().map(|flight| &flight.settings),
+        }
     }
 
     /// The running turn's requests that wait on the user. There are none without a turn.
@@ -198,14 +209,20 @@ impl SessionWork {
         self.turn.as_mut().map(|turn| &mut turn.requests)
     }
 
-    /// The turn that messages Claude took join, and whether the log already shows it started: the
-    /// running turn, or a new one named for the first of `accepted`.
-    pub(super) fn turn_joined_by(&self, accepted: &[MessageId]) -> Option<(TurnId, bool)> {
-        match (&self.turn, accepted.first()) {
-            (Some(turn), _) => Some((turn.id.clone(), true)),
-            (None, Some(first)) => Some((super::wire::turn_of(first), false)),
-            (None, None) => None,
+    /// The turn that messages Claude took join: the running turn, or a new one started by the
+    /// first of `accepted` that is in flight.
+    pub(super) fn turn_joined_by(&self, accepted: &[MessageId]) -> Option<JoinedTurn> {
+        if let Some(turn) = &self.turn {
+            return Some(JoinedTurn::Running(turn.id.clone()));
         }
+        let first = self
+            .in_flight
+            .iter()
+            .find(|flight| accepted.contains(&flight.message_id))?;
+        Some(JoinedTurn::New {
+            id: super::wire::turn_of(&first.message_id),
+            settings: first.settings.clone(),
+        })
     }
 
     /// The running turn reached its result: it ends, the messages it reported leave, and any stop
@@ -298,11 +315,38 @@ impl SessionWork {
     /// The work of a session that ended, with its stop's waiters to answer.
     pub(super) fn end(mut self) -> EndedWork {
         let stopped = self.is_stopping();
+        let stop_waiters = self.finish_stop();
+        let (turn_id, changes) = match self.turn {
+            Some(turn) => (Some(turn.id), turn.changes),
+            None => (None, ChangesRecorder::default()),
+        };
         EndedWork {
-            stop_waiters: self.finish_stop(),
+            stop_waiters,
             stopped,
-            turn_id: self.turn.map(|turn| turn.id),
+            turn_id,
+            changes: changes.finish(),
             in_flight: self.in_flight,
+        }
+    }
+}
+
+/// The turn that messages Claude took join.
+#[derive(Clone)]
+pub(super) enum JoinedTurn {
+    /// The turn the log already shows running.
+    Running(TurnId),
+    /// A new turn, named for its first message and run with the settings that message was sent
+    /// with.
+    New {
+        id: TurnId,
+        settings: ThreadSettings,
+    },
+}
+
+impl JoinedTurn {
+    pub(super) fn id(&self) -> &TurnId {
+        match self {
+            JoinedTurn::Running(id) | JoinedTurn::New { id, .. } => id,
         }
     }
 }
@@ -456,6 +500,8 @@ impl TakenProcess {
 pub(super) struct InFlight {
     pub message_id: MessageId,
     pub native: String,
+    /// The settings a turn this message starts runs with.
+    pub settings: ThreadSettings,
 }
 
 /// Failures of the CLI to run, which delay and finally refuse starting it again (L4).
@@ -527,19 +573,31 @@ impl Restarts {
     }
 }
 
-/// The turn the log shows running, with its requests that wait on the user, so they end with it.
-struct RunningTurn {
+/// The turn the log shows running, with what only this turn uses, so it all ends with the turn.
+pub(super) struct RunningTurn {
     id: TurnId,
     kind: TurnKind,
+    /// What the turn runs with. A settings change applies from the next turn.
+    settings: ThreadSettings,
     requests: WaitingRequests,
+    /// The refusal the turn's latest rate limit event reports, or nothing when that event allowed.
+    /// Read by the turn's result.
+    pub rejection: Option<Rejection>,
+    /// The model that wrote the turn's last reply, which names the window of its context (D76).
+    pub answering_model: Option<String>,
+    pub changes: ChangesRecorder,
 }
 
 impl RunningTurn {
-    fn new(id: TurnId, kind: TurnKind) -> RunningTurn {
+    fn new(id: TurnId, kind: TurnKind, settings: ThreadSettings) -> RunningTurn {
         RunningTurn {
             id,
             kind,
+            settings,
             requests: WaitingRequests::default(),
+            rejection: None,
+            answering_model: None,
+            changes: ChangesRecorder::default(),
         }
     }
 }
@@ -553,8 +611,6 @@ enum TurnKind {
 }
 
 pub(super) struct ThreadState {
-    pub turn_settings: Option<ThreadSettings>,
-    pub changes: crate::providers::changes::ChangesRecorder,
     pub folder: String,
     pub settings: ThreadSettings,
     /// The session Claude keeps the thread's history in: the stored one, or the thread's first
@@ -566,11 +622,6 @@ pub(super) struct ThreadState {
     /// Advances whenever the session ends or another starts, so work for an earlier one is dropped.
     pub epoch: u64,
     pub restarts: Restarts,
-    /// The refusal the latest rate limit event reports, or nothing when that event allowed. Read by
-    /// the turn's result.
-    pub rejection: Option<Rejection>,
-    /// The model that wrote the last reply, which names the window of the turn's context (D76).
-    pub answering_model: Option<String>,
     /// The context window the thread's last turn reported, shown with the context each request
     /// reports while a turn runs. `None` until a turn has reported one.
     pub context_window: Option<i64>,
@@ -584,8 +635,6 @@ impl ThreadState {
         recorded: bool,
     ) -> ThreadState {
         ThreadState {
-            turn_settings: None,
-            changes: crate::providers::changes::ChangesRecorder::default(),
             folder,
             settings,
             recorded,
@@ -593,8 +642,6 @@ impl ThreadState {
             session: Session::Closed,
             epoch: 0,
             restarts: Restarts::default(),
-            rejection: None,
-            answering_model: None,
             context_window: None,
         }
     }
@@ -690,8 +737,19 @@ impl ThreadState {
         (!self.is_busy() && !self.holds_background_work()).then_some(open.last_active)
     }
 
+    /// The settings the session's work runs with, or the thread's when it has none.
     pub(super) fn turn_settings(&self) -> &ThreadSettings {
-        self.turn_settings.as_ref().unwrap_or(&self.settings)
+        self.open()
+            .and_then(|open| open.work.settings())
+            .unwrap_or(&self.settings)
+    }
+
+    pub(super) fn running_turn(&self) -> Option<&RunningTurn> {
+        self.open()?.work.turn.as_ref()
+    }
+
+    pub(super) fn running_turn_mut(&mut self) -> Option<&mut RunningTurn> {
+        self.open_mut()?.work.turn.as_mut()
     }
 
     /// The running CLI, open or closing.
@@ -828,6 +886,7 @@ mod tests {
         work.send(InFlight {
             message_id: message_id.clone(),
             native: id.to_owned(),
+            settings: ThreadSettings::default(),
         });
         message_id
     }
@@ -864,7 +923,7 @@ mod tests {
         // Catches a stop answered while its turn still runs, and one the turn's end leaves behind.
         let mut work = SessionWork::default();
         let first = sent(&mut work, "a");
-        work.note_turn_started(&TurnId::new("turn".to_owned()));
+        work.note_turn_started(TurnId::new("turn".to_owned()), ThreadSettings::default());
         let steered = sent(&mut work, "b");
         let (reply, _answer) = stop_waiter();
         assert!(work.begin_interrupt(stop_id(), vec![reply]).is_ok());
@@ -932,7 +991,7 @@ mod tests {
         let mut work = SessionWork::default();
         assert!(work.requests_mut().is_none(), "no turn runs");
         let message = sent(&mut work, "a");
-        work.note_turn_started(&TurnId::new("turn".to_owned()));
+        work.note_turn_started(TurnId::new("turn".to_owned()), ThreadSettings::default());
         assert!(work.requests_mut().is_some());
 
         let _ = work.end_turn(&[message]);

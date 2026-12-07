@@ -295,9 +295,6 @@ impl Actor {
             plan,
             initialized.commands,
         )));
-        // A new process has seen no rate limit event, so one left by an earlier process must not
-        // decide how this process's first turn ended.
-        thread.rejection = None;
         tokio::spawn(forward(
             thread_id.clone(),
             epoch,

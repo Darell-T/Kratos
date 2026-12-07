@@ -107,10 +107,13 @@ impl Actor {
     async fn on_assistant(&mut self, thread_id: &ThreadId, assistant: &Assistant) {
         let ids = assistant.user_message_uuids.as_deref().unwrap_or_default();
         let turn = self.assistant_turn(thread_id, ids).await;
-        if let Some(thread) = self.threads.get_mut(thread_id)
+        if let Some(turn) = self
+            .threads
+            .get_mut(thread_id)
+            .and_then(ThreadState::running_turn_mut)
             && let Some(model) = assistant.message["model"].as_str()
         {
-            thread.answering_model = Some(model.to_owned());
+            turn.answering_model = Some(model.to_owned());
         }
         let Some(turn_id) = turn else { return };
         let items = wire::assistant_items(assistant);

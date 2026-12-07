@@ -34,20 +34,18 @@ pub(super) struct TurnEnd {
 }
 
 impl ThreadState {
-    pub(super) fn reported_end(&mut self, result: &TurnResult) -> TurnEnd {
-        let rejection = self.rejection.take();
-        let model = self.answering_model.as_deref();
+    /// The end `result` reports for the running turn, read with what that turn saw.
+    pub(super) fn reported_end(&self, result: &TurnResult) -> TurnEnd {
+        let turn = self.running_turn();
+        let rejection = turn.and_then(|turn| turn.rejection.as_ref());
+        let model = turn.and_then(|turn| turn.answering_model.as_deref());
         if self.is_stopping() {
             return TurnEnd {
                 context: context_usage(&result.context, model),
                 ..TurnEnd::interrupted()
             };
         }
-        TurnEnd::of(
-            result,
-            rejection.as_ref().filter(|r| !r.is_using_overage),
-            model,
-        )
+        TurnEnd::of(result, rejection.filter(|r| !r.is_using_overage), model)
     }
 }
 

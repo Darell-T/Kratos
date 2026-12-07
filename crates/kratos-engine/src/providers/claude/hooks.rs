@@ -142,11 +142,13 @@ impl Actor {
             let _ = control.answer(pre_tool(&hook, home));
             return;
         }
-        if let Some(thread) = self.threads.get_mut(thread_id)
-            && thread.running_id().is_some()
+        if let Some(turn) = self
+            .threads
+            .get_mut(thread_id)
+            .and_then(super::threads::ThreadState::running_turn_mut)
             && let Some(item) = item(&hook)
         {
-            thread.changes.record(&item);
+            turn.changes.record(&item);
         }
         let _ = control.answer(json!({ "continue": true }));
     }
