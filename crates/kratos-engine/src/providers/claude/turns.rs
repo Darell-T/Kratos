@@ -305,8 +305,13 @@ impl Actor {
             open.worked = true;
         }
         thread.restarts.reset();
-        self.close_requests(thread_id, None, "Claude's turn ended")
-            .await;
+        if self
+            .close_requests(thread_id, None, "Claude's turn ended")
+            .await
+            .is_err()
+        {
+            return;
+        }
         let thread = self.threads.get_mut(thread_id).expect("found above");
         let end = thread.reported_end(&result);
         let (context, stop) = (end.context.clone(), end.stop.clone());

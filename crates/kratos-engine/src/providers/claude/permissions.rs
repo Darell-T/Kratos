@@ -13,7 +13,7 @@ use super::super::codex::ProtectedFolders;
 use super::actor::Actor;
 use super::paths;
 use super::policy::{self, Action, Decision};
-use super::requests::{Answer, Pending};
+use super::requests::{PendingApproval, PendingQuestion, QuestionAsker};
 use super::shell::{self, Shell};
 use crate::providers::writes;
 
@@ -258,7 +258,7 @@ impl Actor {
         };
         let question = Question {
             id: QuestionId::new(Uuid::new_v4().to_string()),
-            turn_id: turn_id.clone(),
+            turn_id,
             blocking: true,
             items: vec![QuestionItem {
                 id: "response".into(),
@@ -272,16 +272,11 @@ impl Actor {
                 secret: false,
             }],
         };
-        self.request_question(
-            Pending {
-                thread_id: thread_id.clone(),
-                turn_id,
-                control,
-                answer: Answer::Elicitation,
-            },
-            question,
-        )
-        .await;
+        let pending = PendingQuestion {
+            control,
+            asker: QuestionAsker::Elicitation,
+        };
+        self.request_question(thread_id, pending, question).await;
     }
 
     async fn on_tool(&mut self, thread_id: &ThreadId, control: IncomingControl, tool: CanUseTool) {
@@ -295,28 +290,34 @@ impl Actor {
             thread.turn_settings(),
             action(&tool, &thread.folder, &self.settings.protected),
         );
-        let pending = Pending {
-            thread_id: thread_id.clone(),
+        let approval = |control| PendingApproval {
             turn_id: turn_id.clone(),
             control,
-            answer: Answer::Tool(tool.input.clone()),
+            input: tool.input.clone(),
         };
         match decision {
-            Decision::Allow => self.allow_pending(pending),
-            Decision::Ask(why) => self.request_approval(pending, why).await,
+            Decision::Allow => self.allow_pending(thread_id, approval(control)),
+            Decision::Ask(why) => {
+                self.request_approval(thread_id, approval(control), why)
+                    .await;
+            }
             Decision::Question => {
                 let question = question(&tool.input, turn_id).expect("validated before deciding");
-                self.request_question(pending, question).await;
+                let pending = PendingQuestion {
+                    control,
+                    asker: QuestionAsker::Tool(tool.input),
+                };
+                self.request_question(thread_id, pending, question).await;
             }
             Decision::Deny => {
-                let _ = pending.control.answer(json!({ "behavior": "deny", "message": "Kratos denied a protected read or an unknown, unreadable, disabled, or plan-exit tool request" }));
+                let _ = control.answer(json!({ "behavior": "deny", "message": "Kratos denied a protected read or an unknown, unreadable, disabled, or plan-exit tool request" }));
             }
         }
     }
 }
 
-pub(super) fn shown(pending: &Pending, folder: &str) -> ApprovalRequest {
-    let ControlRequest::CanUseTool(tool) = &pending.control.request else {
+pub(super) fn shown(control: &IncomingControl, folder: &str) -> ApprovalRequest {
+    let ControlRequest::CanUseTool(tool) = &control.request else {
         return ApprovalRequest::Permissions {
             reason: Some("Claude tool permission".to_owned()),
             access: ExtraAccess::default(),

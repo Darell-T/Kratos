@@ -36,8 +36,9 @@ impl Actor {
             Incoming::Message(message) => self.on_message(&thread_id, message).await,
             Incoming::Control(control) => self.on_control(&thread_id, control).await,
             Incoming::Cancelled { id } => {
-                self.close_requests(&thread_id, Some(&id), "Claude no longer needs an answer")
-                    .await
+                let _ = self
+                    .close_requests(&thread_id, Some(&id), "Claude no longer needs an answer")
+                    .await;
             }
             Incoming::Oversized { bytes } => {
                 let why = format!("Claude sent a line of {bytes} bytes, more than Kratos reads");

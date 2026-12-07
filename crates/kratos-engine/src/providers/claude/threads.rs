@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 
 use super::actor::Reply;
+use super::requests::WaitingRequests;
 
 /// The longest wait before a CLI that keeps dying is started again.
 const LONGEST_RESTART_WAIT: Duration = Duration::from_secs(60);
@@ -128,6 +129,7 @@ pub(super) struct OpenSession {
     /// Why Kratos is closing this process, when it chose to, in place of the exit's own text.
     pub close_reason: Option<String>,
     pub stop: StopState,
+    pub requests: WaitingRequests,
 }
 
 /// A turn Claude owes to report background commands that finished.
@@ -160,6 +162,7 @@ impl OpenSession {
             in_flight: Vec::new(),
             turn: None,
             close_reason: None,
+            requests: WaitingRequests::default(),
             stop: if stops_asked_while_starting.is_empty() {
                 StopState::NotStopping
             } else {

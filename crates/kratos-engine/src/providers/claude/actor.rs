@@ -232,7 +232,6 @@ impl ProviderLifecycle {
 }
 
 pub(crate) struct Actor {
-    pub(super) requests: super::requests::Requests,
     pub(super) settings: ClaudeSettings,
     pub(super) hub: Hub,
     pub(super) store: StoreThread,
@@ -262,7 +261,6 @@ impl Actor {
         let (done, completions) = mpsc::unbounded_channel();
         let (frames, incoming) = mpsc::channel(QUEUED_FRAMES);
         Actor {
-            requests: super::requests::Requests::default(),
             settings,
             hub,
             store,
@@ -424,7 +422,8 @@ impl Actor {
 
     async fn shutdown(&mut self) {
         for id in self.threads.keys().cloned().collect::<Vec<_>>() {
-            self.close_requests(&id, None, "Kratos is shutting down")
+            let _ = self
+                .close_requests(&id, None, "Kratos is shutting down")
                 .await;
         }
 

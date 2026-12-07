@@ -150,7 +150,8 @@ impl Actor {
     }
 
     pub(super) async fn on_exit(&mut self, thread_id: &ThreadId, exit: Exit) {
-        self.close_requests(thread_id, None, "Claude exited").await;
+        // A failed close parks the provider, which takes the session; the check below sees that.
+        let _ = self.close_requests(thread_id, None, "Claude exited").await;
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
