@@ -436,10 +436,15 @@ impl Fake {
     fn control(&mut self, id: &Value, method: &str, params: &Value) {
         match method {
             "test/observeTurns" => {
-                let port =
-                    u16::try_from(params["port"].as_u64().expect("an observer port")).unwrap();
-                let observer = TcpStream::connect(("127.0.0.1", port)).unwrap();
-                observer.set_nodelay(true).unwrap();
+                let port = params["port"]
+                    .as_u64()
+                    .and_then(|port| u16::try_from(port).ok())
+                    .expect("the observer port is a TCP port number");
+                let observer = TcpStream::connect(("127.0.0.1", port))
+                    .expect("the turn observer is listening");
+                observer
+                    .set_nodelay(true)
+                    .expect("the observer socket accepts nodelay");
                 self.turn_observer = Some(observer);
                 self.reply(id, json!({}));
             }
