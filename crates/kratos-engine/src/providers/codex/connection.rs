@@ -169,7 +169,12 @@ impl Actor {
         let slot = self.servers.slot(&key);
         let deferred = match std::mem::replace(&mut slot.server, ServerState::Down) {
             ServerState::Starting { deferred } => deferred,
-            _ => Vec::new(),
+            ServerState::Down
+            | ServerState::WaitingForRoom { .. }
+            | ServerState::StartingThenArchived { .. }
+            | ServerState::Up(_)
+            | ServerState::Closing { .. }
+            | ServerState::ClosingArchived { .. } => Vec::new(),
         };
         match result {
             Ok((codex, incoming)) => {

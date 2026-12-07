@@ -202,7 +202,12 @@ impl Servers {
         let slot = self.slot(key);
         let deferred = match &mut slot.server {
             ServerState::WaitingForRoom { deferred, .. } => std::mem::take(deferred),
-            _ => Vec::new(),
+            ServerState::Down
+            | ServerState::Starting { .. }
+            | ServerState::StartingThenArchived { .. }
+            | ServerState::Up(_)
+            | ServerState::Closing { .. }
+            | ServerState::ClosingArchived { .. } => Vec::new(),
         };
         slot.server = ServerState::Starting { deferred };
     }
@@ -222,14 +227,24 @@ impl Servers {
     pub(super) fn running(&self, key: &ServerKey) -> Option<&RunningServer> {
         match &self.slots.get(key)?.server {
             ServerState::Up(running) => Some(running),
-            _ => None,
+            ServerState::Down
+            | ServerState::WaitingForRoom { .. }
+            | ServerState::Starting { .. }
+            | ServerState::StartingThenArchived { .. }
+            | ServerState::Closing { .. }
+            | ServerState::ClosingArchived { .. } => None,
         }
     }
 
     pub(super) fn running_mut(&mut self, key: &ServerKey) -> Option<&mut RunningServer> {
         match &mut self.slots.get_mut(key)?.server {
             ServerState::Up(running) => Some(running),
-            _ => None,
+            ServerState::Down
+            | ServerState::WaitingForRoom { .. }
+            | ServerState::Starting { .. }
+            | ServerState::StartingThenArchived { .. }
+            | ServerState::Closing { .. }
+            | ServerState::ClosingArchived { .. } => None,
         }
     }
 
