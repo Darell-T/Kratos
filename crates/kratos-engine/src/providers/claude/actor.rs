@@ -20,7 +20,8 @@ use kratos_store::{StoreError, ThreadWrite};
 use tokio::sync::{mpsc, oneshot};
 
 use super::recovery::Settling;
-use super::threads::{Session, SessionConfig, ThreadState, Waiter};
+use super::session::fail_all;
+use super::threads::{SessionConfig, ThreadState, Waiter};
 use super::{ClaudeSettings, Continued, ProviderError, Sent};
 use crate::hub::Hub;
 use crate::store_thread::StoreThread;
@@ -412,24 +413,10 @@ impl Actor {
             let _ = waiter.send(Err(ProviderError::Unavailable(reason.clone())));
         }
         for thread in self.threads.values_mut() {
-            thread.epoch += 1;
             thread.restarts.cancel_timer();
-            match std::mem::replace(&mut thread.session, Session::Closed) {
-                Session::Open(open) => {
-                    self.retiring
-                        .spawn(async move { open.claude.close().await });
-                }
-                Session::Opening { settled } => {
-                    self.retiring.spawn(async move {
-                        let _ = settled.await;
-                    });
-                }
-                Session::Closed => {}
-            }
-            thread.pending.clear();
-            thread.run = None;
-            for waiter in std::mem::take(&mut thread.waiters) {
-                waiter.fail(&reason);
+            if let Some((process, waiters)) = thread.take_session() {
+                self.retiring.spawn(process.close());
+                fail_all(waiters, &reason);
             }
             thread.stopping = false;
             for waiter in std::mem::take(&mut thread.stop_waiters) {
@@ -450,19 +437,10 @@ impl Actor {
         }
 
         for thread in self.threads.values_mut() {
-            thread.epoch += 1;
             thread.restarts.cancel_timer();
-            match std::mem::replace(&mut thread.session, Session::Closed) {
-                Session::Open(open) => {
-                    self.retiring
-                        .spawn(async move { open.claude.close().await });
-                }
-                Session::Opening { settled } => {
-                    self.retiring.spawn(async move {
-                        let _ = settled.await;
-                    });
-                }
-                Session::Closed => {}
+            // Dropping the callers that waited for a start tells them the provider stopped.
+            if let Some((process, _waiters)) = thread.take_session() {
+                self.retiring.spawn(process.close());
             }
         }
         self.completions.close();
@@ -653,7 +631,7 @@ mod tests {
         env.actor.load(&env.thread_id).await.unwrap();
         let config = SessionConfig::of(&env.actor.threads[&env.thread_id].settings);
         env.actor
-            .open_session(&env.thread_id, config)
+            .open_session(&env.thread_id, config, Vec::new())
             .await
             .unwrap();
         let done = env.actor.completions.recv().await.unwrap();
@@ -675,7 +653,7 @@ mod tests {
         env.actor.load(&env.thread_id).await.unwrap();
         let config = SessionConfig::of(&env.actor.threads[&env.thread_id].settings);
         env.actor
-            .open_session(&env.thread_id, config)
+            .open_session(&env.thread_id, config, Vec::new())
             .await
             .unwrap();
 

@@ -11,15 +11,12 @@ use kratos_protocol::{Provider, ThreadId};
 use tokio::sync::{mpsc, oneshot};
 
 use super::actor::{Actor, Connected, Done, ProviderLifecycle, Reply, SessionEvent};
-use super::threads::{OpenSession, Session, SessionConfig, Start, ThreadState, Waiter};
+use super::threads::{
+    OpenSession, OpeningSession, Session, SessionConfig, Start, TakenProcess, ThreadState, Waiter,
+};
 use super::{ClaudeSettings, ProviderError, hooks, permissions, release, wire};
 
 const DISALLOWED_TOOLS: [&str; 1] = ["Monitor"];
-
-enum TakenSession {
-    Open(OpenSession),
-    Opening(oneshot::Receiver<()>),
-}
 
 impl Actor {
     /// The thread's state, read from the store the first time the actor sees the thread.
@@ -65,11 +62,13 @@ impl Actor {
     /// Starts the thread's CLI. Inside the wait after a failure it starts nothing: the message
     /// stays queued and a timer asks again when the wait ends. A start that cannot happen at all,
     /// such as one past the failure limit, pauses the thread and leaves its message queued. The
-    /// error says why nothing started.
+    /// error says why nothing started, and `waiters` hear it too; otherwise they wait for the
+    /// start.
     pub(super) async fn open_session(
         &mut self,
         thread_id: &ThreadId,
         config: SessionConfig,
+        waiters: Vec<Waiter>,
     ) -> Result<(), String> {
         let thread = self.threads.get_mut(thread_id).expect("dispatch loaded it");
         let launch = match thread
@@ -79,9 +78,10 @@ impl Actor {
             Start::Now => launch(&self.settings, thread, &config),
             Start::After(wait) => {
                 self.start_after(thread_id, wait);
-                return Err(format!(
-                    "Claude failed to start a moment ago and may start again in {wait:?}"
-                ));
+                let why =
+                    format!("Claude failed to start a moment ago and may start again in {wait:?}");
+                fail_all(waiters, &why);
+                return Err(why);
             }
             Start::Refused(why) => Err(why),
         };
@@ -90,14 +90,16 @@ impl Actor {
             Err(why) => {
                 self.pause_unavailable_if_waiting(thread_id, why.clone())
                     .await;
+                fail_all(waiters, &why);
                 return Err(why);
             }
         };
         thread.epoch += 1;
         let (settled_tx, settled_rx) = oneshot::channel();
-        thread.session = Session::Opening {
-            settled: settled_rx,
-        };
+        thread.session = Session::Opening(OpeningSession {
+            connect_finished: settled_rx,
+            waiters,
+        });
         let epoch = thread.epoch;
         let thread_id = thread_id.clone();
         let report_format = config.report_format.clone();
@@ -165,18 +167,15 @@ impl Actor {
             .threads
             .get_mut(thread_id)
             .expect("when_open loaded the thread above");
-        match thread.session {
-            Session::Open(ref mut open) => {
+        match &mut thread.session {
+            Session::Open(open) => {
                 open.last_active = Instant::now();
                 self.serve(thread_id, waiter);
             }
-            Session::Opening { .. } => thread.waiters.push(waiter),
+            Session::Opening(opening) => opening.waiters.push(waiter),
             Session::Closed => {
-                thread.waiters.push(waiter);
                 let config = SessionConfig::of(&thread.settings);
-                if let Err(why) = self.open_session(thread_id, config).await {
-                    self.fail_waiters(thread_id, &why);
-                }
+                let _ = self.open_session(thread_id, config, vec![waiter]).await;
             }
         }
     }
@@ -190,14 +189,6 @@ impl Actor {
                     Some(open) => Ok(wire::slash_commands(&open.commands)),
                     None => Err(ProviderError::Unavailable("Claude is not running".into())),
                 });
-            }
-        }
-    }
-
-    fn fail_waiters(&mut self, thread_id: &ThreadId, why: &str) {
-        if let Some(thread) = self.threads.get_mut(thread_id) {
-            for waiter in std::mem::take(&mut thread.waiters) {
-                waiter.fail(why);
             }
         }
     }
@@ -237,10 +228,15 @@ impl Actor {
         result: Result<Box<Connected>, String>,
         settled: oneshot::Sender<()>,
     ) {
-        let waiting = self.threads.get(&thread_id).is_some_and(|thread| {
-            thread.epoch == epoch && matches!(thread.session, Session::Opening { .. })
-        });
-        if !waiting {
+        let opening = self
+            .threads
+            .get_mut(&thread_id)
+            .filter(|thread| thread.epoch == epoch)
+            .and_then(|thread| match &mut thread.session {
+                Session::Opening(opening) => Some(std::mem::take(&mut opening.waiters)),
+                Session::Closed | Session::Open(_) => None,
+            });
+        let Some(waiters) = opening else {
             if let Ok(connected) = result {
                 self.retiring.spawn(async move {
                     connected.claude.close().await;
@@ -248,102 +244,102 @@ impl Actor {
                 });
             }
             return;
-        }
+        };
         drop(settled);
         match result {
             Ok(connected) => {
-                let Connected {
-                    claude,
-                    incoming,
-                    initialized,
-                } = *connected;
-                let plan = wire::plan(&initialized);
-                let commands = initialized.commands;
-                self.note_plan(plan.as_deref());
-                let thread = self.threads.get_mut(&thread_id).expect("checked above");
-                thread.session = Session::Open(Box::new(OpenSession {
-                    claude,
-                    config,
-                    started: false,
-                    worked: false,
-                    plan,
-                    commands,
-                    last_active: Instant::now(),
-                    background_tasks: 0,
-                    report: None,
-                }));
-                tokio::spawn(forward(
-                    thread_id.clone(),
-                    epoch,
-                    incoming,
-                    self.frames.clone(),
-                ));
-                let waiters = std::mem::take(&mut thread.waiters);
-                // A new process has seen no rate limit event, so one left by an earlier process
-                // must not decide how this process's first turn ended.
-                thread.rejection = None;
-                self.read_usage(&thread_id, None);
-                for waiter in waiters {
-                    self.serve(&thread_id, waiter);
-                }
-                self.dispatch(&thread_id).await;
+                self.on_started(thread_id.clone(), epoch, config, *connected, waiters)
+                    .await;
             }
             Err(error) => {
-                let thread = self.threads.get_mut(&thread_id).expect("checked above");
-                thread.session = Session::Closed;
                 let reason = format!("Claude could not start: {error}");
-                thread
-                    .restarts
-                    .failed(Instant::now(), self.settings.restart_wait, reason.clone());
-                self.fail_waiters(&thread_id, &reason);
+                fail_all(waiters, &reason);
+                if let Some(thread) = self.threads.get_mut(&thread_id) {
+                    thread.session = Session::Closed;
+                    thread.restarts.failed(
+                        Instant::now(),
+                        self.settings.restart_wait,
+                        reason.clone(),
+                    );
+                }
                 self.pause_unavailable_if_waiting(&thread_id, reason).await;
             }
         }
         self.settle_idle_stops(&thread_id);
     }
 
+    async fn on_started(
+        &mut self,
+        thread_id: ThreadId,
+        epoch: u64,
+        config: SessionConfig,
+        connected: Connected,
+        waiters: Vec<Waiter>,
+    ) {
+        let Connected {
+            claude,
+            incoming,
+            initialized,
+        } = connected;
+        let plan = wire::plan(&initialized);
+        self.note_plan(plan.as_deref());
+        let Some(thread) = self.threads.get_mut(&thread_id) else {
+            return;
+        };
+        thread.session = Session::Open(Box::new(OpenSession::new(
+            claude,
+            config,
+            plan,
+            initialized.commands,
+        )));
+        // A new process has seen no rate limit event, so one left by an earlier process must not
+        // decide how this process's first turn ended.
+        thread.rejection = None;
+        tokio::spawn(forward(
+            thread_id.clone(),
+            epoch,
+            incoming,
+            self.frames.clone(),
+        ));
+        self.read_usage(&thread_id, None);
+        for waiter in waiters {
+            self.serve(&thread_id, waiter);
+        }
+        self.dispatch(&thread_id).await;
+    }
+
     /// Ends the thread's CLI while it is idle, so the next message starts one with the settings
     /// then in force. Its exit is not heard.
     pub(super) fn retire_session(&mut self, thread_id: &ThreadId) {
-        match self.take_session(thread_id) {
-            Some(TakenSession::Open(open)) => {
-                self.retiring
-                    .spawn(async move { open.claude.close().await });
-            }
-            Some(TakenSession::Opening(settled)) => {
-                self.retiring.spawn(async move {
-                    let _ = settled.await;
-                });
-            }
-            None => {}
+        if let Some(process) =
+            self.take_session(thread_id, "Claude's session closed before it started")
+        {
+            self.retiring.spawn(process.close());
         }
     }
 
     /// Ends an archived thread's CLI and answers once it exited, so no process holds the thread's
     /// folder. Nothing starts it again: the store refuses an archived thread's messages.
     pub(super) fn close_archived(&mut self, thread_id: &ThreadId, reply: Reply<()>) {
-        let taken = self.take_session(thread_id);
+        let taken = self.take_session(thread_id, "The thread is archived");
         self.retiring.spawn(async move {
-            match taken {
-                Some(TakenSession::Open(open)) => open.claude.close().await,
-                Some(TakenSession::Opening(settled)) => {
-                    let _ = settled.await;
-                }
-                None => {}
+            if let Some(process) = taken {
+                process.close().await;
             }
             let _ = reply.send(Ok(()));
         });
     }
 
-    /// Takes the thread's CLI out of its state, so its exit is not heard.
-    fn take_session(&mut self, thread_id: &ThreadId) -> Option<TakenSession> {
-        let thread = self.threads.get_mut(thread_id)?;
-        thread.epoch += 1;
-        match std::mem::replace(&mut thread.session, Session::Closed) {
-            Session::Open(open) => Some(TakenSession::Open(*open)),
-            Session::Opening { settled } => Some(TakenSession::Opening(settled)),
-            Session::Closed => None,
-        }
+    /// Takes the thread's CLI out of its state. Callers waiting for a CLI that was still starting
+    /// hear `why_waiters_fail`.
+    fn take_session(
+        &mut self,
+        thread_id: &ThreadId,
+        why_waiters_fail: &str,
+    ) -> Option<TakenProcess> {
+        let (process, waiters) = self.threads.get_mut(thread_id)?.take_session()?;
+        fail_all(waiters, why_waiters_fail);
+        Some(process)
     }
 
     /// The native updater replaces files the CLI may still have open.
@@ -462,8 +458,16 @@ impl Actor {
         };
         eprintln!("closing Claude for thread {thread_id}: {reason}");
         let claude = open.claude.clone();
-        thread.close_reason = Some(reason.to_owned());
+        if let Some(open) = thread.open_mut() {
+            open.close_reason = Some(reason.to_owned());
+        }
         self.retiring.spawn(async move { claude.close().await });
+    }
+}
+
+pub(super) fn fail_all(waiters: Vec<Waiter>, why: &str) {
+    for waiter in waiters {
+        waiter.fail(why);
     }
 }
 

@@ -143,7 +143,7 @@ impl Actor {
             return;
         }
         if let Some(thread) = self.threads.get_mut(thread_id)
-            && thread.run.is_some()
+            && thread.running_id().is_some()
             && let Some(item) = item(&hook)
         {
             thread.changes.record(&item);

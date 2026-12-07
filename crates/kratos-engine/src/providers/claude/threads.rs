@@ -89,6 +89,14 @@ pub(super) struct OpenSession {
     pub last_active: Instant,
     pub background_tasks: usize,
     pub report: Option<DueReport>,
+    /// Messages written to this process that no result has reported yet. The thread is busy while
+    /// any remain (D11).
+    pub in_flight: Vec<InFlight>,
+    /// The turn the log shows running. It ends at a result, and messages still in flight after it
+    /// start the next turn when Claude takes them.
+    pub turn: Option<ActiveTurn>,
+    /// Why Kratos is closing this process, when it chose to, in place of the exit's own text.
+    pub close_reason: Option<String>,
 }
 
 /// A turn Claude owes to report background commands that finished.
@@ -101,6 +109,52 @@ pub(super) struct DueReport {
 }
 
 impl OpenSession {
+    pub(super) fn new(
+        claude: Claude,
+        config: SessionConfig,
+        plan: Option<String>,
+        commands: Vec<kratos_claude_client::SlashCommand>,
+    ) -> OpenSession {
+        OpenSession {
+            claude,
+            config,
+            started: false,
+            worked: false,
+            plan,
+            commands,
+            last_active: Instant::now(),
+            background_tasks: 0,
+            report: None,
+            in_flight: Vec::new(),
+            turn: None,
+            close_reason: None,
+        }
+    }
+
+    fn is_working(&self) -> bool {
+        !self.in_flight.is_empty() || self.turn.is_some()
+    }
+
+    /// The log now shows `turn_id` running, or ended when `ended`.
+    pub(super) fn note_recorded_turn(&mut self, turn_id: &TurnId, ended: bool) {
+        if ended {
+            self.turn = None;
+        } else {
+            self.turn
+                .get_or_insert_with(|| ActiveTurn::Messages(turn_id.clone()));
+        }
+    }
+
+    /// The turn that messages Claude took join, and whether the log already shows it started: the
+    /// running turn, or a new one named for the first of `accepted`.
+    pub(super) fn turn_joined_by(&self, accepted: &[MessageId]) -> Option<(TurnId, bool)> {
+        match (&self.turn, accepted.first()) {
+            (Some(turn), _) => Some((turn.id().clone(), true)),
+            (None, Some(first)) => Some((super::wire::turn_of(first), false)),
+            (None, None) => None,
+        }
+    }
+
     pub(super) fn message_wait_reason(&self, wanted: &SessionConfig) -> Option<&'static str> {
         if self
             .report
@@ -152,12 +206,38 @@ impl OpenSession {
 
 pub(super) enum Session {
     Closed,
-    Opening { settled: oneshot::Receiver<()> },
+    Opening(OpeningSession),
     Open(Box<OpenSession>),
 }
 
-/// A message written to the CLI that no result has reported yet. The thread is busy while any
-/// remain (D11).
+/// A CLI process that is starting.
+pub(super) struct OpeningSession {
+    /// Ends once the task connecting the CLI finished and closed any CLI the actor no longer
+    /// wants. Archive, parking, the update hold, and shutdown wait on it.
+    pub connect_finished: oneshot::Receiver<()>,
+    /// Callers that wait for the CLI to be up, answered when it is or when it cannot start.
+    pub waiters: Vec<Waiter>,
+}
+
+/// A CLI process taken out of its thread, so nothing it sends is heard again.
+pub(super) enum TakenProcess {
+    Open(Box<OpenSession>),
+    Starting(oneshot::Receiver<()>),
+}
+
+impl TakenProcess {
+    /// Closes the process, or waits until the one still starting has been closed.
+    pub(super) async fn close(self) {
+        match self {
+            TakenProcess::Open(open) => open.claude.close().await,
+            TakenProcess::Starting(connect_finished) => {
+                let _ = connect_finished.await;
+            }
+        }
+    }
+}
+
+/// A message written to the CLI that no result has reported yet.
 pub(super) struct InFlight {
     pub message_id: MessageId,
     pub native: String,
@@ -258,17 +338,11 @@ pub(super) struct ThreadState {
     pub session: Session,
     /// Advances whenever the session ends or another starts, so work for an earlier one is dropped.
     pub epoch: u64,
-    pub pending: Vec<InFlight>,
-    /// The turn the log shows running. It ends at a result, and messages still in flight after it
-    /// start the next turn when Claude takes them.
-    pub run: Option<ActiveTurn>,
     pub stopping: bool,
     /// Stops asked for, answered when Claude acknowledges the interrupt or the stopped turn ends.
     pub stop_waiters: Vec<Reply<()>>,
     /// Changes whenever a stop starts or ends, so an earlier stop's timer or answer is ignored.
     pub stop_epoch: u64,
-    /// Why Kratos is closing the CLI, when it chose to, in place of the exit's own text.
-    pub close_reason: Option<String>,
     pub restarts: Restarts,
     /// The refusal the latest rate limit event reports, or nothing when that event allowed. Read by
     /// the turn's result.
@@ -278,8 +352,6 @@ pub(super) struct ThreadState {
     /// The context window the thread's last turn reported, shown with the context each request
     /// reports while a turn runs. `None` until a turn has reported one.
     pub context_window: Option<i64>,
-    /// Callers that wait for the CLI to be up, answered when it is or when it cannot start.
-    pub waiters: Vec<Waiter>,
 }
 
 impl ThreadState {
@@ -298,44 +370,48 @@ impl ThreadState {
             session_id,
             session: Session::Closed,
             epoch: 0,
-            pending: Vec::new(),
-            run: None,
             stopping: false,
             stop_waiters: Vec::new(),
             stop_epoch: 0,
-            close_reason: None,
             restarts: Restarts::default(),
             rejection: None,
             answering_model: None,
             context_window: None,
-            waiters: Vec::new(),
         }
     }
 
     pub(super) fn is_busy(&self) -> bool {
-        !self.pending.is_empty()
-            || self.run.is_some()
-            || matches!(self.session, Session::Opening { .. })
+        match &self.session {
+            Session::Closed => false,
+            Session::Opening(_) => true,
+            Session::Open(open) => open.is_working(),
+        }
     }
 
     pub(super) fn runs_own_turn(&self) -> bool {
-        matches!(self.run, Some(ActiveTurn::Background(_)))
+        self.open()
+            .is_some_and(|open| matches!(open.turn, Some(ActiveTurn::Background(_))))
     }
 
     pub(super) fn awaits_background_turn(&self) -> bool {
-        self.run.is_none() && self.open().is_some_and(|open| open.report.is_some())
+        self.open()
+            .is_some_and(|open| open.turn.is_none() && open.report.is_some())
     }
 
     pub(super) fn messages_named(&self, ids: &[String]) -> Vec<MessageId> {
-        self.pending
-            .iter()
-            .filter(|flight| ids.contains(&flight.native))
-            .map(|flight| flight.message_id.clone())
-            .collect()
+        self.open()
+            .map(|open| {
+                open.in_flight
+                    .iter()
+                    .filter(|flight| ids.contains(&flight.native))
+                    .map(|flight| flight.message_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn running_id(&self) -> Option<&TurnId> {
-        self.run.as_ref().map(ActiveTurn::id)
+        self.open()?.turn.as_ref().map(ActiveTurn::id)
     }
 
     pub(super) fn is_busy_or_stopping(&self) -> bool {
@@ -359,14 +435,37 @@ impl ThreadState {
     pub(super) fn open(&self) -> Option<&OpenSession> {
         match &self.session {
             Session::Open(open) => Some(open),
-            Session::Closed | Session::Opening { .. } => None,
+            Session::Closed | Session::Opening(_) => None,
         }
     }
 
     pub(super) fn open_mut(&mut self) -> Option<&mut OpenSession> {
         match &mut self.session {
             Session::Open(open) => Some(open),
-            Session::Closed | Session::Opening { .. } => None,
+            Session::Closed | Session::Opening(_) => None,
+        }
+    }
+
+    /// Takes the open CLI out of the thread, leaving a starting or closed one in place.
+    pub(super) fn take_open_session(&mut self) -> Option<Box<OpenSession>> {
+        self.open()?;
+        match self.take_session() {
+            Some((TakenProcess::Open(open), _)) => Some(open),
+            Some((TakenProcess::Starting(_), _)) | None => None,
+        }
+    }
+
+    /// Takes the CLI out of the thread, so nothing it sends is heard again, with the callers
+    /// that waited for it to start. The caller answers them.
+    pub(super) fn take_session(&mut self) -> Option<(TakenProcess, Vec<Waiter>)> {
+        self.epoch += 1;
+        match std::mem::replace(&mut self.session, Session::Closed) {
+            Session::Open(open) => Some((TakenProcess::Open(open), Vec::new())),
+            Session::Opening(OpeningSession {
+                connect_finished,
+                waiters,
+            }) => Some((TakenProcess::Starting(connect_finished), waiters)),
+            Session::Closed => None,
         }
     }
 }

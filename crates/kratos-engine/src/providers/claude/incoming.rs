@@ -55,7 +55,10 @@ impl Actor {
         match message {
             StreamMessage::Init(_) => {
                 self.mark_started(thread_id);
-                if self.threads[thread_id].pending.is_empty() {
+                let nothing_in_flight = self.threads[thread_id]
+                    .open()
+                    .is_some_and(|open| open.in_flight.is_empty());
+                if nothing_in_flight {
                     self.start_background_turn(thread_id).await;
                 }
             }

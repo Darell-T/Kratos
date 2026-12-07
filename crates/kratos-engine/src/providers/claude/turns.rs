@@ -13,7 +13,7 @@ use kratos_store::{StoreError, ThreadWrite};
 
 use super::actor::{Actor, Done, Reply};
 use super::ends::{Stop, TurnEnd, end_turn};
-use super::threads::{ActiveTurn, InFlight, SessionConfig};
+use super::threads::{ActiveTurn, InFlight, SessionConfig, ThreadState};
 use super::{ProviderError, wire};
 use crate::providers::queue::mark_refused;
 use crate::providers::worktree_gone;
@@ -79,7 +79,7 @@ impl Actor {
             }
             self.retire_session(thread_id);
         }
-        let _ = self.open_session(thread_id, wanted).await;
+        let _ = self.open_session(thread_id, wanted, Vec::new()).await;
     }
 
     /// The thread's first waiting message when it may start: the queue is not paused, and the
@@ -135,21 +135,19 @@ impl Actor {
 
     /// Writes `message` to Claude. It counts as in flight from here until a result names it.
     fn deliver(&mut self, thread_id: &ThreadId, message: &Message) {
-        let thread = self
-            .threads
-            .get_mut(thread_id)
-            .expect("the caller loaded the thread");
-        let claude = thread
-            .open()
-            .expect("a message is written to an open session")
-            .claude
-            .clone();
+        let Some(thread) = self.threads.get_mut(thread_id) else {
+            return;
+        };
+        let epoch = thread.epoch;
+        let Some(open) = thread.open_mut() else {
+            return;
+        };
+        let claude = open.claude.clone();
         let native = wire::native_id(&message.id).to_string();
-        thread.pending.push(InFlight {
+        open.in_flight.push(InFlight {
             message_id: message.id.clone(),
             native: native.clone(),
         });
-        let epoch = thread.epoch;
         let (thread_id, message_id) = (thread_id.clone(), message.id.clone());
         let content = wire::user_content(message);
         self.spawn(async move {
@@ -185,9 +183,10 @@ impl Actor {
             }
             Err(error) => {
                 // The message never reached Claude's input, so sending it again is safe.
-                thread
-                    .pending
-                    .retain(|flight| flight.message_id != message_id);
+                if let Some(open) = thread.open_mut() {
+                    open.in_flight
+                        .retain(|flight| flight.message_id != message_id);
+                }
                 let error = format!("Claude was not sent the message: {error}");
                 let _ = self
                     .write(&thread_id, move |write| {
@@ -208,7 +207,8 @@ impl Actor {
         self.running()?;
         self.load(thread_id).await?;
         let thread = &self.threads[thread_id];
-        if thread.pending.is_empty() || thread.stopping || thread.open().is_none() {
+        let has_in_flight = thread.open().is_some_and(|open| !open.in_flight.is_empty());
+        if !has_in_flight || thread.stopping {
             return Err(ProviderError::Conflict(
                 "Only a running turn can be steered".into(),
             ));
@@ -246,16 +246,17 @@ impl Actor {
 
     /// Claude took the message with this uuid: the turn it joins is the one running, or starts.
     pub(super) async fn on_replay(&mut self, thread_id: &ThreadId, uuid: &str) {
-        let Some(flight) = self
-            .threads
-            .get(thread_id)
-            .and_then(|thread| thread.pending.iter().find(|flight| flight.native == uuid))
-        else {
+        let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
-        let message_id = flight.message_id.clone();
-        let thread = self.threads.get_mut(thread_id).expect("found above");
-        if thread.run.is_none() {
+        let Some(open) = thread.open() else {
+            return;
+        };
+        let Some(flight) = open.in_flight.iter().find(|flight| flight.native == uuid) else {
+            return;
+        };
+        let (message_id, starts_turn) = (flight.message_id.clone(), open.turn.is_none());
+        if starts_turn {
             // The CLI's stdout is ordered, and it echoes a turn's first message before that turn
             // makes any request. So whatever the CLI wrote before the echo, between turns or
             // while the message was on its way, is already handled, and no later event is from an
@@ -327,10 +328,11 @@ impl Actor {
             .report(&self.limit_stops);
         }
         let thread = self.threads.get_mut(thread_id).expect("found above");
-        thread
-            .pending
-            .retain(|flight| !ended.contains(&flight.message_id));
-        thread.run = None;
+        if let Some(open) = thread.open_mut() {
+            open.in_flight
+                .retain(|flight| !ended.contains(&flight.message_id));
+            open.turn = None;
+        }
         thread.stopping = false;
         thread.stop_epoch += 1;
         for waiter in std::mem::take(&mut thread.stop_waiters) {
@@ -344,10 +346,7 @@ impl Actor {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
-        if thread.run.is_some() {
-            return;
-        }
-        let Some(open) = thread.open_mut() else {
+        let Some(open) = thread.open_mut().filter(|open| open.turn.is_none()) else {
             return;
         };
         let finished = open
@@ -366,9 +365,13 @@ impl Actor {
         let started = self
             .write(thread_id, move |write| write.start_turn(recorded, origin))
             .await;
-        if started.is_ok() {
-            let thread = self.threads.get_mut(thread_id).expect("found above");
-            thread.run = Some(ActiveTurn::Background(turn_id));
+        if started.is_ok()
+            && let Some(open) = self
+                .threads
+                .get_mut(thread_id)
+                .and_then(ThreadState::open_mut)
+        {
+            open.turn = Some(ActiveTurn::Background(turn_id));
         }
     }
 
@@ -383,14 +386,16 @@ impl Actor {
         end: Option<TurnEnd>,
     ) -> Result<TurnId, ProviderError> {
         let thread = &self.threads[thread_id];
-        let (turn_id, started) = match thread.running_id() {
-            Some(turn_id) => (turn_id.clone(), true),
-            None => (wire::turn_of(&accept[0]), false),
+        let Some(open) = thread.open() else {
+            return Err(ProviderError::Unavailable("Claude is not running".into()));
         };
-        let session = match (thread.recorded, thread.open()) {
-            (false, Some(open)) => Some((thread.session_id.to_string(), open.plan.clone())),
-            _ => None,
+        let Some((turn_id, started)) = open.turn_joined_by(&accept) else {
+            return Err(ProviderError::Conflict(
+                "No Claude turn runs for this result".into(),
+            ));
         };
+        let session =
+            (!thread.recorded).then(|| (thread.session_id.to_string(), open.plan.clone()));
         let ends = end.is_some();
         let end = end.map(|end| {
             let thread = self
@@ -415,12 +420,8 @@ impl Actor {
         .await?;
         let thread = self.threads.get_mut(thread_id).expect("found above");
         thread.recorded = true;
-        if ends {
-            thread.run = None;
-        } else {
-            thread
-                .run
-                .get_or_insert_with(|| ActiveTurn::Messages(turn_id.clone()));
+        if let Some(open) = thread.open_mut() {
+            open.note_recorded_turn(&turn_id, ends);
         }
         Ok(turn_id)
     }
@@ -446,10 +447,7 @@ impl Actor {
         let thread = self.threads.get_mut(thread_id).expect("loaded above");
         if !thread.is_busy() {
             let _ = reply.send(Ok(()));
-        } else if thread.stopping
-            || (thread.pending.is_empty() && thread.run.is_none())
-            || thread.open().is_none()
-        {
+        } else if thread.stopping || thread.open().is_none() {
             // Stopped when the interrupt is answered, or once the message is written.
             thread.stop_waiters.push(reply);
         } else {

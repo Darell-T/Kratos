@@ -7,6 +7,7 @@ mod clock;
 mod context;
 mod guards;
 mod harness;
+mod lifecycle;
 mod limit_failures;
 mod own_turns;
 mod perf;

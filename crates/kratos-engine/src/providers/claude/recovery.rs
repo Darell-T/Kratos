@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 
 use super::actor::{Actor, Done, TranscriptWork};
 use super::ends::{TurnEnd, end_turn};
-use super::threads::{InFlight, Session};
+use super::threads::{InFlight, OpenSession};
 use super::{ClaudeSettings, wire};
 use crate::hub::Hub;
 use crate::providers::changes::ChangesRecorder;
@@ -153,17 +153,21 @@ impl Actor {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
-        let Session::Open(open) = std::mem::replace(&mut thread.session, Session::Closed) else {
+        let Some(open) = thread.take_open_session() else {
             return;
         };
-        thread.epoch += 1;
+        let OpenSession {
+            worked,
+            started,
+            in_flight,
+            turn,
+            close_reason,
+            ..
+        } = *open;
         thread.stop_epoch += 1;
         let stopped = std::mem::replace(&mut thread.stopping, false);
-        let reason = thread
-            .close_reason
-            .take()
-            .unwrap_or_else(|| exit.to_string());
-        if !open.worked {
+        let reason = close_reason.unwrap_or_else(|| exit.to_string());
+        if !worked {
             thread
                 .restarts
                 .failed(Instant::now(), self.settings.restart_wait, reason.clone());
@@ -171,15 +175,14 @@ impl Actor {
         for waiter in std::mem::take(&mut thread.stop_waiters) {
             let _ = waiter.send(Ok(()));
         }
-        let run = thread.run.take().map(|turn| turn.id().clone());
-        let sent = std::mem::take(&mut thread.pending);
-        if sent.is_empty() && run.is_none() {
+        let run = turn.map(|turn| turn.id().clone());
+        if in_flight.is_empty() && run.is_none() {
             return;
         }
         let settling = Settling {
-            sent,
+            sent: in_flight,
             run: run.clone(),
-            started: open.started,
+            started,
             reason: reason.clone(),
         };
         let changes = std::mem::take(
