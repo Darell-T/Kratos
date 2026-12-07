@@ -536,10 +536,21 @@ fn a_continuation_cannot_send_after_its_source_pause_changes() {
         let (mut store, thread) = store_with_thread(home.path());
         let mut write = store.write_thread(&thread).unwrap();
         write
+            .pause(PauseReason::UsageLimit {
+                turn_id: TurnId::new("turn-1".into()),
+                resets_at: None,
+            })
+            .unwrap();
+        write
             .add_continuation(continuation("c-1", ContinuationState::Scheduled))
             .unwrap();
-        if let Some(pause) = pause {
-            write.pause(pause.clone()).unwrap();
+        match pause {
+            Some(pause) => {
+                write.pause(pause.clone()).unwrap();
+            }
+            None => {
+                write.resume().unwrap();
+            }
         }
         write.commit().unwrap();
         let before = store.thread_details(&thread).unwrap().paused;
@@ -560,6 +571,182 @@ fn a_continuation_cannot_send_after_its_source_pause_changes() {
         assert!(queue(&store, &thread).is_empty());
         assert_eq!(store.thread_details(&thread).unwrap().paused, before);
     }
+}
+
+#[test]
+fn a_pause_change_moves_the_open_continuation_off_its_stop_in_the_same_write() {
+    // Catches a scheduled continuation left beside a pause it can never lift, which the scheduler
+    // noticed only when its timer fired, hours later.
+    let paused_elsewhere = ContinuationState::AwaitingUser {
+        why: "The thread is paused for another reason; resume it yourself".into(),
+    };
+    let replaced = ContinuationState::Cancelled {
+        reason: "A later usage-limit stop replaced it".into(),
+    };
+    let resumed = ContinuationState::AwaitingUser {
+        why: "The thread is no longer paused at the usage limit".into(),
+    };
+    for (new_pause, expected) in [
+        (Some(PauseReason::Interrupted), paused_elsewhere),
+        (
+            Some(PauseReason::UsageLimit {
+                turn_id: TurnId::new("turn-2".into()),
+                resets_at: None,
+            }),
+            replaced,
+        ),
+        (None, resumed),
+    ] {
+        let home = home();
+        let (mut store, thread) = store_with_thread(home.path());
+        let mut write = store.write_thread(&thread).unwrap();
+        write
+            .pause(PauseReason::UsageLimit {
+                turn_id: TurnId::new("turn-1".into()),
+                resets_at: None,
+            })
+            .unwrap();
+        write
+            .add_continuation(continuation("c-1", ContinuationState::Scheduled))
+            .unwrap();
+        write.commit().unwrap();
+
+        let mut write = store.write_thread(&thread).unwrap();
+        match new_pause.clone() {
+            Some(pause) => assert!(write.pause(pause).unwrap()),
+            None => assert!(write.resume().unwrap()),
+        }
+        write.commit().unwrap();
+
+        let (_, saved) = store
+            .continuation(&ContinuationId::new("c-1".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.state, expected, "{new_pause:?}");
+    }
+}
+
+#[test]
+fn the_user_s_go_cannot_schedule_a_continuation_whose_thread_left_its_stop() {
+    // Catches a go that schedules a continuation nothing can send, so its timer hands it straight
+    // back to the user, as often as the user says go.
+    let home = home();
+    let (mut store, thread) = store_with_thread(home.path());
+    let mut write = store.write_thread(&thread).unwrap();
+    write
+        .pause(PauseReason::UsageLimit {
+            turn_id: TurnId::new("turn-1".into()),
+            resets_at: None,
+        })
+        .unwrap();
+    let waiting = ContinuationState::AwaitingUser {
+        why: "The wait is longer than the five-hour window".into(),
+    };
+    write
+        .add_continuation(continuation("c-1", waiting))
+        .unwrap();
+    write.pause(PauseReason::Interrupted).unwrap();
+    write.commit().unwrap();
+
+    let mut write = store.write_thread(&thread).unwrap();
+    let go = write.update_continuation(
+        &ContinuationId::new("c-1".into()),
+        None,
+        ContinuationState::Scheduled,
+    );
+
+    assert!(
+        matches!(&go, Err(StoreError::ContinuationNotAtItsStop(refused)) if refused.as_str() == "c-1"),
+        "{go:?}"
+    );
+    drop(write);
+    let (_, saved) = store
+        .continuation(&ContinuationId::new("c-1".into()))
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(saved.state, ContinuationState::AwaitingUser { .. }),
+        "{saved:?}"
+    );
+}
+
+#[test]
+fn an_open_continuation_cannot_be_recorded_away_from_its_stop() {
+    // Catches a scheduled continuation written to a thread that is not paused at the stop it
+    // carries on, which nothing could ever send.
+    for pause in [
+        None,
+        Some(PauseReason::Interrupted),
+        Some(PauseReason::UsageLimit {
+            turn_id: TurnId::new("turn-2".into()),
+            resets_at: None,
+        }),
+    ] {
+        let home = home();
+        let (mut store, thread) = store_with_thread(home.path());
+        let mut write = store.write_thread(&thread).unwrap();
+        if let Some(pause) = pause.clone() {
+            write.pause(pause).unwrap();
+        }
+
+        let added = write.add_continuation(continuation("c-1", ContinuationState::Scheduled));
+
+        assert!(
+            matches!(&added, Err(StoreError::ContinuationNotAtItsStop(refused)) if refused.as_str() == "c-1"),
+            "{pause:?}: {added:?}"
+        );
+        drop(write);
+        assert!(
+            store
+                .continuation(&ContinuationId::new("c-1".into()))
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn a_pause_change_records_the_pause_before_the_continuation_change_it_causes_once() {
+    // Catches the log naming the effect before its cause, and a second pause change that writes
+    // the same continuation event again.
+    let home = home();
+    let (mut store, thread) = store_with_thread(home.path());
+    let mut write = store.write_thread(&thread).unwrap();
+    write
+        .pause(PauseReason::UsageLimit {
+            turn_id: TurnId::new("turn-1".into()),
+            resets_at: None,
+        })
+        .unwrap();
+    write
+        .add_continuation(continuation("c-1", ContinuationState::Scheduled))
+        .unwrap();
+    write.commit().unwrap();
+    let kinds = |events: Vec<kratos_protocol::ThreadEvent>| -> Vec<String> {
+        events
+            .into_iter()
+            .map(|event| {
+                serde_json::to_value(event.event).unwrap()["kind"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    };
+
+    let mut write = store.write_thread(&thread).unwrap();
+    write.pause(PauseReason::Interrupted).unwrap();
+    let first = kinds(write.commit().unwrap());
+    let mut write = store.write_thread(&thread).unwrap();
+    write
+        .pause(PauseReason::Unavailable {
+            error: "codex keeps exiting".into(),
+        })
+        .unwrap();
+    let second = kinds(write.commit().unwrap());
+
+    assert_eq!(first, ["thread.paused", "continuation.changed"]);
+    assert_eq!(second, ["thread.paused"]);
 }
 
 #[test]

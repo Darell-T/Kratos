@@ -160,6 +160,7 @@ fn an_archived_thread_refuses_every_change_to_its_state() {
     let home = TempDir::new().unwrap();
     let (mut store, thread) = store_with_thread(home.path());
     write(&mut store, &thread, |write| {
+        write.pause(usage_limit("turn-0"))?;
         write
             .add_continuation(continuation("planned", "turn-0"))
             .map(drop)

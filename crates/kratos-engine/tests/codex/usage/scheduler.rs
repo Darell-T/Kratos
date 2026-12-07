@@ -11,7 +11,7 @@ use kratos_engine::scheduler::{self, SchedulerError, SchedulerHandle};
 use kratos_engine::usage::LimitStop;
 use kratos_protocol::{
     AccessLimit, Continuation, ContinuationId, ContinuationState, MessageInput, MessageOrigin,
-    MessageStatus, Permission, Provider, ThreadEventBody, ThreadSettings, TurnId,
+    MessageStatus, PauseReason, Permission, Provider, ThreadEventBody, ThreadSettings, TurnId,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
@@ -849,4 +849,243 @@ async fn a_full_queue_at_the_reset_hands_the_continuation_to_the_user() {
         .unwrap();
     scheduler.schedule(handed.id).await.unwrap();
     continuation_starts(&mut harness).await;
+}
+
+#[tokio::test]
+async fn a_pause_that_changed_before_the_reset_hands_the_continuation_to_the_user() {
+    // Catches a continuation the store refuses to send because the thread is no longer paused at
+    // its stop, which the scheduler took for closed: the row stayed scheduled with no timer, and
+    // every later stop on the thread found it open and planned nothing.
+    let clock = ManualClock::starting_at(at(RESET - HOUR));
+    let mut harness = Harness::start(Options::default()).await;
+    harness.start_scheduler(clock.clone()).await;
+    stop_at_the_limit(&mut harness, spent()).await;
+    let scheduled = next_continuation(&mut harness).await;
+    clock.wait_for_wake_up_at(at(RESET)).await;
+    harness
+        .hub
+        .write(harness.thread_id.clone(), |write| {
+            write.pause(PauseReason::Unavailable {
+                error: "codex keeps exiting".into(),
+            })
+        })
+        .await
+        .unwrap();
+
+    harness.control("test/rateLimits", free()).await;
+    clock.advance_to(at(RESET));
+
+    let handed = next_continuation(&mut harness).await;
+    assert_eq!(handed.id, scheduled.id);
+    assert!(
+        matches!(handed.state, ContinuationState::AwaitingUser { ref why } if why.contains("paused for another reason")),
+        "{handed:?}"
+    );
+    assert_eq!(harness.turn_requests().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_later_limit_stop_replaces_the_open_continuation_of_an_earlier_one() {
+    // Catches a stop at a later turn, while the thread still held the plan for an earlier stop,
+    // left with no plan: the old plan could no longer send, and it kept the new stop from planning.
+    let clock = ManualClock::starting_at(at(RESET - HOUR));
+    let mut harness = Harness::start(Options::default()).await;
+    let (scheduler, reports) = start_with_reports(&mut harness, clock.clone()).await;
+    stop_at_the_limit(&mut harness, spent()).await;
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::ThreadPaused { .. }))
+        .await;
+    reports.send(stop_report(&harness)).unwrap();
+    let earlier = next_continuation(&mut harness).await;
+    assert_eq!(earlier.turn_id, TurnId::new("turn-1".into()));
+
+    let later_turn = TurnId::new("turn-2".into());
+    let pause = PauseReason::UsageLimit {
+        turn_id: later_turn.clone(),
+        resets_at: None,
+    };
+    harness
+        .hub
+        .write(harness.thread_id.clone(), move |write| write.pause(pause))
+        .await
+        .unwrap();
+    reports
+        .send(LimitStop {
+            turn_id: later_turn.clone(),
+            ..stop_report(&harness)
+        })
+        .unwrap();
+
+    let replaced = next_continuation(&mut harness).await;
+    assert_eq!(replaced.id, earlier.id);
+    assert!(
+        matches!(replaced.state, ContinuationState::Cancelled { .. }),
+        "{replaced:?}"
+    );
+    let planned = next_continuation(&mut harness).await;
+    assert_eq!(planned.turn_id, later_turn);
+    let open = harness
+        .store
+        .call(|store| store.open_continuations())
+        .await
+        .unwrap();
+    assert_eq!(
+        open.into_iter()
+            .map(|(_, continuation)| continuation.id)
+            .collect::<Vec<_>>(),
+        [planned.id]
+    );
+    drop((scheduler, reports));
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn a_message_still_sending_at_the_reset_holds_the_continuation() {
+    // Catches a continuation queued ahead of a steered message that is still being sent, which
+    // lifts the pause before Codex has answered for that message.
+    let clock = ManualClock::starting_at(at(RESET - HOUR));
+    let mut harness = Harness::start(Options::default()).await;
+    harness.start_scheduler(clock.clone()).await;
+    harness.running_turn("a", "turn-1").await;
+    harness.send("b", "also this").await;
+    harness
+        .provider
+        .steer(harness.thread_id.clone(), crate::harness::message_id("b"))
+        .await
+        .unwrap();
+    harness.held("turn/steer", 1).await;
+    harness.control("test/rateLimits", spent()).await;
+    harness
+        .emit(
+            "turn/completed",
+            json!({ "threadId": THREAD, "turn": { "id": "turn-1", "items": [], "status": "failed",
+                    "error": { "message": "limit", "codexErrorInfo": "usageLimitExceeded" } } }),
+        )
+        .await;
+    next_continuation(&mut harness).await;
+    clock.wait_for_wake_up_at(at(RESET)).await;
+    assert_eq!(harness.message("b").await.status, MessageStatus::Submitting);
+
+    harness.control("test/rateLimits", free()).await;
+    clock.advance_to(at(RESET));
+
+    let handed = next_continuation(&mut harness).await;
+    assert!(
+        matches!(handed.state, ContinuationState::AwaitingUser { ref why } if why == "Wait for message b to finish sending"),
+        "{handed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_reset_that_finds_other_buckets_spent_waits_on_those_buckets() {
+    // Catches a re-planned wait that keeps the buckets of the first stop, so a bucket spent since
+    // then is never checked and the continuation goes while it is still spent.
+    let clock = ManualClock::starting_at(at(RESET - HOUR));
+    let mut harness = Harness::start(Options::default()).await;
+    harness.start_scheduler(clock.clone()).await;
+    stop_at_the_limit(&mut harness, spent()).await;
+    let scheduled = next_continuation(&mut harness).await;
+    assert_eq!(scheduled.waits_on.limit_ids, ["codex"]);
+    clock.wait_for_wake_up_at(at(RESET)).await;
+    let later = RESET + HOUR;
+    let both_spent = json!({
+        "codex": { "limitId": "codex", "primary": {
+            "usedPercent": 100, "windowDurationMins": 300, "resetsAt": later } },
+        "codex_model": { "limitId": "codex_model", "primary": {
+            "usedPercent": 100, "windowDurationMins": 300, "resetsAt": later } },
+    });
+    harness
+        .control(
+            "test/rateLimits",
+            json!({ "accountId": "account-1", "ordinaryUsageAllowed": false,
+                    "rateLimits": five_hour_window(100, later), "rateLimitsByLimitId": both_spent }),
+        )
+        .await;
+    clock.advance_to(at(RESET));
+
+    let rescheduled = next_continuation(&mut harness).await;
+    assert_eq!(rescheduled.state, ContinuationState::Scheduled);
+    assert_eq!(rescheduled.waits_on.limit_ids, ["codex", "codex_model"]);
+}
+
+#[tokio::test]
+async fn the_user_s_go_after_an_account_change_starts_a_fresh_count_of_unanswered_checks() {
+    // Catches the count of unanswered checks kept after the continuation went to the user, so
+    // after the user's go it reaches the user again before three checks.
+    let clock = ManualClock::starting_at(at(RESET - HOUR));
+    let mut harness = Harness::start(Options::default()).await;
+    let scheduler = harness.start_scheduler(clock.clone()).await;
+    stop_at_the_limit(&mut harness, spent()).await;
+    let scheduled = next_continuation(&mut harness).await;
+    clock.wait_for_wake_up_at(at(RESET)).await;
+    let no_answer = json!({ "accountId": "account-1", "ordinaryUsageAllowed": null,
+                            "rateLimits": five_hour_window(0, RESET + 5 * HOUR) });
+    harness.control("test/rateLimits", no_answer.clone()).await;
+    clock.advance_to(at(RESET));
+    clock.wait_for_wake_up_at(at(RESET + 300)).await;
+    harness
+        .control(
+            "test/rateLimits",
+            read("account-2", true, five_hour_window(0, RESET + 5 * HOUR)),
+        )
+        .await;
+    clock.advance_to(at(RESET + 300));
+    let handed = next_continuation(&mut harness).await;
+    assert!(
+        matches!(handed.state, ContinuationState::AwaitingUser { ref why } if why.contains("account")),
+        "{handed:?}"
+    );
+
+    harness.control("test/rateLimits", no_answer).await;
+    scheduler.schedule(scheduled.id.clone()).await.unwrap();
+    clock.wait_for_wake_up_at(at(RESET + 600)).await;
+    clock.advance_to(at(RESET + 600));
+
+    clock.wait_for_wake_up_at(at(RESET + 900)).await;
+    let id = scheduled.id.clone();
+    let (_, waiting) = harness
+        .store
+        .call(move |store| store.continuation(&id))
+        .await
+        .unwrap()
+        .expect("the continuation is stored");
+    assert_eq!(waiting.state, ContinuationState::Scheduled);
+}
+
+#[tokio::test]
+async fn an_archived_thread_s_continuation_never_fires_again() {
+    // Catches a timer armed before the thread was archived that keeps reading usage and trying to
+    // send into the archived thread every five minutes.
+    let clock = ManualClock::starting_at(at(RESET - HOUR));
+    let mut harness = Harness::start(Options::default()).await;
+    harness.start_scheduler(clock.clone()).await;
+    stop_at_the_limit(&mut harness, spent()).await;
+    let scheduled = next_continuation(&mut harness).await;
+    clock.wait_for_wake_up_at(at(RESET)).await;
+    harness
+        .hub
+        .write(harness.thread_id.clone(), |write| write.archive().map(drop))
+        .await
+        .unwrap();
+    let cancelled = next_continuation(&mut harness).await;
+    assert_eq!(cancelled.id, scheduled.id);
+    assert!(matches!(
+        cancelled.state,
+        ContinuationState::Cancelled { .. }
+    ));
+
+    harness.control("test/rateLimits", free()).await;
+    clock.advance_to(at(RESET));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let asked = clock
+        .asked
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(
+        asked.iter().all(|wake| *wake <= at(RESET)),
+        "nothing is armed after the reset: {asked:?}"
+    );
+    assert_eq!(harness.turn_requests().await.len(), 1);
 }

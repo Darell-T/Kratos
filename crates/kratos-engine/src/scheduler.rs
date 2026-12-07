@@ -15,8 +15,9 @@ use kratos_protocol::{
     AccountUsage, Allowance, Continuation, ContinuationId, ContinuationState, PauseReason,
     Provider, ThreadId, Timestamp, TurnId, UsageBucket, UsageWait, UsageWindow,
 };
-use kratos_store::StoreError;
+use kratos_store::{StoreError, ThreadWrite};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use crate::clock::Clock;
@@ -49,7 +50,7 @@ pub enum SchedulerError {
 }
 
 /// The provider's name as the plan texts spell it.
-fn display(provider: Provider) -> &'static str {
+fn provider_display_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Codex => "Codex",
         Provider::Claude => "Claude",
@@ -79,7 +80,12 @@ pub fn plan(provider: Provider, account: Option<&AccountUsage>, now: SystemTime)
         .map(|(_, window)| window.resets_at.clone())
         .collect::<Option<Vec<Timestamp>>>()
         .and_then(|resets| resets.into_iter().max_by_key(Timestamp::instant));
-    let why = why_the_user_decides(display(provider), &spent, resets_at.as_ref(), now);
+    let why = why_the_user_decides(
+        provider_display_name(provider),
+        &spent,
+        resets_at.as_ref(),
+        now,
+    );
     let state = match why {
         Some(why) => ContinuationState::AwaitingUser { why },
         None => ContinuationState::Scheduled,
@@ -254,11 +260,24 @@ struct Scheduler {
     usage: UsageTracker,
     providers: Providers,
     clock: Arc<dyn Clock>,
-    /// Checks in a row without a usable answer, by continuation.
-    unanswered: HashMap<ContinuationId, u32>,
-    /// Store failures in a row, by continuation, which set how long its next retry waits.
-    store_failures: HashMap<ContinuationId, u32>,
+    /// The pending timer of each scheduled continuation the scheduler wakes. A continuation has at
+    /// most one, and its retry counts live and die with it.
+    armed_timers: HashMap<ContinuationId, ArmedTimer>,
     due: mpsc::UnboundedSender<ContinuationId>,
+}
+
+struct ArmedTimer {
+    timer: AbortHandle,
+    retries: RetryCounts,
+}
+
+/// The failures in a row that a continuation's next check carries from its last one.
+#[derive(Clone, Copy, Debug, Default)]
+struct RetryCounts {
+    /// Checks in a row without a usable answer.
+    unanswered_checks: u32,
+    /// Store failures in a row, which set how long the next retry waits.
+    store_failures: u32,
 }
 
 /// Re-arms open continuations and recovers durable quota pauses missing their plans (L6), then
@@ -277,14 +296,11 @@ pub async fn start(
         clock: usage.clock(),
         usage,
         providers,
-        unanswered: HashMap::new(),
-        store_failures: HashMap::new(),
+        armed_timers: HashMap::new(),
         due,
     };
     for (_, continuation) in store.call(|store| store.open_continuations()).await? {
-        if continuation.state == ContinuationState::Scheduled {
-            scheduler.arm(&continuation.id, continuation.resets_at.as_ref());
-        }
+        scheduler.arm_if_scheduled(&continuation);
     }
     let mut unplanned_stops = Vec::new();
     for provider in [Provider::Codex, Provider::Claude] {
@@ -324,26 +340,79 @@ pub async fn start(
     Ok(SchedulerHandle { requests })
 }
 
+/// The write that records a stop's plan, in the thread's records as they are now, and returns the
+/// continuation it added. Records nothing when the stop no longer pauses the thread, a turn runs,
+/// or the stop already has a plan.
+fn record_stop_plan(
+    write: &mut ThreadWrite<'_>,
+    stop: &LimitStop,
+    mut continuation: Continuation,
+) -> Result<Option<Continuation>, StoreError> {
+    let thread = write.provider_thread()?;
+    let source_reset = source_pause_reset(thread.lifecycle.pause_reason().cloned(), &stop.turn_id);
+    let Some(source_reset) = source_reset else {
+        // The refresh may finish after the user changed the pause or turn.
+        return Ok(None);
+    };
+    if thread.thread.provider != stop.provider || thread.lifecycle.running_turn().is_some() {
+        return Ok(None);
+    }
+    continuation.resets_at = continuation_reset(
+        continuation.resets_at.take(),
+        !continuation.waits_on.limit_ids.is_empty(),
+        source_reset,
+    );
+    let added = write.add_continuation(continuation.clone())?;
+    Ok(added.then_some(continuation))
+}
+
 impl Scheduler {
-    fn arm(&self, id: &ContinuationId, at: Option<&Timestamp>) {
+    fn arm(&mut self, id: &ContinuationId, at: Option<&Timestamp>, retries: RetryCounts) {
         let at = at
             .map(Timestamp::instant)
             .unwrap_or_else(|| self.clock.now() + RECHECK_AFTER);
-        self.arm_at(id, at);
+        self.arm_at(id, at, retries);
     }
 
-    fn arm_at(&self, id: &ContinuationId, at: SystemTime) {
-        let (sleep, due, id) = (self.clock.sleep_until(at), self.due.clone(), id.clone());
-        tokio::spawn(async move {
+    fn arm_at(&mut self, id: &ContinuationId, at: SystemTime, retries: RetryCounts) {
+        let (sleep, due, due_id) = (self.clock.sleep_until(at), self.due.clone(), id.clone());
+        let timer = tokio::spawn(async move {
             sleep.await;
-            let _ = due.send(id);
-        });
+            let _ = due.send(due_id);
+        })
+        .abort_handle();
+        let armed = ArmedTimer { timer, retries };
+        if let Some(replaced) = self.armed_timers.insert(id.clone(), armed) {
+            replaced.timer.abort();
+        }
     }
 
-    async fn on_stop(&self, stop: LimitStop) -> Result<(), StoreError> {
+    /// Arms a fresh timer for a continuation just written, if it is scheduled, at its reset.
+    fn arm_if_scheduled(&mut self, continuation: &Continuation) {
+        if continuation.state == ContinuationState::Scheduled {
+            self.arm(
+                &continuation.id,
+                continuation.resets_at.as_ref(),
+                RetryCounts::default(),
+            );
+        }
+    }
+
+    /// Stops the continuation's timer, if it has one, and returns the retry counts it carried.
+    fn disarm_and_take_retries(&mut self, id: &ContinuationId) -> RetryCounts {
+        self.armed_timers
+            .remove(id)
+            .map(|armed| {
+                armed.timer.abort();
+                armed.retries
+            })
+            .unwrap_or_default()
+    }
+
+    async fn on_stop(&mut self, stop: LimitStop) -> Result<(), StoreError> {
         // A fresh read, so the plan rests on what the provider says now. A failed read leaves the
         // last known usage, which the plan treats as no evidence where it lacks any.
-        let _ = self.refresh(stop.provider, &stop.thread_id).await;
+        let _ = self.refresh_usage(stop.provider, &stop.thread_id).await;
         let planned = plan(
             stop.provider,
             self.usage.account(stop.provider).as_ref(),
@@ -356,36 +425,15 @@ impl Scheduler {
             resets_at: planned.resets_at,
             state: planned.state,
         };
-        let (id, resets_at, is_scheduled) = (
-            continuation.id.clone(),
-            continuation.resets_at.clone(),
-            continuation.state == ContinuationState::Scheduled,
-        );
+        let thread_id = stop.thread_id.clone();
         let added = self
             .hub
-            .write(stop.thread_id, move |write| {
-                let thread = write.provider_thread()?;
-                let source_reset =
-                    source_pause_reset(thread.lifecycle.pause_reason().cloned(), &stop.turn_id);
-                if thread.thread.provider != stop.provider
-                    || thread.lifecycle.running_turn().is_some()
-                    || source_reset.is_none()
-                    || write.open_continuation()?.is_some()
-                {
-                    // The refresh may finish after the user changed the pause or turn.
-                    return Ok(false);
-                }
-                let mut continuation = continuation;
-                continuation.resets_at = continuation_reset(
-                    continuation.resets_at.take(),
-                    !continuation.waits_on.limit_ids.is_empty(),
-                    source_reset.flatten(),
-                );
-                write.add_continuation(continuation)
+            .write(thread_id, move |write| {
+                record_stop_plan(write, &stop, continuation)
             })
             .await?;
-        if added.value && is_scheduled {
-            self.arm(&id, resets_at.as_ref());
+        if let Some(added) = added.value {
+            self.arm_if_scheduled(&added);
         }
         Ok(())
     }
@@ -393,6 +441,7 @@ impl Scheduler {
     /// A scheduled continuation's time came: ask the provider, then send, wait again, or hand the
     /// decision to the user.
     async fn on_due(&mut self, id: ContinuationId) {
+        let retries = self.disarm_and_take_retries(&id);
         let lookup = id.clone();
         let found = match self
             .store
@@ -400,7 +449,7 @@ impl Scheduler {
             .await
         {
             Ok(found) => found,
-            Err(error) => return self.retry_after_store_failure(&id, None, &error),
+            Err(error) => return self.retry_after_store_failure(&id, None, retries, &error),
         };
         let Some((thread_id, continuation)) = found else {
             return;
@@ -409,11 +458,11 @@ impl Scheduler {
             // Cancelled, sent, or back with the user since it was armed: the timer is obsolete.
             return;
         }
-        match self.resume_or_wait(&thread_id, &continuation).await {
-            Ok(()) => {
-                self.store_failures.remove(&id);
-            }
-            Err(error) => self.retry_after_store_failure(&id, Some(&thread_id), &error),
+        if let Err(error) = self
+            .resume_or_wait(&thread_id, &continuation, retries)
+            .await
+        {
+            self.retry_after_store_failure(&id, Some(&thread_id), retries, &error);
         }
     }
 
@@ -424,23 +473,30 @@ impl Scheduler {
         &mut self,
         id: &ContinuationId,
         thread_id: Option<&ThreadId>,
+        retries: RetryCounts,
         error: &StoreError,
     ) {
-        let failures = self.store_failures.entry(id.clone()).or_default();
         let wait = STORE_RETRY_BASE
-            .saturating_mul(2u32.saturating_pow(*failures))
+            .saturating_mul(2u32.saturating_pow(retries.store_failures))
             .min(RECHECK_AFTER);
-        *failures = failures.saturating_add(1);
         eprintln!(
             "cannot update continuation {id} of thread {}, trying again in {wait:?}: {error}",
             thread_id.map_or_else(|| "(not read yet)".to_owned(), ToString::to_string),
         );
-        self.arm_at(id, self.clock.now() + wait);
+        let retries = RetryCounts {
+            store_failures: retries.store_failures.saturating_add(1),
+            ..retries
+        };
+        self.arm_at(id, self.clock.now() + wait, retries);
     }
 
     /// Asks the provider for the account's usage, through a session of `thread_id` where the
     /// provider needs one.
-    async fn refresh(&self, provider: Provider, thread_id: &ThreadId) -> Result<(), ProviderError> {
+    async fn refresh_usage(
+        &self,
+        provider: Provider,
+        thread_id: &ThreadId,
+    ) -> Result<(), ProviderError> {
         self.agent(provider)?.refresh_usage(thread_id).await
     }
 
@@ -456,9 +512,10 @@ impl Scheduler {
         &mut self,
         thread_id: &ThreadId,
         continuation: &Continuation,
+        retries: RetryCounts,
     ) -> Result<(), StoreError> {
         let provider = continuation.waits_on.provider;
-        let refreshed = self.refresh(provider, thread_id).await;
+        let refreshed = self.refresh_usage(provider, thread_id).await;
         let account = self.usage.account(provider);
         let readiness = match refreshed {
             Ok(()) => may_continue(&continuation.waits_on, account.as_ref()),
@@ -467,7 +524,7 @@ impl Scheduler {
         match readiness {
             Readiness::Ready => self.send(thread_id, continuation).await,
             Readiness::StillSpent => {
-                self.wait_again(thread_id, continuation, account.as_ref())
+                self.wait_again(thread_id, continuation, account.as_ref(), retries)
                     .await
             }
             Readiness::Unanswered => {
@@ -476,10 +533,11 @@ impl Scheduler {
                     Err(missing) => missing,
                     Ok(_) => format!(
                         "{} did not say whether the account may run",
-                        display(provider)
+                        provider_display_name(provider)
                     ),
                 };
-                self.unanswered(thread_id, continuation, &why).await
+                self.unanswered(thread_id, continuation, &why, retries)
+                    .await
             }
             Readiness::AccountChanged => {
                 self.hand_to_user(thread_id, continuation, "The signed-in account changed")
@@ -493,7 +551,6 @@ impl Scheduler {
         thread_id: &ThreadId,
         continuation: &Continuation,
     ) -> Result<(), StoreError> {
-        self.forget(&continuation.id);
         let sent = match self.agent(continuation.waits_on.provider) {
             Ok(agent) => {
                 agent
@@ -507,7 +564,7 @@ impl Scheduler {
             Ok(Continued::NeedsUser(why)) => self.hand_to_user(thread_id, continuation, &why).await,
             // Nothing was queued, so trying again later reuses this continuation's id.
             Err(_) => {
-                self.arm(&continuation.id, None);
+                self.arm(&continuation.id, None, RetryCounts::default());
                 Ok(())
             }
         }
@@ -518,6 +575,7 @@ impl Scheduler {
         thread_id: &ThreadId,
         continuation: &Continuation,
         account: Option<&AccountUsage>,
+        retries: RetryCounts,
     ) -> Result<(), StoreError> {
         let planned = plan(continuation.waits_on.provider, account, self.clock.now());
         let has_reset_passed = planned
@@ -530,18 +588,22 @@ impl Scheduler {
             // to ask again.
             let why = format!(
                 "{} still reports the limit spent after its reset time",
-                display(continuation.waits_on.provider)
+                provider_display_name(continuation.waits_on.provider)
             );
-            return self.unanswered(thread_id, continuation, &why).await;
+            return self
+                .unanswered(thread_id, continuation, &why, retries)
+                .await;
         }
-        self.forget(&continuation.id);
-        let is_scheduled = planned.state == ContinuationState::Scheduled;
-        let resets_at = planned.resets_at.clone();
-        let is_open = self
-            .update(thread_id, continuation, planned.resets_at, planned.state)
-            .await?;
-        if is_open && is_scheduled {
-            self.arm(&continuation.id, resets_at.as_ref());
+        let id = continuation.id.clone();
+        let replanned = self
+            .hub
+            .write(thread_id.clone(), move |write| {
+                write.replan_continuation(&id, &planned.waits_on, planned.resets_at, planned.state)
+            })
+            .await?
+            .value;
+        if let Some(replanned) = replanned {
+            self.arm_if_scheduled(&replanned);
         }
         Ok(())
     }
@@ -551,14 +613,17 @@ impl Scheduler {
         thread_id: &ThreadId,
         continuation: &Continuation,
         why: &str,
+        retries: RetryCounts,
     ) -> Result<(), StoreError> {
-        let checks = self.unanswered.entry(continuation.id.clone()).or_default();
-        *checks += 1;
-        if *checks < MAX_UNANSWERED_CHECKS {
-            self.arm(&continuation.id, None);
+        let unanswered_checks = retries.unanswered_checks.saturating_add(1);
+        if unanswered_checks < MAX_UNANSWERED_CHECKS {
+            let retries = RetryCounts {
+                unanswered_checks,
+                store_failures: 0,
+            };
+            self.arm(&continuation.id, None, retries);
             return Ok(());
         }
-        self.forget(&continuation.id);
         self.hand_to_user(thread_id, continuation, why).await
     }
 
@@ -571,39 +636,16 @@ impl Scheduler {
         let state = ContinuationState::AwaitingUser {
             why: why.to_owned(),
         };
-        self.update(
-            thread_id,
-            continuation,
-            continuation.resets_at.clone(),
-            state,
-        )
-        .await?;
-        Ok(())
-    }
-
-    /// Writes the continuation's new state. False when it is no longer open.
-    async fn update(
-        &self,
-        thread_id: &ThreadId,
-        continuation: &Continuation,
-        resets_at: Option<Timestamp>,
-        state: ContinuationState,
-    ) -> Result<bool, StoreError> {
-        let id = continuation.id.clone();
-        let updated = self
-            .hub
+        let (id, resets_at) = (continuation.id.clone(), continuation.resets_at.clone());
+        self.hub
             .write(thread_id.clone(), move |write| {
                 write.update_continuation(&id, resets_at, state)
             })
             .await?;
-        Ok(updated.value.is_some())
+        Ok(())
     }
 
-    fn forget(&mut self, id: &ContinuationId) {
-        self.unanswered.remove(id);
-    }
-
-    async fn on_request(&self, request: Request) {
+    async fn on_request(&mut self, request: Request) {
         match request {
             Request::Schedule {
                 continuation_id,
@@ -614,7 +656,7 @@ impl Scheduler {
         }
     }
 
-    async fn schedule(&self, id: ContinuationId) -> Result<Continuation, SchedulerError> {
+    async fn schedule(&mut self, id: ContinuationId) -> Result<Continuation, SchedulerError> {
         let lookup = id.clone();
         let (thread_id, continuation) = self
             .store
@@ -633,7 +675,7 @@ impl Scheduler {
         let Some(resets_at) = continuation.resets_at.clone() else {
             return Err(SchedulerError::Conflict(format!(
                 "{} did not say when the limit resets, so there is no time to resume at",
-                display(continuation.waits_on.provider)
+                provider_display_name(continuation.waits_on.provider)
             )));
         };
         let write_id = id.clone();
@@ -645,7 +687,7 @@ impl Scheduler {
             .await?
             .value
             .ok_or_else(|| SchedulerError::Conflict("The continuation is no longer open".into()))?;
-        self.arm(&updated.id, updated.resets_at.as_ref());
+        self.arm_if_scheduled(&updated);
         Ok(updated)
     }
 }

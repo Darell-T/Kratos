@@ -69,6 +69,10 @@ fn each_store_error_has_one_request_refusal_classification() {
             Some(Refusal::Conflict),
         ),
         (
+            StoreError::ContinuationNotAtItsStop(ContinuationId::new("c".into())),
+            Some(Refusal::Conflict),
+        ),
+        (
             StoreError::TurnAlreadyRunning {
                 thread_id: ThreadId::new("t".into()),
                 running_turn: TurnId::new("turn-1".into()),

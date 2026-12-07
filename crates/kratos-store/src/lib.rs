@@ -28,6 +28,7 @@ use rusqlite::Connection;
 pub use backups::{
     Backup, BackupError, BackupId, InvalidBackupId, RestoreError, Restored, restore,
 };
+pub use continuations::ContinuationNotSendable;
 pub use data_directory::DirectoryError;
 pub use messages::{Enqueued, QueuePlace};
 pub use migrations::SCHEMA_VERSION;
@@ -162,6 +163,10 @@ pub enum StoreError {
     /// The thread is archived, so nothing may change its turns, queue, requests, or settings.
     #[error("Thread {0} is archived, so it takes no more messages")]
     ThreadArchived(ThreadId),
+    /// The continuation's thread is not paused at the usage-limit stop it carries on, so nothing
+    /// could send it there: it can be neither recorded open nor scheduled.
+    #[error("The thread is no longer paused at the usage limit; resume it yourself")]
+    ContinuationNotAtItsStop(ContinuationId),
     /// The thread already runs a turn, which must end before another starts.
     #[error("Thread {thread_id} already runs turn {running_turn}")]
     TurnAlreadyRunning {
@@ -238,6 +243,7 @@ impl StoreError {
             | StoreError::WorktreeTaken(_)
             | StoreError::InsideRemoval(_)
             | StoreError::ThreadArchived(_)
+            | StoreError::ContinuationNotAtItsStop(_)
             | StoreError::TurnAlreadyRunning { .. }
             | StoreError::TurnNotRunning { .. }
             | StoreError::ArchiveRefused { .. } => Some(Refusal::Conflict),

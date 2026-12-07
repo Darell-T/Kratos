@@ -247,7 +247,8 @@ impl ThreadWrite<'_> {
     }
 
     /// Pauses the thread's queue for `reason`. Returns false, and records nothing, when it is
-    /// already paused for the same reason.
+    /// already paused for the same reason. An open continuation of another stop is cancelled or
+    /// handed to the user in this write (see [`ThreadWrite::move_open_continuation_for_new_pause`]).
     pub fn pause(&mut self, reason: PauseReason) -> Result<bool, StoreError> {
         if self.require_active_thread()?.pause_reason.as_ref() == Some(&reason) {
             return Ok(false);
@@ -256,22 +257,26 @@ impl ThreadWrite<'_> {
             "UPDATE threads SET paused = ?1 WHERE id = ?2",
             params![to_column(&reason), self.thread_id().as_str()],
         )?;
-        self.append(ThreadEventBody::ThreadPaused { reason })?;
+        self.append(ThreadEventBody::ThreadPaused {
+            reason: reason.clone(),
+        })?;
+        self.move_open_continuation_for_new_pause(Some(&reason))?;
         Ok(true)
     }
 
     /// Lets the thread's queue run again. Returns false, and records nothing, when it was not
-    /// paused.
+    /// paused. An open continuation goes to the user in this write, because nothing pauses the
+    /// thread at its stop any more.
     pub fn resume(&mut self) -> Result<bool, StoreError> {
-        self.require_active_thread()?;
-        let changed = self.transaction.execute(
-            "UPDATE threads SET paused = NULL WHERE id = ?1 AND paused IS NOT NULL",
-            [self.thread_id().as_str()],
-        )?;
-        if changed == 0 {
+        if self.require_active_thread()?.pause_reason.is_none() {
             return Ok(false);
         }
+        self.transaction.execute(
+            "UPDATE threads SET paused = NULL WHERE id = ?1",
+            [self.thread_id().as_str()],
+        )?;
         self.append(ThreadEventBody::ThreadResumed)?;
+        self.move_open_continuation_for_new_pause(None)?;
         Ok(true)
     }
 

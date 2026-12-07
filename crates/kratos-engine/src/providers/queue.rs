@@ -5,7 +5,7 @@ use kratos_protocol::{
     ContinuationId, ContinuationState, Message, MessageId, MessageInput, MessageStatus,
     PauseReason, RequiredText, TurnId,
 };
-use kratos_store::{Enqueued, StoreError, ThreadWrite};
+use kratos_store::{ContinuationNotSendable, Enqueued, StoreError, ThreadWrite};
 use uuid::Uuid;
 
 use super::{Continued, MAX_PENDING_MESSAGES};
@@ -150,10 +150,11 @@ pub(crate) fn resume_queue(write: &mut ThreadWrite<'_>) -> Result<Result<(), Str
 
 /// The write that queues a continuation's message ahead of the waiting ones, marks the
 /// continuation sent, and lets the queue run, in one write (D39). A continuation that is no longer
-/// open sends nothing. One that would run past a message waiting on the user, or past a pause the
-/// limit did not cause, or that finds the queue full (D85), goes back to the user. Retrying with
-/// the same `continuation_id` queues nothing twice, because the store keeps one message per
-/// continuation.
+/// scheduled sends nothing. One that would run past a message still being sent or waiting on the
+/// user, that the store cannot send (see [`ContinuationNotSendable`]), or that finds the queue full
+/// (D85), goes back to the user, so a continuation never stays scheduled with nothing to wake it.
+/// Retrying with the same `continuation_id` queues nothing twice, because the store keeps one
+/// message per continuation.
 pub(crate) fn continuation_write(
     continuation_id: ContinuationId,
 ) -> impl FnOnce(&mut ThreadWrite<'_>) -> Result<Continued, StoreError> + Send + 'static {
@@ -162,8 +163,11 @@ pub(crate) fn continuation_write(
         text: RequiredText::new(CONTINUATION_TEXT).expect("the continuation text is not blank"),
     }];
     move |write| {
-        if let Some(why) = blocks_continuation(write)? {
-            return Ok(Continued::NeedsUser(why));
+        if let Some(action) = write.pending_messages()?.iter().find_map(settling_action) {
+            return Ok(Continued::NeedsUser(action));
+        }
+        if let Some(reason) = write.why_continuation_cannot_send(&continuation_id)? {
+            return Ok(continued_when_not_sendable(reason));
         }
         let sent =
             write.send_continuation(&continuation_id, &message_id, input, MAX_PENDING_MESSAGES)?;
@@ -180,14 +184,12 @@ pub(crate) fn continuation_write(
     }
 }
 
-/// Why the thread cannot take a continuation on its own, if it cannot: a message waits on the user,
-/// or the queue is paused for something the reset does not fix.
-fn blocks_continuation(write: &mut ThreadWrite<'_>) -> Result<Option<String>, StoreError> {
-    if let Some(held) = held_message(write)? {
-        return Ok(settling_action(&held));
-    }
-    Ok(match write.provider_thread()?.lifecycle.pause_reason() {
-        None | Some(PauseReason::UsageLimit { .. } | PauseReason::Unavailable { .. }) => None,
-        Some(_) => Some("The thread is paused for another reason; resume it yourself".to_owned()),
-    })
+fn continued_when_not_sendable(reason: ContinuationNotSendable) -> Continued {
+    let why = match reason {
+        ContinuationNotSendable::NotScheduled => return Continued::NotOpen,
+        ContinuationNotSendable::TurnRunning => {
+            "A turn is running in the thread; let Kratos continue once it ends"
+        }
+    };
+    Continued::NeedsUser(why.to_owned())
 }
