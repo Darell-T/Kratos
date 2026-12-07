@@ -170,7 +170,7 @@ impl Actor {
             .get_mut(thread_id)
             .expect("when_open loaded the thread above");
         match &mut thread.session {
-            Session::Open(open) => {
+            Session::Open(open) | Session::Closing { open, .. } => {
                 open.last_active = Instant::now();
                 self.serve(thread_id, waiter);
             }
@@ -319,6 +319,14 @@ impl Actor {
     /// Ends the thread's CLI while it is idle, so the next message starts one with the settings
     /// then in force. Its exit is not heard.
     pub(super) fn retire_session(&mut self, thread_id: &ThreadId) {
+        // A closing CLI is already ending, and its close task in `retiring` covers it.
+        if self
+            .threads
+            .get(thread_id)
+            .is_some_and(ThreadState::is_closing)
+        {
+            return;
+        }
         if let Some(process) =
             self.take_session(thread_id, "Claude's session closed before it started")
         {
@@ -463,17 +471,14 @@ impl Actor {
     /// Ends the thread's CLI because Kratos chose to. Its exit arrives as usual, and `reason`
     /// stands in for the exit's own text.
     pub(super) fn close_session(&mut self, thread_id: &ThreadId, reason: &str) {
-        let Some(thread) = self.threads.get_mut(thread_id) else {
-            return;
-        };
-        let Some(open) = thread.open() else {
+        let Some(claude) = self
+            .threads
+            .get_mut(thread_id)
+            .and_then(|thread| thread.begin_closing(reason))
+        else {
             return;
         };
         eprintln!("closing Claude for thread {thread_id}: {reason}");
-        let claude = open.claude.clone();
-        if let Some(open) = thread.open_mut() {
-            open.close_reason = Some(reason.to_owned());
-        }
         self.retiring.spawn(async move { claude.close().await });
     }
 }

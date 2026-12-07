@@ -322,8 +322,6 @@ pub(super) struct OpenSession {
     pub background_tasks: usize,
     pub report: Option<DueReport>,
     pub work: SessionWork,
-    /// Why Kratos is closing this process, when it chose to, in place of the exit's own text.
-    pub close_reason: Option<String>,
 }
 
 /// A turn Claude owes to report background commands that finished.
@@ -353,7 +351,6 @@ impl OpenSession {
             background_tasks: 0,
             report: None,
             work: SessionWork::default(),
-            close_reason: None,
         }
     }
 
@@ -410,6 +407,12 @@ pub(super) enum Session {
     Closed,
     Opening(OpeningSession),
     Open(Box<OpenSession>),
+    /// Kratos is closing the CLI. It takes no new message, but the work it has runs on until it
+    /// exits, and its exit reports `reason` in place of its own text.
+    Closing {
+        open: Box<OpenSession>,
+        reason: String,
+    },
 }
 
 /// A CLI process that is starting.
@@ -600,8 +603,31 @@ impl ThreadState {
         match &self.session {
             Session::Closed => false,
             Session::Opening(_) => true,
-            Session::Open(open) => open.work.is_working(),
+            Session::Open(open) | Session::Closing { open, .. } => open.work.is_working(),
         }
+    }
+
+    /// Kratos is closing the thread's CLI, so it takes no new message.
+    pub(super) fn is_closing(&self) -> bool {
+        matches!(self.session, Session::Closing { .. })
+    }
+
+    /// Marks the thread's CLI as closing because Kratos chose to, for `reason`, and returns it to
+    /// close.
+    pub(super) fn begin_closing(&mut self, reason: &str) -> Option<Claude> {
+        let open = match std::mem::replace(&mut self.session, Session::Closed) {
+            Session::Open(open) | Session::Closing { open, .. } => open,
+            other => {
+                self.session = other;
+                return None;
+            }
+        };
+        let claude = open.claude.clone();
+        self.session = Session::Closing {
+            open,
+            reason: reason.to_owned(),
+        };
+        Some(claude)
     }
 
     pub(super) fn runs_own_turn(&self) -> bool {
@@ -637,7 +663,7 @@ impl ThreadState {
                 opening.stop_waiters.push(reply);
                 None
             }
-            Session::Open(open) => open.work.join_stop(reply),
+            Session::Open(open) | Session::Closing { open, .. } => open.work.join_stop(reply),
             Session::Closed => Some(reply),
         }
     }
@@ -655,9 +681,12 @@ impl ThreadState {
         self.open().is_some_and(OpenSession::holds_background_work)
     }
 
-    /// When the open process last did anything, if it has nothing to do.
+    /// When the open process last did anything, if it has nothing to do. A closing process is
+    /// already ending.
     pub(super) fn idle_since(&self) -> Option<Instant> {
-        let open = self.open()?;
+        let Session::Open(open) = &self.session else {
+            return None;
+        };
         (!self.is_busy() && !self.holds_background_work()).then_some(open.last_active)
     }
 
@@ -665,28 +694,29 @@ impl ThreadState {
         self.turn_settings.as_ref().unwrap_or(&self.settings)
     }
 
+    /// The running CLI, open or closing.
     pub(super) fn open(&self) -> Option<&OpenSession> {
         match &self.session {
-            Session::Open(open) => Some(open),
+            Session::Open(open) | Session::Closing { open, .. } => Some(open),
             Session::Closed | Session::Opening(_) => None,
         }
     }
 
     pub(super) fn open_mut(&mut self) -> Option<&mut OpenSession> {
         match &mut self.session {
-            Session::Open(open) => Some(open),
+            Session::Open(open) | Session::Closing { open, .. } => Some(open),
             Session::Closed | Session::Opening(_) => None,
         }
     }
 
-    /// Takes the open CLI out of the thread, leaving a starting or closed one in place.
-    pub(super) fn take_open_session(&mut self) -> Option<Box<OpenSession>> {
-        if !matches!(self.session, Session::Open(_)) {
-            return None;
-        }
+    /// Takes the running CLI out of the thread, with why Kratos was closing it, leaving a starting
+    /// or closed one in place.
+    pub(super) fn take_open_session(&mut self) -> Option<(Box<OpenSession>, Option<String>)> {
+        self.open()?;
         self.epoch += 1;
         match std::mem::replace(&mut self.session, Session::Closed) {
-            Session::Open(open) => Some(open),
+            Session::Open(open) => Some((open, None)),
+            Session::Closing { open, reason } => Some((open, Some(reason))),
             Session::Closed | Session::Opening(_) => None,
         }
     }
@@ -695,7 +725,7 @@ impl ThreadState {
     pub(super) fn take_session(&mut self) -> Option<TakenSession> {
         self.epoch += 1;
         match std::mem::replace(&mut self.session, Session::Closed) {
-            Session::Open(mut open) => Some(TakenSession {
+            Session::Open(mut open) | Session::Closing { mut open, .. } => Some(TakenSession {
                 stop_waiters: open.work.finish_stop(),
                 process: TakenProcess::Open(open),
                 start_waiters: Vec::new(),

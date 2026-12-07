@@ -155,14 +155,14 @@ impl Actor {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
-        let Some(open) = thread.take_open_session() else {
+        let Some((open, close_reason)) = thread.take_open_session() else {
             return;
         };
+        let closed_by_kratos = close_reason.is_some();
         let OpenSession {
             worked,
             started,
             work,
-            close_reason,
             ..
         } = *open;
         let EndedWork {
@@ -179,6 +179,10 @@ impl Actor {
                 .failed(Instant::now(), self.settings.restart_wait, reason.clone());
         }
         if in_flight.is_empty() && run.is_none() {
+            if closed_by_kratos {
+                // Messages sent while Kratos closed the CLI waited for it to exit.
+                self.dispatch(thread_id).await;
+            }
             return;
         }
         let settling = Settling {

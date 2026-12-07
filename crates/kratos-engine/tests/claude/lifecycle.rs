@@ -4,12 +4,10 @@
 use std::time::Duration;
 
 use kratos_engine::providers::ProviderError;
-use kratos_protocol::{
-    MessageOrigin, MessageStatus, RequiredText, ThreadEventBody, ThreadSettings,
-};
+use kratos_protocol::{MessageStatus, RequiredText, ThreadEventBody, ThreadSettings};
 use serde_json::json;
 
-use crate::harness::{A, B, C, Harness, Launch, Options, WAIT, message_id, text_input};
+use crate::harness::{A, B, Harness, Launch, Options, WAIT, message_id};
 use crate::requests::{approval, response, send as ask_tool};
 
 async fn finished_turn(harness: &mut Harness) -> Launch {
@@ -166,10 +164,37 @@ async fn a_cli_closed_by_kratos_and_then_retired_leaves_no_close_reason_for_the_
 }
 
 #[tokio::test]
-async fn a_stop_whose_message_never_reached_claude_leaves_the_next_session_free_to_work() {
-    // Catches a stop that ended with the message it stopped but kept the thread stopping: a
-    // retired session then carried the stop into the next one, which denied its tools and was
-    // closed by the old stop's timer.
+async fn an_idle_cli_kratos_is_closing_takes_no_new_message_and_the_next_cli_runs_it() {
+    // Catches a message written to a CLI that Kratos is already closing, which failed it as never
+    // sent instead of waiting for the CLI to exit and starting it on the next one.
+    let limit = 128 * 1024;
+    let mut harness = Harness::start(Options {
+        max_line_bytes: limit,
+        exit_delay: Duration::from_secs(2),
+        ..Options::default()
+    })
+    .await;
+    let first = finished_turn(&mut harness).await;
+    let oversized = json!({ "type": "system", "subtype": "note", "text": "x".repeat(2 * limit) });
+    harness.emit(&first, oversized).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    harness.send(B, "B").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let waiting = harness.message(B).await.status;
+    assert!(
+        matches!(waiting, MessageStatus::Queued),
+        "B must wait for the closing CLI to exit: {waiting:?}"
+    );
+
+    let second = harness.launch(2).await;
+    harness.wait_written(&second, &[B]).await;
+}
+
+#[tokio::test]
+async fn a_stop_asked_while_kratos_closes_an_idle_cli_leaves_the_next_session_free_to_work() {
+    // Catches a stop that outlived the work it was asked for: the next session's turn then denied
+    // its tools and was closed by the old stop's timer.
     let limit = 128 * 1024;
     let mut harness = Harness::start(Options {
         max_line_bytes: limit,
@@ -183,43 +208,17 @@ async fn a_stop_whose_message_never_reached_claude_leaves_the_next_session_free_
     harness.emit(&first, oversized).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-    // Both commands wait in the actor's queue, so the stop finds B still being written.
-    let mut sent = Box::pin(harness.provider.send(
-        harness.thread_id.clone(),
-        message_id(B),
-        text_input("B"),
-        MessageOrigin::User,
-    ));
-    let mut stopped = Box::pin(harness.provider.stop(harness.thread_id.clone()));
-    let _ = tokio::time::timeout(Duration::ZERO, &mut sent).await;
-    let _ = tokio::time::timeout(Duration::ZERO, &mut stopped).await;
-    sent.await.unwrap();
-    stopped.await.unwrap();
-    harness
-        .message_becomes(B, |status| matches!(status, MessageStatus::Failed { .. }))
-        .await;
+    harness.send(B, "B").await;
     harness
         .provider
-        .set_settings(
-            harness.thread_id.clone(),
-            ThreadSettings {
-                model: RequiredText::new("claude-opus-test"),
-                ..ThreadSettings::default()
-            },
-        )
-        .await
-        .unwrap();
-    harness
-        .provider
-        .remove(harness.thread_id.clone(), message_id(B))
+        .stop(harness.thread_id.clone())
         .await
         .unwrap();
 
-    harness.send(C, "C").await;
     let second = harness.launch(2).await;
-    harness.wait_written(&second, &[C]).await;
+    harness.wait_written(&second, &[B]).await;
     harness.init(&second).await;
-    harness.accept(&second, C).await;
+    harness.accept(&second, B).await;
     ask_tool(
         &harness,
         &second,

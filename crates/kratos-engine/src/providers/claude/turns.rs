@@ -34,7 +34,7 @@ impl Actor {
         let Some(thread) = self.threads.get(thread_id) else {
             return;
         };
-        if thread.is_busy() {
+        if thread.is_busy() || thread.is_closing() {
             return;
         }
         let Some((next, place)) = self.next_to_start(thread_id).await else {
@@ -212,7 +212,7 @@ impl Actor {
         self.load(thread_id).await?;
         let thread = &self.threads[thread_id];
         let has_in_flight = thread.open().is_some_and(|open| open.work.has_in_flight());
-        if !has_in_flight || thread.is_stopping() {
+        if !has_in_flight || thread.is_stopping() || thread.is_closing() {
             return Err(ProviderError::Conflict(
                 "Only a running turn can be steered".into(),
             ));
