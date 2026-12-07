@@ -96,9 +96,9 @@ impl Actor {
             }
         };
         thread.epoch += 1;
-        let (settled_tx, settled_rx) = oneshot::channel();
+        let (connect_finished_tx, connect_finished_rx) = oneshot::channel();
         thread.session = Session::Opening(OpeningSession {
-            connect_finished: settled_rx,
+            connect_finished: connect_finished_rx,
             waiters,
             stop_waiters: Vec::new(),
         });
@@ -130,16 +130,16 @@ impl Actor {
                         initialized,
                     })
                 }),
-                settled: settled_tx,
+                connect_finished: connect_finished_tx,
             };
             if let Err(mpsc::error::SendError(Done::Opened {
                 result: Ok(connected),
-                settled,
+                connect_finished,
                 ..
             })) = done.send(completion)
             {
                 connected.claude.close().await;
-                drop(settled);
+                drop(connect_finished);
             }
         });
         Ok(())
@@ -228,7 +228,7 @@ impl Actor {
         epoch: u64,
         config: SessionConfig,
         result: Result<Box<Connected>, String>,
-        settled: oneshot::Sender<()>,
+        connect_finished: oneshot::Sender<()>,
     ) {
         let opening = self
             .threads
@@ -239,12 +239,12 @@ impl Actor {
             if let Ok(connected) = result {
                 self.retiring.spawn(async move {
                     connected.claude.close().await;
-                    drop(settled);
+                    drop(connect_finished);
                 });
             }
             return;
         };
-        drop(settled);
+        drop(connect_finished);
         match result {
             Ok(connected) => {
                 self.on_started(thread_id.clone(), epoch, config, *connected, opening)

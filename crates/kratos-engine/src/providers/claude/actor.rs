@@ -167,7 +167,7 @@ pub(super) enum Done {
         config: SessionConfig,
         /// Why the CLI did not start, when it did not.
         result: Result<Box<Connected>, String>,
-        settled: oneshot::Sender<()>,
+        connect_finished: oneshot::Sender<()>,
     },
     Sent {
         thread_id: ThreadId,
@@ -320,9 +320,9 @@ impl Actor {
                 epoch,
                 config,
                 result,
-                settled,
+                connect_finished,
             } => {
-                self.on_opened(thread_id, epoch, config, result, settled)
+                self.on_opened(thread_id, epoch, config, result, connect_finished)
                     .await
             }
             Done::Sent {
@@ -439,13 +439,13 @@ impl Actor {
         while let Ok(done) = self.completions.try_recv() {
             if let Done::Opened {
                 result: Ok(connected),
-                settled,
+                connect_finished,
                 ..
             } = done
             {
                 self.retiring.spawn(async move {
                     connected.claude.close().await;
-                    drop(settled);
+                    drop(connect_finished);
                 });
             }
         }
