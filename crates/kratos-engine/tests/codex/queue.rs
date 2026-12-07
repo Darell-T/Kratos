@@ -449,6 +449,51 @@ async fn a_stopped_turn_codex_does_not_end_closes_codex_and_ends_interrupted() {
 }
 
 #[tokio::test]
+async fn a_message_queued_behind_a_stop_codex_ignores_runs_after_the_kill() {
+    // Catches the kill after a stop timeout counting as a failed start, which paused the queue
+    // with "Codex keeps failing to start" and left the next message queued.
+    let mut harness = Harness::start(Options {
+        stop_timeout: Duration::from_millis(300),
+        ..Options::default()
+    })
+    .await;
+    harness.send("a", "first").await;
+    harness.send("b", "second").await;
+    harness.held("turn/start", 1).await;
+    harness.settle_start("turn-1", "inProgress").await;
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::TurnStarted { .. }))
+        .await;
+    let provider = harness.provider.clone();
+    let thread_id = harness.thread_id.clone();
+    let stop = tokio::spawn(async move { provider.stop(thread_id).await });
+    harness.held("turn/interrupt", 1).await;
+    stop.await.unwrap().unwrap();
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
+        .await;
+
+    let deadline = tokio::time::Instant::now() + crate::harness::WAIT;
+    let (paused, next) = loop {
+        let paused = harness.details().await.paused;
+        let next = harness.message("b").await.status;
+        if paused.is_some() || next != MessageStatus::Queued {
+            break (paused, next);
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "message b never left the queue"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        paused, None,
+        "the queue must not pause after Kratos kills a hung Codex"
+    );
+    assert_eq!(next, MessageStatus::Submitting);
+}
+
+#[tokio::test]
 async fn codex_exiting_mid_start_leaves_the_message_uncertain() {
     // Catches a start whose answer died with the process treated as refused, which would let the
     // user resend work Codex may have begun.

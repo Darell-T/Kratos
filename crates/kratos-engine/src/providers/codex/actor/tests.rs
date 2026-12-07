@@ -621,12 +621,12 @@ async fn a_finished_command_answers_without_an_actor_update() {
     let (reply, ran) = oneshot::channel();
     harness
         .actor
-        .on_command(Command::Run {
+        .on_command(Command::Deferrable(DeferrableCommand::Run {
             thread_id: harness.thread_id.clone(),
             command: vec!["echo".into(), "work".into()],
             timeout: WAIT,
             reply,
-        })
+        }))
         .await;
     harness.held("command/exec").await;
     harness.control("test/settleTurn", json!({
@@ -848,7 +848,7 @@ async fn the_idle_check_asks_a_server_found_busy_again_after_another_idle_time()
             .actor
             .servers
             .running(&key)
-            .map(|running| running.terminals)
+            .map(|running| running.terminal_check)
     };
 
     harness.actor.retire_idle(past_idle());
@@ -982,7 +982,9 @@ async fn stop_server_moves_dying_process_out_of_up_state() {
 }
 
 #[tokio::test]
-async fn stop_timeout_records_restart_failure_instead_of_clearing_backoff() {
+async fn a_stop_timeout_kill_starts_no_restart_backoff() {
+    // Catches a server Kratos killed after a stop Codex ignored being counted as a failed start,
+    // which paused the thread's queue with "Codex keeps failing to start".
     let mut harness = Harness::start().await;
     harness
         .attached_reply()
@@ -1053,8 +1055,8 @@ async fn stop_timeout_records_restart_failure_instead_of_clearing_backoff() {
         .is_some_and(|slot| slot.restarts.in_backoff());
     harness.close().await;
     assert!(
-        in_backoff,
-        "stop-timeout termination must record a restart failure and enter backoff"
+        !in_backoff,
+        "a kill after a stop timeout is not a failed start, so no restart backoff follows"
     );
 }
 
@@ -1087,29 +1089,29 @@ async fn archived_closing_refuses_deferred_commands_and_never_respawns_on_exit()
     let (skills_tx, mut skills_rx) = oneshot::channel();
     harness
         .actor
-        .on_command(Command::Skills {
+        .on_command(Command::Deferrable(DeferrableCommand::Skills {
             thread_id: harness.thread_id.clone(),
             reply: skills_tx,
-        })
+        }))
         .await;
     let (run_tx, mut run_rx) = oneshot::channel();
     harness
         .actor
-        .on_command(Command::Run {
+        .on_command(Command::Deferrable(DeferrableCommand::Run {
             thread_id: harness.thread_id.clone(),
             command: vec!["echo".into()],
             timeout: WAIT,
             reply: run_tx,
-        })
+        }))
         .await;
     let (discard_tx, mut discard_rx) = oneshot::channel();
     harness
         .actor
-        .on_command(Command::Discard {
+        .on_command(Command::Deferrable(DeferrableCommand::Discard {
             thread_id: harness.thread_id.clone(),
             message_id,
             reply: discard_tx,
-        })
+        }))
         .await;
 
     let skills_reply = skills_rx.try_recv();
@@ -1191,11 +1193,11 @@ async fn late_quiet_reply_does_not_mark_closing_server_keep_alive() {
         .close_archived(&harness.thread_id.clone(), close_tx);
     late_quiet.apply(&mut harness.actor).await;
 
-    let terminals = harness
+    let terminal_check = harness
         .actor
         .servers
         .running(&key)
-        .map(|running| running.terminals);
+        .map(|running| running.terminal_check);
     tokio::time::timeout(WAIT, close_rx)
         .await
         .unwrap()
@@ -1203,13 +1205,13 @@ async fn late_quiet_reply_does_not_mark_closing_server_keep_alive() {
         .unwrap();
     harness.close().await;
     assert_eq!(
-        terminals, None,
+        terminal_check, None,
         "a closing server cannot hold a TerminalCheck or be marked KeepAlive by a late Done::Quiet"
     );
 }
 
 #[tokio::test]
-async fn close_all_answers_closing_start_waiters() {
+async fn close_all_answers_starting_then_archived_waiters() {
     let mut harness = Harness::start().await;
     let key = harness.key();
     assert!(harness.actor.connection(&key).unwrap().is_none());
@@ -1225,7 +1227,7 @@ async fn close_all_answers_closing_start_waiters() {
     harness.close().await;
     assert!(
         matches!(answer, Ok(Ok(()))),
-        "close_all must finish pending ClosingStart and answer its waiters: {answer:?}"
+        "close_all must finish pending StartingThenArchived and answer its waiters: {answer:?}"
     );
 }
 

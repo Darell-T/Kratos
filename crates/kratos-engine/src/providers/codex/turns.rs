@@ -139,7 +139,7 @@ impl Actor {
     }
 
     async fn start_turn(&mut self, thread_id: &ThreadId, native_id: String, message: Message) {
-        let Some(codex) = self
+        let Some((codex, _)) = self
             .connection(&ServerKey::Thread(thread_id.clone()))
             .ok()
             .flatten()
@@ -357,7 +357,7 @@ impl Actor {
                 "A message from another thread runs in a turn of its own, with no more than that thread's permission".into(),
             ));
         }
-        let codex = self
+        let (codex, _) = self
             .connection(&ServerKey::Thread(thread_id.clone()))?
             .ok_or_else(|| ProviderError::Unavailable("Codex is starting".into()))?;
         let submitting = self
@@ -748,7 +748,7 @@ impl Actor {
             waiters.tell(|| Ok(()));
             return;
         };
-        let Some(codex) = self
+        let Some((codex, _)) = self
             .connection(&ServerKey::Thread(thread_id.clone()))
             .ok()
             .flatten()

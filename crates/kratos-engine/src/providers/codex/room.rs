@@ -5,10 +5,11 @@ use kratos_protocol::ThreadId;
 use serde_json::json;
 
 use super::ProviderError;
-use super::actor::{Actor, Done, Reply};
+use super::actor::{Actor, DeferrableCommand, Done, Reply};
 use super::connection::{connect_ready, launch};
 use super::servers::{
-    CloseReason, MAX_SERVERS, RequestGuard, ServerKey, ServerState, TerminalCheck,
+    CloseReason, MAX_SERVERS, OutstandingRequest, RunningServer, ServerKey, ServerState,
+    TerminalCheck,
 };
 use super::threads::ThreadLink;
 
@@ -19,18 +20,34 @@ pub(super) fn backoff_error(wait: Duration) -> ProviderError {
     ))
 }
 
+pub(super) fn archived_error() -> ProviderError {
+    ProviderError::Conflict("The thread is archived".into())
+}
+
+fn refuse_archived(deferred: Vec<DeferrableCommand>) {
+    for command in deferred {
+        command.fail(archived_error());
+    }
+}
+
 impl Actor {
-    pub(super) fn connection(&mut self, key: &ServerKey) -> Result<Option<Codex>, ProviderError> {
-        if let Some(running) = self.servers.running_mut(key) {
-            running.last_used = Instant::now();
-            return Ok(Some(running.codex.clone()));
-        }
-        if self.servers.is_closing_archived(key) {
-            return Err(ProviderError::Conflict("The thread is archived".into()));
-        }
+    /// The running server for `key` and a count of the request about to use it. `None` while it
+    /// starts, closes, or waits for room; a down server is started or put in line for room.
+    pub(super) fn connection(
+        &mut self,
+        key: &ServerKey,
+    ) -> Result<Option<(Codex, OutstandingRequest)>, ProviderError> {
         let slot = self.servers.slot(key);
-        if slot.is_live() {
-            return Ok(None);
+        match &mut slot.server {
+            ServerState::Up(running) => {
+                running.last_used = Instant::now();
+                return Ok(Some(running.codex_for_request()));
+            }
+            ServerState::StartingThenArchived { .. } | ServerState::ClosingArchived { .. } => {
+                return Err(archived_error());
+            }
+            ServerState::Starting { .. } | ServerState::Closing { .. } => return Ok(None),
+            ServerState::Down | ServerState::WaitingForRoom { .. } => {}
         }
         if let Err(wait) = slot.restarts.may_start() {
             return Err(backoff_error(wait));
@@ -43,19 +60,8 @@ impl Actor {
         Ok(None)
     }
 
-    pub(super) fn connection_with_guard(
-        &mut self,
-        key: &ServerKey,
-    ) -> Result<Option<(Codex, RequestGuard)>, ProviderError> {
-        let Some(_) = self.connection(key)? else {
-            return Ok(None);
-        };
-        Ok(self.servers.codex_with_guard(key))
-    }
-
     fn start_server(&mut self, key: &ServerKey) {
-        self.servers.advance_generation(key);
-        self.servers.slot(key).server = ServerState::Starting;
+        self.servers.begin_start(key);
         let launch = launch(&self.settings);
         self.spawn(key, async move {
             let capabilities = serde_json::from_value(json!({ "experimentalApi": true }))
@@ -90,9 +96,7 @@ impl Actor {
             let Some(key) = self.servers.next_waiting() else {
                 return;
             };
-            if !self.servers.get(&key).is_some_and(|slot| slot.is_live()) {
-                self.start_server(&key);
-            }
+            self.start_server(&key);
         }
         self.make_room_if_waited_for();
     }
@@ -109,7 +113,7 @@ impl Actor {
             .servers
             .up_by_age()
             .into_iter()
-            .find(|key| self.has_no_engine_work(key) && !self.servers.waits(key));
+            .find(|key| self.has_no_engine_work(key));
         let Some(key) = candidate else {
             return false;
         };
@@ -126,7 +130,7 @@ impl Actor {
             .get(thread_id)
             .and_then(|thread| thread.native_id().map(str::to_owned));
         let (Some((codex, pending_request)), Some(native_id)) =
-            (self.servers.codex_with_guard(&key), native_id)
+            (self.servers.codex_for_request(&key), native_id)
         else {
             let _ = reply.send(Ok(false));
             return;
@@ -156,38 +160,36 @@ impl Actor {
     /// thread's folder. Nothing starts it again: the store refuses an archived thread's messages.
     pub(super) fn close_archived(&mut self, thread_id: &ThreadId, reply: Reply<()>) {
         let key = ServerKey::Thread(thread_id.clone());
-        self.servers.cancel_wait(&key);
         let Some(slot) = self.servers.get_mut(&key) else {
             let _ = reply.send(Ok(()));
             return;
         };
-        for deferred in std::mem::take(&mut slot.deferred) {
-            deferred.fail(ProviderError::Conflict("The thread is archived".into()));
-        }
-        let closing = match &mut slot.server {
-            ServerState::Starting => {
-                slot.server = ServerState::ClosingStart(vec![reply]);
-                return;
-            }
-            ServerState::ClosingStart(waiters) => {
-                waiters.push(reply);
-                return;
-            }
-            ServerState::Closing { codex, reason } => {
-                *reason = CloseReason::Archived;
-                Some(codex.clone())
-            }
-            ServerState::Up(running) => {
-                let codex = running.codex.clone();
-                slot.server = ServerState::Closing {
-                    codex: codex.clone(),
-                    reason: CloseReason::Archived,
+        let (refused, closing) = match std::mem::replace(&mut slot.server, ServerState::Down) {
+            ServerState::Starting { deferred } => {
+                refuse_archived(deferred);
+                slot.server = ServerState::StartingThenArchived {
+                    waiters: vec![reply],
                 };
-                Some(codex)
+                return;
             }
-            ServerState::Down => None,
+            ServerState::StartingThenArchived { mut waiters } => {
+                waiters.push(reply);
+                slot.server = ServerState::StartingThenArchived { waiters };
+                return;
+            }
+            ServerState::Up(RunningServer { codex, .. })
+            | ServerState::ClosingArchived { codex } => (Vec::new(), Some(codex)),
+            ServerState::Closing {
+                codex, deferred, ..
+            } => (deferred, Some(codex)),
+            ServerState::WaitingForRoom { deferred, .. } => (deferred, None),
+            ServerState::Down => (Vec::new(), None),
         };
+        refuse_archived(refused);
         if let Some(codex) = closing {
+            slot.server = ServerState::ClosingArchived {
+                codex: codex.clone(),
+            };
             tokio::spawn(async move {
                 codex.close().await;
                 let _ = reply.send(Ok(()));
@@ -218,8 +220,8 @@ impl Actor {
     fn has_no_engine_work(&self, key: &ServerKey) -> bool {
         let quiet_slot = self
             .servers
-            .get(key)
-            .is_some_and(|slot| !slot.has_pending_requests());
+            .running(key)
+            .is_some_and(|running| !running.has_outstanding_requests());
         let ServerKey::Thread(thread_id) = key else {
             return quiet_slot;
         };
@@ -245,7 +247,7 @@ impl Actor {
         let Some(running) = self.servers.running_mut(key) else {
             return;
         };
-        running.terminals = TerminalCheck::Asking;
+        running.terminal_check = TerminalCheck::Asking;
         let codex = running.codex.clone();
         self.spawn(key, async move {
             let quiet = match native_id {
@@ -285,7 +287,7 @@ impl Actor {
             return;
         }
         if let Some(running) = self.servers.running_mut(&key) {
-            running.terminals = if quiet {
+            running.terminal_check = if quiet {
                 TerminalCheck::NotAsked
             } else {
                 TerminalCheck::KeepAlive

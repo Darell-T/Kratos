@@ -10,7 +10,7 @@ use kratos_protocol::{
 };
 use kratos_store::{Enqueued, QueuePlace};
 
-use super::actor::{Actor, DeferredCommand, Done, Reply};
+use super::actor::{Actor, DeferrableCommand, Done, Reply};
 use super::servers::ServerKey;
 use super::threads::ThreadLink;
 use super::turns::read_history;
@@ -110,12 +110,12 @@ impl Actor {
                     discards.push((message_id, reply));
                 } else {
                     let key = ServerKey::Thread(thread_id.clone());
-                    let deferred = DeferredCommand::Discard {
+                    let command = DeferrableCommand::Discard {
                         thread_id,
                         message_id,
                         reply,
                     };
-                    self.servers.slot(&key).deferred.push(deferred);
+                    self.servers.defer(&key, command);
                 }
                 return;
             }
@@ -125,7 +125,7 @@ impl Actor {
             }
         };
         let key = ServerKey::Thread(thread_id.clone());
-        let Some((codex, pending_request)) = self.servers.codex_with_guard(&key) else {
+        let Some((codex, pending_request)) = self.servers.codex_for_request(&key) else {
             let _ = reply.send(Err(ProviderError::Unavailable(
                 "Codex is not running".into(),
             )));

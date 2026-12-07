@@ -4,19 +4,19 @@
 use kratos_codex_client::{Codex, RequestError, methods, types};
 use kratos_protocol::Provider;
 
-use super::actor::{Actor, DeferredCommand, Done, Reply};
-use super::servers::{RequestGuard, ServerKey};
+use super::actor::{Actor, DeferrableCommand, Done, Reply};
+use super::servers::{OutstandingRequest, ServerKey};
 use super::{ProviderError, wire};
 
 impl Actor {
     pub(super) fn read_account(&self, key: &ServerKey) {
-        let Some((codex, account_guard)) = self.servers.codex_with_guard(key) else {
+        let Some((codex, account_request)) = self.servers.codex_for_request(key) else {
             return;
         };
-        let usage_guard = account_guard.clone();
+        let usage_request = account_request.clone();
         let reader = codex.clone();
         self.spawn(key, async move {
-            let _guard = account_guard;
+            let _outstanding = account_request;
             let plan = match reader
                 .request::<methods::AccountRead>(&types::GetAccountParams::default())
                 .await
@@ -26,26 +26,25 @@ impl Actor {
             };
             Done::Account { plan }
         });
-        self.read_usage(key, codex, usage_guard, None);
+        self.read_usage(key, codex, usage_request, None);
     }
 
     pub(super) fn refresh_usage(&mut self, reply: Reply<()>) {
-        if let Some((key, codex, guard)) = self.servers.any_up() {
+        if let Some((key, codex, request)) = self.servers.any_up() {
             if let Some(running) = self.servers.running_mut(&key) {
                 running.last_used = std::time::Instant::now();
             }
-            self.read_usage(&key, codex, guard, Some(reply));
+            self.read_usage(&key, codex, request, Some(reply));
             return;
         }
-        match self.connection_with_guard(&ServerKey::Account) {
-            Ok(Some((codex, guard))) => {
-                self.read_usage(&ServerKey::Account, codex, guard, Some(reply));
+        match self.connection(&ServerKey::Account) {
+            Ok(Some((codex, request))) => {
+                self.read_usage(&ServerKey::Account, codex, request, Some(reply));
             }
-            Ok(None) => self
-                .servers
-                .slot(&ServerKey::Account)
-                .deferred
-                .push(DeferredCommand::RefreshUsage { reply }),
+            Ok(None) => self.servers.defer(
+                &ServerKey::Account,
+                DeferrableCommand::RefreshUsage { reply },
+            ),
             Err(error) => drop(reply.send(Err(error))),
         }
     }
@@ -55,7 +54,7 @@ impl Actor {
         &self,
         key: &ServerKey,
         codex: Codex,
-        pending_request: RequestGuard,
+        pending_request: OutstandingRequest,
         reply: Option<Reply<()>>,
     ) {
         let tracker_generation = self.usage.generation(Provider::Codex);

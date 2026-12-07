@@ -46,11 +46,6 @@ pub(super) enum Command {
         message_id: MessageId,
         reply: Reply<Message>,
     },
-    Discard {
-        thread_id: ThreadId,
-        message_id: MessageId,
-        reply: Reply<Message>,
-    },
     Stop {
         thread_id: ThreadId,
         reply: Reply<()>,
@@ -93,19 +88,7 @@ pub(super) enum Command {
         limit: Option<AccessLimit>,
         reply: Reply<QuestionOutcome>,
     },
-    Skills {
-        thread_id: ThreadId,
-        reply: Reply<Vec<Skill>>,
-    },
-    Run {
-        thread_id: ThreadId,
-        command: Vec<String>,
-        timeout: Duration,
-        reply: Reply<CommandResult>,
-    },
-    RefreshUsage {
-        reply: Reply<()>,
-    },
+    Deferrable(DeferrableCommand),
     Continue {
         thread_id: ThreadId,
         continuation_id: ContinuationId,
@@ -116,7 +99,8 @@ pub(super) enum Command {
     },
 }
 
-pub(super) enum DeferredCommand {
+/// A command that waits in its server's slot while the server starts, closes, or waits for room.
+pub(super) enum DeferrableCommand {
     Discard {
         thread_id: ThreadId,
         message_id: MessageId,
@@ -137,40 +121,13 @@ pub(super) enum DeferredCommand {
     },
 }
 
-impl DeferredCommand {
+impl DeferrableCommand {
     pub(super) fn fail(self, error: ProviderError) {
         match self {
             Self::Discard { reply, .. } => drop(reply.send(Err(error))),
             Self::RefreshUsage { reply } => drop(reply.send(Err(error))),
             Self::Skills { reply, .. } => drop(reply.send(Err(error))),
             Self::Run { reply, .. } => drop(reply.send(Err(error))),
-        }
-    }
-
-    pub(super) fn into_command(self) -> Command {
-        match self {
-            Self::Discard {
-                thread_id,
-                message_id,
-                reply,
-            } => Command::Discard {
-                thread_id,
-                message_id,
-                reply,
-            },
-            Self::RefreshUsage { reply } => Command::RefreshUsage { reply },
-            Self::Skills { thread_id, reply } => Command::Skills { thread_id, reply },
-            Self::Run {
-                thread_id,
-                command,
-                timeout,
-                reply,
-            } => Command::Run {
-                thread_id,
-                command,
-                timeout,
-                reply,
-            },
         }
     }
 }

@@ -1,14 +1,16 @@
 //! One unloaded Codex 0.166 app-server on Windows used a 78 MB working set. Loaded threads can use more.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kratos_codex_client::Codex;
 use kratos_protocol::ThreadId;
 
-use super::actor::{DeferredCommand, Reply};
+use super::ProviderError;
+use super::actor::{DeferrableCommand, Reply};
 use super::connection::Restarts;
+use super::room::archived_error;
 
 pub(super) const MAX_SERVERS: usize = 8;
 pub(super) const THREAD_IDLE_CLOSE: Duration = Duration::from_secs(30 * 60);
@@ -29,10 +31,11 @@ impl ServerKey {
     }
 }
 
+/// Why Kratos closes a server that the thread may still use. An archived thread's server closes
+/// in [`ServerState::ClosingArchived`] instead, since nothing may start it again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CloseReason {
     Idle,
-    Archived,
     StopTimeout,
     WriteFailed,
 }
@@ -44,15 +47,16 @@ pub(super) enum TerminalCheck {
     KeepAlive,
 }
 
+/// Counts one request sent to a running server, so the idle sweep does not close it mid-request.
 #[derive(Clone)]
-pub(super) struct RequestGuard {
+pub(super) struct OutstandingRequest {
     _token: Arc<()>,
 }
 
 pub(super) struct RunningServer {
     pub codex: Codex,
     pub last_used: Instant,
-    pub terminals: TerminalCheck,
+    pub terminal_check: TerminalCheck,
     outstanding: Arc<()>,
 }
 
@@ -61,15 +65,16 @@ impl RunningServer {
         Self {
             codex,
             last_used: Instant::now(),
-            terminals: TerminalCheck::NotAsked,
+            terminal_check: TerminalCheck::NotAsked,
             outstanding: Arc::new(()),
         }
     }
 
-    pub(super) fn request_guard(&self) -> RequestGuard {
-        RequestGuard {
+    pub(super) fn codex_for_request(&self) -> (Codex, OutstandingRequest) {
+        let request = OutstandingRequest {
             _token: self.outstanding.clone(),
-        }
+        };
+        (self.codex.clone(), request)
     }
 
     pub(super) fn has_outstanding_requests(&self) -> bool {
@@ -77,19 +82,38 @@ impl RunningServer {
     }
 }
 
+/// `deferred` holds the commands that wait for the server to be up. Only a state that leads to
+/// `Up` holds them; an archived thread's server refuses them.
 pub(super) enum ServerState {
     Down,
-    Starting,
-    ClosingStart(Vec<Reply<()>>),
+    /// Down while [`MAX_SERVERS`] run. `place` orders the slots that wait, oldest first.
+    WaitingForRoom {
+        place: u64,
+        deferred: Vec<DeferrableCommand>,
+    },
+    Starting {
+        deferred: Vec<DeferrableCommand>,
+    },
+    /// The thread was archived while its server started. The server closes once it connects,
+    /// and then `waiters` are answered.
+    StartingThenArchived {
+        waiters: Vec<Reply<()>>,
+    },
     Up(RunningServer),
-    Closing { codex: Codex, reason: CloseReason },
+    Closing {
+        codex: Codex,
+        reason: CloseReason,
+        deferred: Vec<DeferrableCommand>,
+    },
+    ClosingArchived {
+        codex: Codex,
+    },
 }
 
 pub(super) struct Slot {
     pub server: ServerState,
     pub generation: u64,
     pub restarts: Restarts,
-    pub deferred: Vec<DeferredCommand>,
 }
 
 impl Slot {
@@ -98,30 +122,13 @@ impl Slot {
             server: ServerState::Down,
             generation: 0,
             restarts: Restarts::default(),
-            deferred: Vec::new(),
         }
     }
 
-    pub(super) fn has_pending_requests(&self) -> bool {
-        !self.deferred.is_empty()
-            || matches!(
-                &self.server,
-                ServerState::Up(running) if running.has_outstanding_requests()
-            )
-    }
-
     pub(super) fn is_live(&self) -> bool {
-        !matches!(self.server, ServerState::Down)
-    }
-
-    pub(super) fn is_closing_archived(&self) -> bool {
-        matches!(
+        !matches!(
             self.server,
-            ServerState::ClosingStart(_)
-                | ServerState::Closing {
-                    reason: CloseReason::Archived,
-                    ..
-                }
+            ServerState::Down | ServerState::WaitingForRoom { .. }
         )
     }
 }
@@ -130,34 +137,74 @@ impl Slot {
 pub(super) struct Servers {
     slots: HashMap<ServerKey, Slot>,
     last_generation: u64,
-    waiting: VecDeque<ServerKey>,
+    last_waiting_place: u64,
 }
 
 impl Servers {
+    pub(super) fn next_waiting_place(&mut self) -> u64 {
+        self.last_waiting_place += 1;
+        self.last_waiting_place
+    }
+
+    /// Puts a down server in line for room to start.
     pub(super) fn wait(&mut self, key: &ServerKey) {
-        if !self.waiting.contains(key) {
-            self.waiting.push_back(key.clone());
+        let place = self.next_waiting_place();
+        let slot = self.slot(key);
+        if matches!(slot.server, ServerState::Down) {
+            slot.server = ServerState::WaitingForRoom {
+                place,
+                deferred: Vec::new(),
+            };
         }
     }
 
-    pub(super) fn next_waiting(&mut self) -> Option<ServerKey> {
-        self.waiting.pop_front()
+    pub(super) fn next_waiting(&self) -> Option<ServerKey> {
+        self.slots
+            .iter()
+            .filter_map(|(key, slot)| match slot.server {
+                ServerState::WaitingForRoom { place, .. } => Some((place, key)),
+                _ => None,
+            })
+            .min_by_key(|(place, _)| *place)
+            .map(|(_, key)| key.clone())
     }
 
     pub(super) fn anyone_waits(&self) -> bool {
-        !self.waiting.is_empty()
+        self.slots
+            .values()
+            .any(|slot| matches!(slot.server, ServerState::WaitingForRoom { .. }))
     }
 
     pub(super) fn waits(&self, key: &ServerKey) -> bool {
-        self.waiting.contains(key)
+        self.slots
+            .get(key)
+            .is_some_and(|slot| matches!(slot.server, ServerState::WaitingForRoom { .. }))
     }
 
-    pub(super) fn cancel_wait(&mut self, key: &ServerKey) {
-        self.waiting.retain(|queued| queued != key);
+    /// Holds `command` until the server is up. An archived thread's server refuses it.
+    pub(super) fn defer(&mut self, key: &ServerKey, command: DeferrableCommand) {
+        match &mut self.slot(key).server {
+            ServerState::WaitingForRoom { deferred, .. }
+            | ServerState::Starting { deferred }
+            | ServerState::Closing { deferred, .. } => deferred.push(command),
+            ServerState::StartingThenArchived { .. } | ServerState::ClosingArchived { .. } => {
+                command.fail(archived_error());
+            }
+            ServerState::Down | ServerState::Up(_) => {
+                command.fail(ProviderError::Unavailable("Codex is not running".into()));
+            }
+        }
     }
 
-    pub(super) fn clear_waiting(&mut self) {
-        self.waiting.clear();
+    /// Marks the server starting, keeping the commands that waited for room.
+    pub(super) fn begin_start(&mut self, key: &ServerKey) {
+        self.advance_generation(key);
+        let slot = self.slot(key);
+        let deferred = match &mut slot.server {
+            ServerState::WaitingForRoom { deferred, .. } => std::mem::take(deferred),
+            _ => Vec::new(),
+        };
+        slot.server = ServerState::Starting { deferred };
     }
 
     pub(super) fn slot(&mut self, key: &ServerKey) -> &mut Slot {
@@ -175,36 +222,28 @@ impl Servers {
     pub(super) fn running(&self, key: &ServerKey) -> Option<&RunningServer> {
         match &self.slots.get(key)?.server {
             ServerState::Up(running) => Some(running),
-            ServerState::Down
-            | ServerState::Starting
-            | ServerState::ClosingStart(_)
-            | ServerState::Closing { .. } => None,
+            _ => None,
         }
     }
 
     pub(super) fn running_mut(&mut self, key: &ServerKey) -> Option<&mut RunningServer> {
         match &mut self.slots.get_mut(key)?.server {
             ServerState::Up(running) => Some(running),
-            ServerState::Down
-            | ServerState::Starting
-            | ServerState::ClosingStart(_)
-            | ServerState::Closing { .. } => None,
-        }
-    }
-
-    pub(super) fn is_closing_archived(&self, key: &ServerKey) -> bool {
-        self.slots.get(key).is_some_and(Slot::is_closing_archived)
-    }
-
-    pub(super) fn take_closing_start(&mut self, key: &ServerKey) -> Option<Vec<Reply<()>>> {
-        let slot = self.slots.get_mut(key)?;
-        if !matches!(slot.server, ServerState::ClosingStart(_)) {
-            return None;
-        }
-        match std::mem::replace(&mut slot.server, ServerState::Down) {
-            ServerState::ClosingStart(waiters) => Some(waiters),
             _ => None,
         }
+    }
+
+    pub(super) fn take_starting_then_archived(
+        &mut self,
+        key: &ServerKey,
+    ) -> Option<Vec<Reply<()>>> {
+        let slot = self.slots.get_mut(key)?;
+        let ServerState::StartingThenArchived { waiters } = &mut slot.server else {
+            return None;
+        };
+        let waiters = std::mem::take(waiters);
+        slot.server = ServerState::Down;
+        Some(waiters)
     }
 
     pub(super) fn generation(&self, key: &ServerKey) -> u64 {
@@ -221,15 +260,14 @@ impl Servers {
         self.running(key).map(|running| running.codex.clone())
     }
 
-    pub(super) fn codex_with_guard(&self, key: &ServerKey) -> Option<(Codex, RequestGuard)> {
-        self.running(key)
-            .map(|running| (running.codex.clone(), running.request_guard()))
+    pub(super) fn codex_for_request(&self, key: &ServerKey) -> Option<(Codex, OutstandingRequest)> {
+        self.running(key).map(RunningServer::codex_for_request)
     }
 
-    pub(super) fn any_up(&self) -> Option<(ServerKey, Codex, RequestGuard)> {
+    pub(super) fn any_up(&self) -> Option<(ServerKey, Codex, OutstandingRequest)> {
         let up = |key: &ServerKey| {
-            self.codex_with_guard(key)
-                .map(|(codex, guard)| (key.clone(), codex, guard))
+            self.codex_for_request(key)
+                .map(|(codex, request)| (key.clone(), codex, request))
         };
         up(&ServerKey::Account).or_else(|| self.slots.keys().find_map(up))
     }
@@ -239,6 +277,7 @@ impl Servers {
         self.slot(key).server = ServerState::Closing {
             codex: codex.clone(),
             reason,
+            deferred: Vec::new(),
         };
         Some(codex)
     }
@@ -254,9 +293,9 @@ impl Servers {
     pub(super) fn recheck_busy(&mut self) {
         for slot in self.slots.values_mut() {
             if let ServerState::Up(running) = &mut slot.server
-                && running.terminals == TerminalCheck::KeepAlive
+                && running.terminal_check == TerminalCheck::KeepAlive
             {
-                running.terminals = TerminalCheck::NotAsked;
+                running.terminal_check = TerminalCheck::NotAsked;
             }
         }
     }
@@ -264,10 +303,10 @@ impl Servers {
     pub(super) fn recheck_busy_unused(&mut self, now: Instant) {
         for (key, slot) in &mut self.slots {
             if let ServerState::Up(running) = &mut slot.server
-                && running.terminals == TerminalCheck::KeepAlive
+                && running.terminal_check == TerminalCheck::KeepAlive
                 && now.duration_since(running.last_used) >= key.idle_close()
             {
-                running.terminals = TerminalCheck::NotAsked;
+                running.terminal_check = TerminalCheck::NotAsked;
             }
         }
     }
@@ -277,7 +316,7 @@ impl Servers {
             .slots
             .iter()
             .filter_map(|(key, slot)| match &slot.server {
-                ServerState::Up(running) if running.terminals == TerminalCheck::NotAsked => {
+                ServerState::Up(running) if running.terminal_check == TerminalCheck::NotAsked => {
                     Some((key, running.last_used))
                 }
                 _ => None,
@@ -289,9 +328,7 @@ impl Servers {
 
     pub(super) fn forget_if_unused(&mut self, key: &ServerKey) {
         let unused = self.slots.get(key).is_some_and(|slot| {
-            matches!(slot.server, ServerState::Down)
-                && slot.deferred.is_empty()
-                && !slot.restarts.in_backoff()
+            matches!(slot.server, ServerState::Down) && !slot.restarts.in_backoff()
         });
         if unused {
             self.slots.remove(key);

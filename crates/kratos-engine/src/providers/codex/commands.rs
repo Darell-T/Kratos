@@ -9,7 +9,7 @@ use kratos_codex_client::{Codex, methods, types};
 use kratos_protocol::{CommandResult, Skill, ThreadId};
 use serde_json::json;
 
-use super::actor::{Actor, Command, DeferredCommand, Reply};
+use super::actor::{Actor, Command, DeferrableCommand, Reply};
 use super::profiles::{NpmCache, Profile};
 use super::servers::ServerKey;
 use super::{ProviderError, wire};
@@ -55,11 +55,6 @@ impl Actor {
                 let _ = reply.send(retried);
                 self.dispatch(&thread_id).await;
             }
-            Command::Discard {
-                thread_id,
-                message_id,
-                reply,
-            } => self.discard(thread_id, message_id, reply).await,
             Command::Stop { thread_id, reply } => self.stop(&thread_id, reply).await,
             Command::Resume { thread_id, reply } => {
                 let resumed = self.resume(&thread_id).await;
@@ -101,14 +96,7 @@ impl Actor {
                 let answered = self.answer(question_id, answers, limit).await;
                 let _ = reply.send(answered);
             }
-            Command::Skills { thread_id, reply } => self.skills(thread_id, reply).await,
-            Command::Run {
-                thread_id,
-                command,
-                timeout,
-                reply,
-            } => self.run_command(thread_id, command, timeout, reply).await,
-            Command::RefreshUsage { reply } => self.refresh_usage(reply),
+            Command::Deferrable(command) => self.on_deferrable(command).await,
             Command::Continue {
                 thread_id,
                 continuation_id,
@@ -126,17 +114,35 @@ impl Actor {
         }
     }
 
+    pub(super) async fn on_deferrable(&mut self, command: DeferrableCommand) {
+        match command {
+            DeferrableCommand::Discard {
+                thread_id,
+                message_id,
+                reply,
+            } => self.discard(thread_id, message_id, reply).await,
+            DeferrableCommand::Skills { thread_id, reply } => self.skills(thread_id, reply).await,
+            DeferrableCommand::Run {
+                thread_id,
+                command,
+                timeout,
+                reply,
+            } => self.run_command(thread_id, command, timeout, reply).await,
+            DeferrableCommand::RefreshUsage { reply } => self.refresh_usage(reply),
+        }
+    }
+
     async fn skills(&mut self, thread_id: ThreadId, reply: Reply<Vec<Skill>>) {
         if let Err(error) = self.load(&thread_id).await {
             let _ = reply.send(Err(error));
             return;
         }
         let key = ServerKey::Thread(thread_id.clone());
-        let (codex, pending_request) = match self.connection_with_guard(&key) {
+        let (codex, pending_request) = match self.connection(&key) {
             Ok(Some(connected)) => connected,
             Ok(None) => {
-                let deferred = DeferredCommand::Skills { thread_id, reply };
-                self.servers.slot(&key).deferred.push(deferred);
+                let command = DeferrableCommand::Skills { thread_id, reply };
+                self.servers.defer(&key, command);
                 return;
             }
             Err(error) => {
@@ -166,16 +172,16 @@ impl Actor {
             return;
         }
         let key = ServerKey::Thread(thread_id.clone());
-        let (codex, pending_request) = match self.connection_with_guard(&key) {
+        let (codex, pending_request) = match self.connection(&key) {
             Ok(Some(connected)) => connected,
             Ok(None) => {
-                let deferred = DeferredCommand::Run {
+                let command = DeferrableCommand::Run {
                     thread_id,
                     command,
                     timeout,
                     reply,
                 };
-                self.servers.slot(&key).deferred.push(deferred);
+                self.servers.defer(&key, command);
                 return;
             }
             Err(error) => {

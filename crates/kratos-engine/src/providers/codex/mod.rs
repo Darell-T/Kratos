@@ -174,10 +174,12 @@ impl CodexProvider {
         thread_id: ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
-        self.ask(|reply| actor::Command::Discard {
-            thread_id,
-            message_id,
-            reply,
+        self.ask(|reply| {
+            actor::Command::Deferrable(actor::DeferrableCommand::Discard {
+                thread_id,
+                message_id,
+                reply,
+            })
         })
         .await
     }
@@ -269,8 +271,10 @@ impl CodexProvider {
 
     /// The skills Codex reports for the thread's folder (D97, L11).
     pub async fn skills(&self, thread_id: ThreadId) -> Result<Vec<Skill>, ProviderError> {
-        self.ask(|reply| actor::Command::Skills { thread_id, reply })
-            .await
+        self.ask(|reply| {
+            actor::Command::Deferrable(actor::DeferrableCommand::Skills { thread_id, reply })
+        })
+        .await
     }
 
     /// Runs `command` in the thread's folder inside the sandbox of the thread's permission, through
@@ -281,19 +285,23 @@ impl CodexProvider {
         command: Vec<String>,
         timeout: Duration,
     ) -> Result<CommandResult, ProviderError> {
-        self.ask(|reply| actor::Command::Run {
-            thread_id,
-            command,
-            timeout,
-            reply,
+        self.ask(|reply| {
+            actor::Command::Deferrable(actor::DeferrableCommand::Run {
+                thread_id,
+                command,
+                timeout,
+                reply,
+            })
         })
         .await
     }
 
     /// Asks Codex for the account's usage now, for the scheduler (D38).
     pub async fn refresh_usage(&self) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::RefreshUsage { reply })
-            .await
+        self.ask(|reply| {
+            actor::Command::Deferrable(actor::DeferrableCommand::RefreshUsage { reply })
+        })
+        .await
     }
 
     /// Queues a continuation's message ahead of the thread's waiting messages and lets the queue
