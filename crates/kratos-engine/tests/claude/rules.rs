@@ -88,7 +88,7 @@ async fn a_failed_event_write_closes_claude_and_refuses_new_work() {
 #[tokio::test]
 async fn a_parked_provider_refuses_remove_discard_decide_answer_and_update_without_writing_to_the_store()
  {
-    let mut harness = Harness::start(Options::default()).await;
+    let harness = Harness::start(Options::default()).await;
     let first = harness.begin(A, 1).await;
     harness.send(B, "B").await;
     harness
@@ -188,7 +188,6 @@ async fn a_parked_provider_refuses_remove_discard_decide_answer_and_update_witho
         matches!(&updated, Err(ProviderError::Unavailable(reason)) if reason.contains("could not record")),
         "update_cli must be refused once parked: {updated:?}"
     );
-    let _ = &mut harness;
 }
 
 /// Sends message A, kills the CLI that took it before it began a turn, and retries the message

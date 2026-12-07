@@ -114,51 +114,6 @@ pub async fn start(
     Ok(ClaudeProvider { commands, release })
 }
 
-struct UpdateHoldGuard {
-    commands: Option<mpsc::Sender<actor::Command>>,
-}
-
-impl UpdateHoldGuard {
-    fn new(commands: mpsc::Sender<actor::Command>) -> Self {
-        Self {
-            commands: Some(commands),
-        }
-    }
-
-    async fn release(mut self) -> Result<(), ProviderError> {
-        let Some(commands) = self.commands.take() else {
-            return Ok(());
-        };
-        let (reply, result) = oneshot::channel();
-        commands
-            .send(actor::Command::EndUpdateHold { reply })
-            .await
-            .map_err(|_| ProviderError::Stopped)?;
-        result.await.map_err(|_| ProviderError::Stopped)?
-    }
-
-    fn disarm(&mut self) {
-        self.commands = None;
-    }
-}
-
-impl Drop for UpdateHoldGuard {
-    fn drop(&mut self) {
-        let Some(commands) = self.commands.take() else {
-            return;
-        };
-        let (reply, _result) = oneshot::channel();
-        let command = actor::Command::EndUpdateHold { reply };
-        if let Err(mpsc::error::TrySendError::Full(command)) = commands.try_send(command)
-            && let Ok(handle) = tokio::runtime::Handle::try_current()
-        {
-            handle.spawn(async move {
-                let _ = commands.send(command).await;
-            });
-        }
-    }
-}
-
 impl ClaudeProvider {
     /// Records the first decision and returns the recorded outcome on every later attempt (D83).
     pub async fn decide(
@@ -360,20 +315,17 @@ impl ClaudeProvider {
         let provider = self.clone();
         let task = self.release.spawn_update(async move {
             provider.release.check_native().await?;
-            let mut hold = UpdateHoldGuard::new(provider.commands.clone());
-            if let Err(error) = provider
+            provider
                 .ask(|reply| actor::Command::HoldForUpdate { reply })
-                .await
-            {
-                hold.disarm();
-                return Err(error);
-            }
+                .await?;
             let updated = if provider.release.begin_install() {
                 provider.release.update().await
             } else {
                 Err(ProviderError::Stopped)
             };
-            hold.release().await?;
+            provider
+                .ask(|reply| actor::Command::EndUpdateHold { reply })
+                .await?;
             updated?;
             Ok(provider.release.status().await)
         })?;

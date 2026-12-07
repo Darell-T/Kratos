@@ -246,7 +246,7 @@ impl Actor {
                     .await;
             }
             TranscriptWork::Settle(settling) => {
-                if self.running().is_err() {
+                if self.refuse_if_parked().is_err() {
                     return;
                 }
                 // A transcript that cannot be read proves nothing, so every message is unknown.

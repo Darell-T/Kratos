@@ -26,7 +26,7 @@ impl Actor {
         input: Vec<MessageInput>,
         origin: MessageOrigin,
     ) -> Result<Sent, ProviderError> {
-        self.running()?;
+        self.refuse_if_parked()?;
         self.load(thread_id).await?;
         let enqueued = self
             .write(thread_id, move |write| {
@@ -51,7 +51,7 @@ impl Actor {
         thread_id: &ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
-        self.running()?;
+        self.refuse_if_parked()?;
         self.load(thread_id).await?;
         let message = self.message(thread_id, &message_id).await?;
         if !matches!(
@@ -75,7 +75,7 @@ impl Actor {
         thread_id: &ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
-        self.running()?;
+        self.refuse_if_parked()?;
         self.load(thread_id).await?;
         let message = self.message(thread_id, &message_id).await?;
         if !matches!(message.status, MessageStatus::Failed { .. }) {
@@ -97,7 +97,7 @@ impl Actor {
         thread_id: &ThreadId,
         continuation_id: ContinuationId,
     ) -> Result<Continued, ProviderError> {
-        self.running()?;
+        self.refuse_if_parked()?;
         self.load(thread_id).await?;
         self.write(thread_id, continuation_write(continuation_id))
             .await
@@ -105,7 +105,7 @@ impl Actor {
 
     /// Lets a paused queue run again, which also lets a CLI that kept failing start once more.
     pub(super) async fn resume(&mut self, thread_id: &ThreadId) -> Result<(), ProviderError> {
-        self.running()?;
+        self.refuse_if_parked()?;
         self.load(thread_id).await?;
         let resumed = self.write(thread_id, resume_queue).await?;
         resumed.map_err(ProviderError::Conflict)?;
@@ -148,7 +148,7 @@ impl Actor {
         thread_id: &ThreadId,
         message_id: &MessageId,
     ) -> Result<Option<std::path::PathBuf>, ProviderError> {
-        self.running()?;
+        self.refuse_if_parked()?;
         self.load(thread_id).await?;
         let message = self.message(thread_id, message_id).await?;
         if !matches!(message.status, MessageStatus::Unknown { .. }) {
@@ -186,7 +186,7 @@ impl Actor {
         reply: Reply<Message>,
         result: Result<DeliveredMessages, kratos_claude_client::TranscriptError>,
     ) {
-        if let Err(error) = self.running() {
+        if let Err(error) = self.refuse_if_parked() {
             let _ = reply.send(Err(error));
             return;
         }

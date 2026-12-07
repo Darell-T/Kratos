@@ -14,7 +14,7 @@ impl Actor {
         thread_id: &ThreadId,
         settings: ThreadSettings,
     ) -> Result<(), ProviderError> {
-        self.running()?;
+        self.refuse_if_parked()?;
         self.load(thread_id).await?;
         check_settings(&settings)?;
         let stored = settings.clone();

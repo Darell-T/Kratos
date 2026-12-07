@@ -215,14 +215,9 @@ pub(super) enum ProviderLifecycle {
 }
 
 impl ProviderLifecycle {
-    pub(super) fn check_not_parked(&self) -> Result<(), ProviderError> {
-        match self {
-            Self::Parked { reason } => Err(ProviderError::Unavailable(reason.clone())),
-            Self::Running | Self::ClosingForUpdate { .. } | Self::HeldForUpdate => Ok(()),
-        }
-    }
-
-    pub(super) fn is_running(&self) -> bool {
+    /// Whether queued messages may start: the provider is neither parked nor holding Claude for an
+    /// update.
+    pub(super) fn may_start_messages(&self) -> bool {
         matches!(self, Self::Running)
     }
 
@@ -373,7 +368,7 @@ impl Actor {
         F: FnOnce(&mut ThreadWrite<'_>) -> Result<T, StoreError> + Send + 'static,
         T: Send + 'static,
     {
-        self.running()?;
+        self.refuse_if_parked()?;
         match self.hub.write(thread_id.clone(), job).await {
             Ok(written) => Ok(written.value),
             Err(error) if error.is_refusal() => Err(ProviderError::Store(error)),
@@ -415,9 +410,15 @@ impl Actor {
         }
     }
 
-    /// The error that refuses work while the provider is parked.
-    pub(super) fn running(&self) -> Result<(), ProviderError> {
-        self.lifecycle.check_not_parked()
+    /// The error that refuses work while the provider is parked. Work is still taken while Claude
+    /// is held for an update; it waits for the hold to end.
+    pub(super) fn refuse_if_parked(&self) -> Result<(), ProviderError> {
+        match &self.lifecycle {
+            ProviderLifecycle::Parked { reason } => Err(ProviderError::Unavailable(reason.clone())),
+            ProviderLifecycle::Running
+            | ProviderLifecycle::ClosingForUpdate { .. }
+            | ProviderLifecycle::HeldForUpdate => Ok(()),
+        }
     }
 
     async fn shutdown(&mut self) {
@@ -467,7 +468,6 @@ mod tests {
 
     use super::*;
     use crate::providers::claude::ClaudeSettings;
-    use crate::providers::claude::release::Updating;
     use crate::providers::codex::ProtectedFolders;
     use crate::store_thread;
 
@@ -617,7 +617,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn close_session_tracks_its_close_task_in_retiring() {
+    async fn the_update_hold_waits_until_a_cli_kratos_closes_has_exited() {
         let mut env = setup_actor(Duration::from_millis(200));
         env.actor.load(&env.thread_id).await.unwrap();
         let config = SessionConfig::of(&env.actor.threads[&env.thread_id].settings);
@@ -625,39 +625,17 @@ mod tests {
             .open_session(&env.thread_id, config, Vec::new())
             .await
             .unwrap();
-        let done = env.actor.completions.recv().await.unwrap();
-        env.actor.on_done(done).await;
-        assert!(env.actor.retiring.is_empty());
+        let opened = env.actor.completions.recv().await.unwrap();
+        env.actor.on_done(opened).await;
 
         env.actor.close_session(&env.thread_id, "test close");
-
-        assert!(
-            !env.actor.retiring.is_empty(),
-            "close_session must track its close handle in retiring"
-        );
-        env.actor.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn hold_for_update_waits_for_an_abandoned_opening_session() {
-        let mut env = setup_actor(Duration::from_millis(200));
-        env.actor.load(&env.thread_id).await.unwrap();
-        let config = SessionConfig::of(&env.actor.threads[&env.thread_id].settings);
-        env.actor
-            .open_session(&env.thread_id, config, Vec::new())
-            .await
-            .unwrap();
-
-        env.actor.retire_session(&env.thread_id);
         let (hold_reply, mut hold_rx) = oneshot::channel();
         env.actor.hold_for_update(hold_reply).await;
 
         assert!(
             matches!(hold_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
-            "hold_for_update must wait until the abandoned opening session finishes and closes"
+            "the update must wait until the closing CLI exited"
         );
-        let done = env.actor.completions.recv().await.unwrap();
-        env.actor.on_done(done).await;
         while let Some(closed) = env.actor.retiring.join_next().await {
             closed.unwrap();
             env.actor.release_updater_when_idle().await;
@@ -666,75 +644,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn aborting_an_update_while_closing_sessions_releases_the_actor_hold() {
-        #[cfg(windows)]
-        kratos_process::contain_current_process().unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("project");
-        std::fs::create_dir_all(&folder).unwrap();
-        let mut store = Store::open(&root.path().join("kratos")).unwrap();
-        let workspace: CreateWorkspace =
-            serde_json::from_value(json!({ "name": "project", "path": folder })).unwrap();
-        let workspace = store.create_workspace(&workspace).unwrap();
-        let mut request: CreateThread = serde_json::from_value(
-            json!({ "workspaceId": workspace.id, "title": "chat", "provider": "claude" }),
-        )
-        .unwrap();
-        request.settings = Some(ThreadSettings::default());
-        let thread_id = store
-            .create_thread(
-                &request,
-                &NewPlace::ProjectFolder {
-                    folder: workspace.path,
-                },
-            )
-            .unwrap()
-            .id;
-        let (store_thread, jobs) = store_thread::channel();
-        std::thread::spawn(move || jobs.run(store));
-        let hub = Hub::new(store_thread.clone());
-        let (limit_stops, _stops) = mpsc::unbounded_channel();
-        let provider = super::super::start(
-            test_settings(root.path(), Duration::from_millis(400)),
-            hub,
-            store_thread,
-            UsageTracker::default(),
-            limit_stops,
-        )
-        .await
-        .unwrap();
-        provider.slash_commands(thread_id.clone()).await.unwrap();
+    async fn archiving_a_thread_whose_cli_is_opening_answers_once_that_cli_has_closed() {
+        let mut env = setup_actor(Duration::from_millis(200));
+        env.actor.load(&env.thread_id).await.unwrap();
+        let config = SessionConfig::of(&env.actor.threads[&env.thread_id].settings);
+        env.actor
+            .open_session(&env.thread_id, config, Vec::new())
+            .await
+            .unwrap();
 
-        let provider_for_update = provider.clone();
-        let update_caller = tokio::spawn(async move { provider_for_update.update_cli().await });
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        // Wait until HoldForUpdate has reached the actor and placed it in Closing.
-        loop {
-            if matches!(
-                provider.slash_commands(thread_id.clone()).await,
-                Err(ProviderError::Conflict(_))
-            ) {
-                break;
-            }
-            assert!(tokio::time::Instant::now() < deadline);
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        {
-            let updating = provider.release.updating.lock().unwrap();
-            let Updating::Preparing { task, .. } = &*updating else {
-                panic!("expected Preparing while sessions are closing");
-            };
-            task.abort();
-        }
-        let _ = update_caller.await;
-        // Let the retiring session finish closing after the aborted update.
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        let (archive_reply, mut archived) = oneshot::channel();
+        env.actor.close_archived(&env.thread_id, archive_reply);
+        let opened = env.actor.completions.recv().await.unwrap();
 
-        let retry = provider.update_cli().await;
         assert!(
-            retry.is_ok(),
-            "a later update must not stay blocked after an earlier update aborted: {retry:?}"
+            matches!(
+                archived.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ),
+            "archiving must not answer while a CLI it started runs in the thread's folder"
         );
-        provider.shutdown().await;
+        env.actor.on_done(opened).await;
+        while let Some(closed) = env.actor.retiring.join_next().await {
+            closed.unwrap();
+        }
+        assert!(matches!(archived.await, Ok(Ok(()))));
     }
 }

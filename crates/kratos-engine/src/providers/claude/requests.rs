@@ -158,7 +158,7 @@ impl Actor {
         id: ApprovalId,
         decision: ApprovalDecision,
     ) -> Result<ApprovalOutcome, ProviderError> {
-        self.running()?;
+        self.refuse_if_parked()?;
         let Some((thread_id, pending)) = self.take_approval(&id) else {
             let lookup = id.clone();
             return self
@@ -203,7 +203,7 @@ impl Actor {
         answers: BTreeMap<String, Vec<String>>,
         limit: Option<AccessLimit>,
     ) -> Result<QuestionOutcome, ProviderError> {
-        self.running()?;
+        self.refuse_if_parked()?;
         if let Some(limit) = limit
             && self.question_runs_above(&id, limit)
         {
