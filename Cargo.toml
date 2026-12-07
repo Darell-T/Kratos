@@ -49,3 +49,10 @@ uuid = { version = "1.28.0", features = ["v4", "v7"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+
+# A struct or fn with two or more bools, or an `unreachable!`, often marks a state the types should
+# rule out. The limits are in clippy.toml. An allowed case says why in `#[expect(..., reason)]`.
+[workspace.lints.clippy]
+fn_params_excessive_bools = "warn"
+struct_excessive_bools = "warn"
+unreachable = "warn"

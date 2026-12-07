@@ -407,6 +407,10 @@ pub fn refused() -> CommandResult {
     }
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the two bools are ProbeRun's independent results, and the tests try every pair"
+)]
 pub fn probe_run(from: &str, failed_before_fix: bool, passed_after_fix: bool) -> ProbeRun {
     ProbeRun {
         from: from.to_owned(),

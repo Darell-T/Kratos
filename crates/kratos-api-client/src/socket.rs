@@ -43,6 +43,10 @@ impl EventSocket {
                 Err(ClientError::Handshake(response.status().as_u16()))
             }
             Err(HandshakeError::Failure(error)) => Err(error.into()),
+            #[expect(
+                clippy::unreachable,
+                reason = "tungstenite's error type has a variant only nonblocking streams produce"
+            )]
             Err(HandshakeError::Interrupted(_)) => {
                 unreachable!("a blocking stream never interrupts the handshake")
             }

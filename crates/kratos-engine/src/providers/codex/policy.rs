@@ -31,6 +31,10 @@ pub enum Verdict {
 
 /// The parts of a command approval request the decision reads.
 #[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Codex asks for more paths and for network access separately, in any combination"
+)]
 pub(super) struct CommandRequest<'a> {
     /// The command as Codex shows it: its words joined with shell quoting.
     pub command: Option<&'a str>,
@@ -122,6 +126,10 @@ fn sandbox_cannot_grant(settings: &ThreadSettings, request: &CommandRequest<'_>)
     denies_sandbox_widening(settings, wants_out, request.wants_network)
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "leaving the sandbox and reaching the network are separate asks, in any combination"
+)]
 fn denies_sandbox_widening(
     settings: &ThreadSettings,
     wants_out: bool,

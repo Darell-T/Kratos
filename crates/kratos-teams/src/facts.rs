@@ -257,6 +257,10 @@ fn is_true() -> bool {
 /// The Team settings this task runs under, frozen when it started so that a later settings change
 /// cannot alter a task in flight.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is a separate Team setting the user turns on or off"
+)]
 pub struct TaskPolicy {
     /// Two-member Teams only, and off by default. A Team with a planner always plans first,
     /// whatever this says. Use `TaskView::plans_first`, never this field alone.
@@ -425,6 +429,10 @@ pub struct EvidenceChecked {
 /// What git showed about one probe the implementer added (D78). The rules decide from it whether
 /// the probe stays, so the engine cannot keep one the user's constraints refuse.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the runs before and after the fix are separate results, and every pair can happen"
+)]
 pub struct ProbeRun {
     /// The reviewer's file, as `AddedProbe::from` names it.
     pub from: String,

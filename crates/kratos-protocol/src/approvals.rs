@@ -180,6 +180,10 @@ pub struct Question {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a free-text answer and a secret answer are separate options of the agent's question"
+)]
 pub struct QuestionItem {
     pub id: String,
     pub header: String,

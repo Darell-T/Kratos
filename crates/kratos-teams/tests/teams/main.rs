@@ -4,6 +4,11 @@
 //!
 //! One file per behavior. Each test names the mistake it would catch.
 
+#![expect(
+    clippy::unreachable,
+    reason = "test code may stop with unreachable! on a variant it already ruled out"
+)]
+
 mod observe;
 mod replay;
 mod support;

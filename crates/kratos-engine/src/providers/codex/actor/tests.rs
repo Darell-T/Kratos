@@ -1,5 +1,10 @@
 //! Controlled delivery of real fake-Codex replies across process exit and replacement.
 
+#![expect(
+    clippy::unreachable,
+    reason = "test code may stop with unreachable! on a variant it already ruled out"
+)]
+
 use std::time::Duration;
 
 use kratos_command_safety::DangerousCommandPlatform;

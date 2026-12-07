@@ -3,6 +3,10 @@
 use kratos_protocol::{AgentItem, FileChangeKind, ItemStatus, TurnChanges};
 
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a turn can run a command, edit after its last command, both, or neither"
+)]
 pub(crate) struct ChangesRecorder {
     files: Vec<String>,
     edited_since_command: bool,

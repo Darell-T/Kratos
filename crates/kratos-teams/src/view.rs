@@ -435,6 +435,10 @@ impl Note {
 
 /// A turn the provider stopped at a usage limit.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "whether the provider got the message and whether the user chose to wait are unrelated"
+)]
 pub struct Stop {
     /// The message that was stopped. It is never sent again.
     pub message: MessageId,

@@ -274,6 +274,10 @@ fn a_probe_the_reviewer_never_left_cannot_be_added() {
     );
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the two bools are ProbeRun's independent results, and the tests try every pair"
+)]
 fn delegated_outcome(
     scope: &[&str],
     test_paths: &[&str],

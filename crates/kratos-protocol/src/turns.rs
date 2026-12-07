@@ -23,6 +23,10 @@ pub enum TurnOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a turn can run a command, edit after its last command, both, or neither"
+)]
 pub struct TurnChanges {
     /// Files the turn edited, as the provider reported their paths.
     pub files: Vec<String>,

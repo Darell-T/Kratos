@@ -328,6 +328,10 @@ fn not_blank(text: &str, what: &str, invalid: Invalid<'_>) -> Result<(), Rejecti
     Ok(())
 }
 
+#[expect(
+    clippy::unreachable,
+    reason = "apply_decision checks allowed_decisions first; the phase is not passed in as a type yet"
+)]
 fn approve_plan(
     mut view: Box<TaskView>,
     conditions: Option<String>,
@@ -359,6 +363,10 @@ fn approve_plan(
     )
 }
 
+#[expect(
+    clippy::unreachable,
+    reason = "apply_decision checks allowed_decisions first; the phase is not passed in as a type yet"
+)]
 fn revise_plan(
     view: Box<TaskView>,
     feedback: String,
@@ -378,6 +386,10 @@ fn revise_plan(
 
 /// The user answers the question on top of the stack. When the planner failed to answer, the
 /// planner's step is dropped, and the user answers the asker in its place.
+#[expect(
+    clippy::unreachable,
+    reason = "apply_decision checks allowed_decisions first; the phase is not passed in as a type yet"
+)]
 fn answer(
     view: Box<TaskView>,
     text: String,
@@ -396,6 +408,10 @@ fn answer(
     view.resume_step(resolution, seq)
 }
 
+#[expect(
+    clippy::unreachable,
+    reason = "apply_decision checks allowed_decisions first; the phase is not passed in as a type yet"
+)]
 fn rule(
     mut view: Box<TaskView>,
     not_bug: &[FindingId],
@@ -437,6 +453,10 @@ fn rule(
     view.apply_rulings(not_bug, &disputed, commit, seq)
 }
 
+#[expect(
+    clippy::unreachable,
+    reason = "apply_decision checks allowed_decisions first; the phase is not passed in as a type yet"
+)]
 fn plan_change(
     mut view: Box<TaskView>,
     response: PlanChangeResponse,

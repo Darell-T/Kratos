@@ -155,6 +155,10 @@ impl InitializeMode {
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is a separate test switch or fact a test can combine freely"
+)]
 struct Fake {
     turn_observer: Option<TcpStream>,
     initialize: InitializeMode,
