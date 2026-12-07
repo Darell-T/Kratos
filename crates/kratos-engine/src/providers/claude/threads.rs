@@ -111,7 +111,7 @@ pub(super) struct SessionWork {
     in_flight: Vec<InFlight>,
     /// The turn the log shows running. It ends at a result, and messages still in flight after it
     /// start the next turn when Claude takes them.
-    turn: Option<ActiveTurn>,
+    turn: Option<RunningTurn>,
     stop: StopState,
 }
 
@@ -168,29 +168,41 @@ impl SessionWork {
     }
 
     pub(super) fn turn_id(&self) -> Option<&TurnId> {
-        self.turn.as_ref().map(ActiveTurn::id)
+        self.turn.as_ref().map(|turn| &turn.id)
     }
 
     pub(super) fn runs_background_turn(&self) -> bool {
-        matches!(self.turn, Some(ActiveTurn::Background(_)))
+        self.turn
+            .as_ref()
+            .is_some_and(|turn| turn.kind == TurnKind::BackgroundReport)
     }
 
     /// Claude began a turn of its own to report background commands.
     pub(super) fn start_background_turn(&mut self, turn_id: TurnId) {
-        self.turn.get_or_insert(ActiveTurn::Background(turn_id));
+        self.turn
+            .get_or_insert_with(|| RunningTurn::new(turn_id, TurnKind::BackgroundReport));
     }
 
     /// The log now shows `turn_id` running.
     pub(super) fn note_turn_started(&mut self, turn_id: &TurnId) {
         self.turn
-            .get_or_insert_with(|| ActiveTurn::Messages(turn_id.clone()));
+            .get_or_insert_with(|| RunningTurn::new(turn_id.clone(), TurnKind::Messages));
+    }
+
+    /// The running turn's requests that wait on the user. There are none without a turn.
+    pub(super) fn requests(&self) -> Option<&WaitingRequests> {
+        self.turn.as_ref().map(|turn| &turn.requests)
+    }
+
+    pub(super) fn requests_mut(&mut self) -> Option<&mut WaitingRequests> {
+        self.turn.as_mut().map(|turn| &mut turn.requests)
     }
 
     /// The turn that messages Claude took join, and whether the log already shows it started: the
     /// running turn, or a new one named for the first of `accepted`.
     pub(super) fn turn_joined_by(&self, accepted: &[MessageId]) -> Option<(TurnId, bool)> {
         match (&self.turn, accepted.first()) {
-            (Some(turn), _) => Some((turn.id().clone(), true)),
+            (Some(turn), _) => Some((turn.id.clone(), true)),
             (None, Some(first)) => Some((super::wire::turn_of(first), false)),
             (None, None) => None,
         }
@@ -289,7 +301,7 @@ impl SessionWork {
         EndedWork {
             stop_waiters: self.finish_stop(),
             stopped,
-            turn_id: self.turn.map(|turn| turn.id().clone()),
+            turn_id: self.turn.map(|turn| turn.id),
             in_flight: self.in_flight,
         }
     }
@@ -312,7 +324,6 @@ pub(super) struct OpenSession {
     pub work: SessionWork,
     /// Why Kratos is closing this process, when it chose to, in place of the exit's own text.
     pub close_reason: Option<String>,
-    pub requests: WaitingRequests,
 }
 
 /// A turn Claude owes to report background commands that finished.
@@ -343,7 +354,6 @@ impl OpenSession {
             report: None,
             work: SessionWork::default(),
             close_reason: None,
-            requests: WaitingRequests::default(),
         }
     }
 
@@ -514,17 +524,29 @@ impl Restarts {
     }
 }
 
-enum ActiveTurn {
-    Messages(TurnId),
-    Background(TurnId),
+/// The turn the log shows running, with its requests that wait on the user, so they end with it.
+struct RunningTurn {
+    id: TurnId,
+    kind: TurnKind,
+    requests: WaitingRequests,
 }
 
-impl ActiveTurn {
-    fn id(&self) -> &TurnId {
-        match self {
-            Self::Messages(id) | Self::Background(id) => id,
+impl RunningTurn {
+    fn new(id: TurnId, kind: TurnKind) -> RunningTurn {
+        RunningTurn {
+            id,
+            kind,
+            requests: WaitingRequests::default(),
         }
     }
+}
+
+#[derive(PartialEq, Eq)]
+enum TurnKind {
+    /// Messages Claude took started it.
+    Messages,
+    /// Claude began it on its own to report background commands.
+    BackgroundReport,
 }
 
 pub(super) struct ThreadState {
@@ -871,5 +893,23 @@ mod tests {
         assert!(!work.is_interrupting(earlier));
         assert_eq!(current.len(), 2);
         assert!(work.is_stopping(), "the work stays stopping until it ends");
+    }
+
+    #[test]
+    fn waiting_requests_exist_only_inside_a_running_turn_and_end_with_it() {
+        // Catches requests kept beside the turn, which could outlive it and be allowed for a turn
+        // that no longer runs.
+        let mut work = SessionWork::default();
+        assert!(work.requests_mut().is_none(), "no turn runs");
+        let message = sent(&mut work, "a");
+        work.note_turn_started(&TurnId::new("turn".to_owned()));
+        assert!(work.requests_mut().is_some());
+
+        let _ = work.end_turn(&[message]);
+
+        assert!(
+            work.requests().is_none(),
+            "the turn's requests ended with it"
+        );
     }
 }

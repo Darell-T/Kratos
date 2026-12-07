@@ -291,7 +291,6 @@ impl Actor {
             action(&tool, &thread.folder, &self.settings.protected),
         );
         let approval = |control| PendingApproval {
-            turn_id: turn_id.clone(),
             control,
             input: tool.input.clone(),
         };

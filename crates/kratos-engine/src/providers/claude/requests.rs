@@ -1,12 +1,12 @@
 //! Claude controls waiting on the user, persisted through the same store and Hub flow as Codex.
-//! A waiting request belongs to the open session whose turn asked it, so it ends with that session.
+//! A waiting request belongs to the running turn that asked it, so it ends with that turn.
 
 use std::collections::{BTreeMap, HashMap};
 
 use kratos_claude_client::IncomingControl;
 use kratos_protocol::{
     AccessLimit, Approval, ApprovalDecision, ApprovalId, ApprovalOutcome, AskReason, Question,
-    QuestionId, QuestionOutcome, ThreadId, TurnId,
+    QuestionId, QuestionOutcome, ThreadId,
 };
 use kratos_store::Settle;
 use serde_json::{Value, json};
@@ -19,7 +19,6 @@ const NO_LONGER_NEEDED: &str = "Claude no longer needs an answer";
 
 /// A tool call that waits for the user's approval.
 pub(super) struct PendingApproval {
-    pub turn_id: TurnId,
     pub control: IncomingControl,
     /// The tool's input, handed back unchanged when the user allows the call.
     pub input: Value,
@@ -59,8 +58,8 @@ impl PendingQuestion {
     }
 }
 
-/// The requests of a session's turns that wait on the user. The store holds each one unsettled
-/// for as long as it is here.
+/// The requests of a running turn that wait on the user. The store holds each one unsettled for
+/// as long as it is here.
 #[derive(Default)]
 pub(super) struct WaitingRequests {
     approvals: HashMap<ApprovalId, PendingApproval>,
@@ -74,10 +73,15 @@ impl Actor {
         pending: PendingApproval,
         why: AskReason,
     ) {
-        let request = super::permissions::shown(&pending.control, &self.threads[thread_id].folder);
+        let thread = &self.threads[thread_id];
+        let Some(turn_id) = thread.running_id().cloned() else {
+            pending.deny();
+            return;
+        };
+        let request = super::permissions::shown(&pending.control, &thread.folder);
         let approval = Approval {
             id: ApprovalId::new(Uuid::new_v4().to_string()),
-            turn_id: pending.turn_id.clone(),
+            turn_id,
             request,
             why,
         };
@@ -112,14 +116,19 @@ impl Actor {
     }
 
     fn waiting_requests(&mut self, thread_id: &ThreadId) -> Option<&mut WaitingRequests> {
-        Some(&mut self.threads.get_mut(thread_id)?.open_mut()?.requests)
+        self.threads
+            .get_mut(thread_id)?
+            .open_mut()?
+            .work
+            .requests_mut()
     }
 
-    /// Allows the tool call when its turn still runs and is not stopping, and denies it otherwise.
+    /// Allows the tool call unless Claude is stopping its turn, and denies it then.
     pub(super) fn allow_pending(&mut self, thread_id: &ThreadId, pending: PendingApproval) {
-        let allowed = self.threads.get(thread_id).is_some_and(|thread| {
-            !thread.is_stopping() && thread.running_id() == Some(&pending.turn_id)
-        });
+        let allowed = self
+            .threads
+            .get(thread_id)
+            .is_some_and(|thread| !thread.is_stopping());
         if allowed {
             let _ = pending
                 .control
@@ -129,17 +138,27 @@ impl Actor {
         }
     }
 
-    /// Takes the approval out of the session that waits on it, with that session's thread.
+    /// Takes the approval out of the turn that waits on it, with that turn's thread.
     fn take_approval(&mut self, id: &ApprovalId) -> Option<(ThreadId, PendingApproval)> {
         self.threads.iter_mut().find_map(|(thread_id, thread)| {
-            let pending = thread.open_mut()?.requests.approvals.remove(id)?;
+            let pending = thread
+                .open_mut()?
+                .work
+                .requests_mut()?
+                .approvals
+                .remove(id)?;
             Some((thread_id.clone(), pending))
         })
     }
 
     fn take_question(&mut self, id: &QuestionId) -> Option<(ThreadId, PendingQuestion)> {
         self.threads.iter_mut().find_map(|(thread_id, thread)| {
-            let pending = thread.open_mut()?.requests.questions.remove(id)?;
+            let pending = thread
+                .open_mut()?
+                .work
+                .requests_mut()?
+                .questions
+                .remove(id)?;
             Some((thread_id.clone(), pending))
         })
     }
@@ -245,7 +264,8 @@ impl Actor {
         self.threads.values().any(|thread| {
             thread
                 .open()
-                .is_some_and(|open| open.requests.questions.contains_key(id))
+                .and_then(|open| open.work.requests())
+                .is_some_and(|requests| requests.questions.contains_key(id))
                 && !limit.covers(thread.turn_settings().access())
         })
     }
