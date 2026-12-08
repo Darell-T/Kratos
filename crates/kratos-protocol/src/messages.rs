@@ -5,7 +5,7 @@ use crate::{AccessLimit, ContinuationId, RequiredText, ThreadId, Timestamp, Turn
 
 string_id! {
     /// A message's id. A client may choose it, so that sending the same message again after a lost
-    /// reply finds the first one instead of queueing a copy (D85); otherwise the engine issues a
+    /// reply finds the first one instead of queueing a copy; otherwise the engine issues a
     /// UUID.
     #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
     MessageId
@@ -26,7 +26,7 @@ impl<'de> Deserialize<'de> for MessageId {
     }
 }
 
-/// One part of a message (D86). Paths are absolute paths on the engine's machine.
+/// One part of a message. Paths are absolute paths on the engine's machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -48,7 +48,7 @@ pub enum MessageInput {
 }
 
 /// Who wrote a message. A continuation is the message Kratos sends to resume a turn that stopped at
-/// a usage limit (D39), so the record shows it was not the user. A message from another thread is
+/// a usage limit, so the record shows it was not the user. A message from another thread is
 /// one that thread's agent sent with Kratos's tools, and `limit` is that thread's settings when it
 /// sent the message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +73,7 @@ impl MessageOrigin {
     }
 }
 
-/// Where a message stands. A message is never sent twice (D11): once its delivery is `unknown`,
+/// Where a message stands. A message is never sent twice: once its delivery is `unknown`,
 /// only the user can discard it, and nothing behind it starts until they do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -162,7 +162,7 @@ impl TryFrom<SendMessageBody> for SendMessage {
     }
 }
 
-/// The body of a 429 when a thread's queue is full (D85): the client may send the same message,
+/// The body of a 429 when a thread's queue is full: the client may send the same message,
 /// with the same `messageId`, again later.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

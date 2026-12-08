@@ -27,7 +27,7 @@ use crate::providers::{MAX_PENDING_MESSAGES, Sent};
 const USAGE_REFRESH_WAIT: Duration = Duration::from_secs(10);
 
 /// `POST /api/threads/{id}/messages`: 201 with the queued message, 200 with the message the
-/// client sent before under the same `messageId` (D85), 409 when that id holds another message, or
+/// client sent before under the same `messageId`, 409 when that id holds another message, or
 /// 429 when the queue is full, which a client may retry with the same `messageId`.
 ///
 /// The thread is checked before the body is read: a post to an unknown thread answers 404 without
@@ -81,7 +81,7 @@ pub(super) async fn steer(
     Ok(json_reply(StatusCode::OK, &message))
 }
 
-/// `DELETE /api/threads/{id}/messages/{messageId}`: 200 with the removed message (D85).
+/// `DELETE /api/threads/{id}/messages/{messageId}`: 200 with the removed message.
 pub(super) async fn remove_message(
     State(state): State<ServerState>,
     ids: MessagePath,
@@ -110,7 +110,7 @@ pub(super) async fn retry_message(
 }
 
 /// `POST /api/threads/{id}/messages/{messageId}/discard`: 200 with the message, settled from
-/// Codex's history and never sent again (D11).
+/// Codex's history and never sent again.
 pub(super) async fn discard_message(
     State(state): State<ServerState>,
     ids: MessagePath,
@@ -155,7 +155,7 @@ pub(super) async fn resume(
 }
 
 /// `PUT /api/threads/{id}/settings`: 200 with the thread's details. The settings apply from the
-/// next turn (D87).
+/// next turn.
 pub(super) async fn put_settings(
     State(state): State<ServerState>,
     id: ThreadPath,
@@ -170,7 +170,7 @@ pub(super) async fn put_settings(
 
 /// `GET /api/threads/{id}/skills`: 200 with what the thread's agent reports for its folder. Codex
 /// lists skills and says why slash commands are missing. Claude lists the slash commands its
-/// session reports, which include its skills (D97).
+/// session reports, which include its skills.
 pub(super) async fn skills(
     State(state): State<ServerState>,
     id: ThreadPath,
@@ -181,7 +181,7 @@ pub(super) async fn skills(
 }
 
 /// `POST /api/approvals/{id}`: 200 with the approval's outcome. The first decision is recorded and
-/// reaches Codex; a later one gets that outcome back (D83).
+/// reaches Codex; a later one gets that outcome back.
 pub(super) async fn decide(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -219,7 +219,7 @@ pub(super) async fn answer(
 }
 
 /// `POST /api/continuations/{id}/schedule`: 200 with the continuation, now resuming on its own at
-/// the reset (D41).
+/// the reset.
 pub(super) async fn schedule(
     State(state): State<ServerState>,
     id: Result<Path<ContinuationId>, PathRejection>,
@@ -233,8 +233,8 @@ pub(super) async fn schedule(
 }
 
 /// `GET /api/usage`: 200 with each account's usage, read fresh from Codex, and from Claude through
-/// an open session, when they answer in time (D38). Context use is a thread's, in its turn events,
-/// never this report (D76).
+/// an open session, when they answer in time. Context use is a thread's, in its turn events,
+/// never this report.
 pub(super) async fn usage(State(state): State<ServerState>) -> Response {
     // A failed or slow read leaves the last snapshot, which says so in its allowance.
     let codex = async {

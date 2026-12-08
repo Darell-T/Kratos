@@ -1,5 +1,5 @@
 //! Starting a thread's CLI process and ending it. Each thread has a process of its own, started
-//! when its next message needs one (L4, L5), or when the usage scheduler or the skills route needs
+//! when its next message needs one, or when the usage scheduler or the skills route needs
 //! a session to ask. A CLI that failed to start is tried again by a message, by the user, or by
 //! the next usage read or skills request, each of which asks for a session.
 
@@ -494,7 +494,7 @@ pub(super) fn fail_all(waiters: Vec<Waiter>, why: &str) {
 
 /// The launch of `thread`'s CLI. Refuses a thread whose saved session has no transcript left to
 /// resume, because starting a new session in its place would lose the thread's history without
-/// telling the user (L7).
+/// telling the user.
 fn launch(
     settings: &ClaudeSettings,
     thread: &mut ThreadState,
@@ -515,7 +515,7 @@ fn launch(
     );
     launch.model = config.model.clone();
     launch.permission_mode = config.mode;
-    // The user's own settings, never the folder's: a repository cannot change what the agent may do (D21).
+    // The user's own settings, never the folder's: a repository cannot change what the agent may do.
     launch.setting_sources = vec![SettingSource::User];
     launch.disallowed_tools = DISALLOWED_TOOLS.map(str::to_owned).to_vec();
     launch.env_set = settings.env_set.clone();

@@ -80,7 +80,7 @@ impl StopWaiters {
 
 impl Actor {
     /// Starts the thread's next queued message when nothing holds the queue: the turn before it is
-    /// confirmed finished (D11), no steer is out, the queue is not paused, and Codex has the thread
+    /// confirmed finished, no steer is out, the queue is not paused, and Codex has the thread
     /// loaded. Safe to call at any time; it does nothing otherwise.
     pub(super) async fn dispatch(&mut self, thread_id: &ThreadId) {
         if self.threads.get(thread_id).is_none_or(ThreadState::is_busy) {
@@ -404,7 +404,7 @@ impl Actor {
     }
 
     /// The answer to `turn/start` or `turn/steer` was lost, so Codex may or may not have taken the
-    /// message. Codex's history says which; the message is never sent again to find out (D11).
+    /// message. Codex's history says which; the message is never sent again to find out.
     pub(super) fn check_delivery(
         &self,
         thread_id: &ThreadId,
@@ -592,7 +592,7 @@ impl Actor {
                 error: "Codex reported the turn finished while still in progress".to_owned(),
             })
         };
-        // Whether the turn stopped because the account ran out of its included usage (D39).
+        // Whether the turn stopped because the account ran out of its included usage.
         let at_limit = !stopped
             && matches!(
                 turn.error

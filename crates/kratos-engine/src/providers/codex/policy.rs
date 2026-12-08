@@ -1,7 +1,7 @@
 //! What Kratos does with each request Codex sends for approval: accept it, or ask the user and say
 //! why. Every turn runs under Codex's `untrusted` approval policy, which measurement showed sends
 //! every command and every patch here first, so this is where the thread's permission takes
-//! effect (D84, D93, D18, D20).
+//! effect.
 
 use std::path::Path;
 
@@ -44,8 +44,8 @@ pub(super) struct CommandRequest<'a> {
     pub wants_network: bool,
 }
 
-/// Ask me asks about everything (D84). Under the other permissions a command runs without asking
-/// unless it asks to leave the sandbox, the dangerous-command check flags it (D18), or it starts a
+/// Ask me asks about everything. Under the other permissions a command runs without asking
+/// unless it asks to leave the sandbox, the dangerous-command check flags it, or it starts a
 /// shell or interpreter whose later input Kratos would never see. Plan mode changes the sandbox,
 /// not what asks: its profile writes nothing. A request the sandbox cannot grant is declined
 /// before any of that.

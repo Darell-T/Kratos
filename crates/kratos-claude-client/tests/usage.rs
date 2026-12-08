@@ -262,7 +262,7 @@ fn an_api_retry_frame_that_fails_the_typed_parse_is_kept_as_an_unrecognized_fram
 #[test]
 fn a_request_reports_its_tokens_in_its_start_and_end_events_and_no_other() {
     // Catches live context read from the wrong field of the recorded stream events, or a text
-    // delta mistaken for a request's usage (D76).
+    // delta mistaken for a request's usage.
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/transcripts/s1-launch-and-stream/wire.jsonl");
     let events: Vec<Value> = std::fs::read_to_string(path)

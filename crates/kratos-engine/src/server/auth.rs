@@ -1,8 +1,8 @@
-//! The client token every request but the health check carries (D19).
+//! The client token every request but the health check carries.
 //!
 //! Each engine start writes a new 256-bit token to `<KRATOS_HOME>/client-token`, readable by the
 //! user alone, and Kratos's own clients read it there. Every Codex permission profile denies agents
-//! that folder, and Codex starts with none of Kratos's variables (L8), so a command an agent runs
+//! that folder, and Codex starts with none of Kratos's variables, so a command an agent runs
 //! cannot learn the token. Without it, the agent cannot decide its own approvals or drive other
 //! threads, even with network access.
 

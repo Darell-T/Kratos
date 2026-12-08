@@ -18,7 +18,7 @@ fn accepted_by(status: &MessageStatus, turn: &str) -> bool {
 #[tokio::test]
 async fn fails_a_message_the_process_never_started_and_judges_later_losses_by_the_transcript_only_for_messages_the_lost_process_received()
  {
-    // Catches a message resent after Claude may have taken it (D11), a message called delivered
+    // Catches a message resent after Claude may have taken it, a message called delivered
     // that its transcript lacks, a message Claude never began a turn for that cannot be sent again,
     // and a queue that runs on past a message the user has not settled.
     let harness = Harness::start(Options::default()).await;
@@ -158,7 +158,7 @@ async fn a_message_in_flight_when_claude_exits_stays_unknown_until_the_user_sett
 async fn a_restart_before_claude_echoes_the_first_message_resumes_that_session() {
     // Catches the thread's first session forgotten when the engine stops after Claude took the
     // first message but before Kratos saw it: the message was called unknown, and the next one
-    // started a new conversation without it (L7).
+    // started a new conversation without it.
     let harness = Harness::start(Options::default()).await;
     harness.send(A, A).await;
     let first = harness.launch(1).await;
@@ -182,7 +182,7 @@ async fn a_restart_before_claude_echoes_the_first_message_resumes_that_session()
 async fn restores_a_thread_after_an_engine_restart_without_resending_delivered_work() {
     // Catches a restart that starts Claude again for a thread that only needs settling, a message
     // in the transcript that is called unknown, one it lacks that is called delivered, and a
-    // thread that still shows a turn running with no process (L1).
+    // thread that still shows a turn running with no process.
     let harness = Harness::start(Options::default()).await;
     let thread_id = harness.thread_id.clone();
     let launch = harness.begin(A, 1).await;
@@ -249,7 +249,7 @@ async fn restores_a_thread_after_an_engine_restart_without_resending_delivered_w
 async fn relaunches_an_idle_session_when_its_settings_change_and_never_launches_a_mode_that_skips_the_ask()
  {
     // Catches a changed model that runs in the old process, a settings change that restarts a
-    // turn that is running (D87), a launch that bypasses permissions before Kratos's own rules
+    // turn that is running, a launch that bypasses permissions before Kratos's own rules
     // exist, and a plan setting that does not reach the process.
     let mut harness = Harness::start(Options::default()).await;
     let first = harness.begin(A, 1).await;

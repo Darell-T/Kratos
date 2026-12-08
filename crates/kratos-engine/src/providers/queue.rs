@@ -1,5 +1,5 @@
 //! The queue rules every provider shares. Each is one step of a write to a thread's records:
-//! which message holds the queue, what pauses it, and what lets it run again (D11, D39, D85).
+//! which message holds the queue, what pauses it, and what lets it run again.
 
 use kratos_protocol::{
     ContinuationId, ContinuationState, Message, MessageId, MessageInput, MessageStatus,
@@ -10,11 +10,11 @@ use uuid::Uuid;
 
 use super::{Continued, MAX_PENDING_MESSAGES};
 
-/// The text of the message Kratos sends to carry on a turn that stopped at a usage limit (D39).
+/// The text of the message Kratos sends to carry on a turn that stopped at a usage limit.
 const CONTINUATION_TEXT: &str = "Continue the task you were working on. You stopped earlier because the usage limit was reached.";
 
 /// Whether a message holds the queue until the user settles it: the provider refused it, or its delivery
-/// is uncertain (D11).
+/// is uncertain.
 pub(crate) fn holds_queue(status: &MessageStatus) -> bool {
     matches!(
         status,
@@ -127,8 +127,8 @@ pub(crate) fn settle_from_history(
 
 /// Lets a paused queue run again, in the caller's write. Refused with the action the user must
 /// take while a message is still being sent, which the user can only wait out, and while a message
-/// holds the queue, because only the user may settle it (D11). An open continuation is cancelled:
-/// the user took over (D39).
+/// holds the queue, because only the user may settle it. An open continuation is cancelled:
+/// the user took over.
 pub(crate) fn resume_queue(write: &mut ThreadWrite<'_>) -> Result<Result<(), String>, StoreError> {
     // Unlike held_message, a message still being sent refuses the resume too.
     let refusal = write.pending_messages()?.iter().find_map(settling_action);
@@ -149,10 +149,10 @@ pub(crate) fn resume_queue(write: &mut ThreadWrite<'_>) -> Result<Result<(), Str
 }
 
 /// The write that queues a continuation's message ahead of the waiting ones, marks the
-/// continuation sent, and lets the queue run, in one write (D39). A continuation that is no longer
+/// continuation sent, and lets the queue run, in one write. A continuation that is no longer
 /// scheduled sends nothing. One that would run past a message still being sent or waiting on the
-/// user, that the store cannot send (see [`ContinuationNotSendable`]), or that finds the queue full
-/// (D85), goes back to the user, so a continuation never stays scheduled with nothing to wake it.
+/// user, that the store cannot send (see [`ContinuationNotSendable`]), or that finds the queue full,
+/// goes back to the user, so a continuation never stays scheduled with nothing to wake it.
 /// Retrying with the same `continuation_id` queues nothing twice, because the store keeps one
 /// message per continuation.
 pub(crate) fn continuation_write(

@@ -58,8 +58,7 @@ pub struct Worktrees {
     removals: Mutex<HashMap<WorktreeId, Weak<tokio::sync::Mutex<()>>>>,
 }
 
-/// Why a thread cannot work where it asked. Every message says what to do in plain words
-/// (Appendix I, L12).
+/// Why a thread cannot work where it asked. Every message says what to do in plain words.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PlaceError {
     #[error("{0} is not an existing folder.")]

@@ -1,6 +1,6 @@
 //! Approvals and questions: requests from an agent that wait on the user.
 //!
-//! The first decision on a request is the one that counts (D83). Settling is one conditional
+//! The first decision on a request is the one that counts. Settling is one conditional
 //! update, so two devices deciding at once record one decision, and the other gets that recorded
 //! outcome back instead of an error.
 

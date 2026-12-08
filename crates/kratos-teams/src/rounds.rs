@@ -2,7 +2,7 @@
 //! on disputes, and the pauses and approvals that end a round.
 //!
 //! A round is one implementer handoff plus the review of it. Rounds count from the user's last
-//! explicit request to go on (D89), and a blocking finding gets two fix attempts before the task
+//! explicit request to go on, and a blocking finding gets two fix attempts before the task
 //! pauses as stuck.
 
 use std::collections::BTreeMap;
@@ -154,7 +154,7 @@ impl TaskView {
     }
 
     /// The standard review of `commit`. Once a handoff requires deeper review, its unfinished
-    /// passes belong to the task even when later fixes are small (D94).
+    /// passes belong to the task even when later fixes are small.
     pub(crate) fn begin_review(
         self: Box<Self>,
         seq: FactSeq,
@@ -186,7 +186,7 @@ impl TaskView {
         self.waiting(Waiting::Approved { commit, by })
     }
 
-    // Rulings on disputes (D31).
+    // Rulings on disputes.
 
     /// The planner ruled. A ruling must cover every disputed finding exactly once, and a ruling
     /// that does not goes back once and then pauses with the user able to rule instead.
@@ -411,7 +411,7 @@ impl TaskView {
         )
     }
 
-    /// The next pass in the round, or the reviewer's approval (D94).
+    /// The next pass in the round, or the reviewer's approval.
     fn after_approval(
         mut self: Box<Self>,
         seq: FactSeq,
@@ -431,8 +431,7 @@ impl TaskView {
     }
 
     /// Security comes after the standard pass, then regressions. A small change runs security only
-    /// when a trigger matched. A large change runs it whenever the Team runs the security pass
-    /// (D94).
+    /// when a trigger matched. A large change runs it whenever the Team runs the security pass.
     fn next_pass(&self, job: &ReviewJob) -> Option<Pass> {
         let thorough = job.depth == Depth::Thorough;
         let security = || {

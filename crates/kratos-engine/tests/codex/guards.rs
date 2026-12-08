@@ -1,5 +1,5 @@
 //! What Kratos asks of Codex on every launch, thread, and turn, so the sandbox and the approval
-//! rules hold whatever Codex's own configuration says (D84, D93).
+//! rules hold whatever Codex's own configuration says.
 
 use std::path::PathBuf;
 
@@ -142,7 +142,7 @@ async fn the_thread_keeps_the_sender_s_permission_until_the_user_raises_it() {
 #[tokio::test]
 async fn the_thread_opens_untrusted_and_the_launch_defines_every_profile() {
     // Catches a launch that leaves a profile undefined, which Codex rejects at the first turn, or
-    // a profile that lets agents read Kratos's data folder and its client token (D19), or a
+    // a profile that lets agents read Kratos's data folder and its client token, or a
     // Claude-only profile that widens writes beyond what Codex allows at the same level.
     let mut harness = Harness::start(settings(Permission::AskMe, false)).await;
     harness.send("a", "first").await;

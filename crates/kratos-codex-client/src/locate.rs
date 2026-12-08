@@ -1,5 +1,5 @@
 //! Finds the `codex` executable the way the user's shell would, then looks through the npm
-//! launcher to the native binary it starts (D2, D5, L8).
+//! launcher to the native binary it starts.
 //!
 //! `npm install -g @openai/codex` puts a Node script on PATH (`codex.cmd` on Windows). Kratos never
 //! starts it: it starts the platform binary that script would start, from the platform package's

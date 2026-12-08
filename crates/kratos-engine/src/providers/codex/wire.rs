@@ -13,10 +13,10 @@ use kratos_protocol::{
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-/// The most of a command's output a stored event keeps (L3). A proposal until measured on real
+/// The most of a command's output a stored event keeps. A proposal until measured on real
 /// sessions: Codex already shortens what it shows the model.
 pub(crate) const OUTPUT_BYTES: usize = 16 * 1024;
-/// The most of one file's diff a stored event keeps (L3), also a proposal.
+/// The most of one file's diff a stored event keeps, also a proposal.
 pub(super) const DIFF_BYTES: usize = 32 * 1024;
 
 /// A request type with required fields, built from them alone so every optional field is unset.
@@ -153,7 +153,7 @@ pub(super) fn turn_outcome(turn: &types::Turn) -> Option<TurnOutcome> {
 }
 
 /// The context one turn used: Codex's `last` counts are the latest request's, which is what fills
-/// the window (D76).
+/// the window.
 pub(super) fn context_usage(usage: &types::ThreadTokenUsage) -> ContextUsage {
     let last = &usage.last;
     ContextUsage {
@@ -374,7 +374,7 @@ pub(super) fn turn_with_message<'a>(
     })
 }
 
-/// The plan that pays for the signed-in account (D24). Never its email.
+/// The plan that pays for the signed-in account. Never its email.
 pub(super) fn plan(read: &types::GetAccountResponse) -> Option<String> {
     match &read.account {
         Some(types::Account::Chatgpt { plan_type, .. }) => Some(plan_type.to_string()),
@@ -384,7 +384,7 @@ pub(super) fn plan(read: &types::GetAccountResponse) -> Option<String> {
     }
 }
 
-/// A full usage read (D38). `ordinaryUsageAllowed` alone says whether the account may run: no
+/// A full usage read. `ordinaryUsageAllowed` alone says whether the account may run: no
 /// answer is unavailable, never allowed.
 pub(super) fn account_usage(
     read: &types::GetAccountRateLimitsResponse,
@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn unknown_items_keep_their_codex_type_and_long_output_is_capped() {
         // Catches an item kind Kratos does not describe being dropped from history, and command
-        // output stored whole (L3).
+        // output stored whole.
         let search = item(json!({ "type": "webSearch", "id": "w-1", "query": "rust" }));
         let noisy = item(
             json!({ "type": "commandExecution", "id": "c", "command": "yes",

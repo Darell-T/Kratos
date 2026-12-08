@@ -1,16 +1,16 @@
 //! A thread's settings: replacing them, and which ones Codex can honor, judged by the context
-//! windows Codex reports (D76, D87).
+//! windows Codex reports.
 
 use kratos_protocol::{ContextLimit, RequiredText, ThreadId, ThreadSettings};
 
 use super::ProviderError;
 use super::actor::Actor;
 
-/// The smallest context window a thread may ask for (D76).
+/// The smallest context window a thread may ask for.
 const MIN_CONTEXT_TOKENS: u64 = 1_000;
 
 impl Actor {
-    /// Replaces the thread's settings. They apply from the next turn (D87): a context limit
+    /// Replaces the thread's settings. They apply from the next turn: a context limit
     /// applies once Codex loads the thread again, which happens before that turn.
     pub(super) async fn set_settings(
         &mut self,
@@ -31,7 +31,7 @@ impl Actor {
 
     /// Refuses a context window outside the floor and the window the model reported with no
     /// setting of Kratos's in force. Kratos never claims a window larger than the
-    /// model's (D76). `loaded_model` is the model Codex runs the thread with when the settings
+    /// model's. `loaded_model` is the model Codex runs the thread with when the settings
     /// name none.
     pub(super) fn check_settings(
         &self,
@@ -65,7 +65,7 @@ impl Actor {
         }
     }
 
-    /// Learns a model's own context window from Codex's report on `thread_id` (D76).
+    /// Learns a model's own context window from Codex's report on `thread_id`.
     pub(super) fn learn_window(&mut self, thread_id: &ThreadId, reported: Option<i64>) {
         let Some(thread) = self.threads.get(thread_id) else {
             return;
@@ -77,7 +77,7 @@ impl Actor {
             && let (Some(window), Some(model)) = (reported, thread.model())
             && let Ok(window) = u64::try_from(window)
         {
-            // The model's own window, seen with no setting of Kratos's in force (D76).
+            // The model's own window, seen with no setting of Kratos's in force.
             self.windows.insert(model.to_owned(), window);
         }
     }

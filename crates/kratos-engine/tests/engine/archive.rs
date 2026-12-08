@@ -1,4 +1,4 @@
-//! Archiving a thread (R5, D16, D27), against real git in temporary repositories.
+//! Archiving a thread, against real git in temporary repositories.
 
 use std::path::Path;
 use std::time::Instant;

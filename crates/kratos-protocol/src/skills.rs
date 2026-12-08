@@ -1,4 +1,4 @@
-//! What a thread's agent CLI offers in the thread's folder (D97).
+//! What a thread's agent CLI offers in the thread's folder.
 
 use serde::{Deserialize, Serialize};
 

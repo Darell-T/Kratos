@@ -117,8 +117,8 @@ async fn a_steer_codex_refuses_puts_the_message_back_in_the_queue() {
 
 #[tokio::test]
 async fn a_steer_whose_answer_is_lost_is_never_sent_again() {
-    // Catches D11 broken for steering: a steer that may have reached Codex retried, or run as the
-    // next turn.
+    // Catches the never-resend rule broken for steering: a steer that may have reached Codex
+    // retried, or run as the next turn.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     harness.send("b", "also this").await;

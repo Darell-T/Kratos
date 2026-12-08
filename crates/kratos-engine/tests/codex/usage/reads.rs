@@ -1,4 +1,4 @@
-//! What Codex says about the account's usage, and a turn that stops at its limit (D38, D39).
+//! What Codex says about the account's usage, and a turn that stops at its limit.
 
 use kratos_engine::usage::LimitStop;
 use kratos_protocol::{Allowance, PauseReason, Provider, ThreadEventBody};
@@ -19,7 +19,7 @@ fn read(allowed: Option<bool>, used_percent: i64) -> serde_json::Value {
 #[tokio::test]
 async fn a_turn_stopped_at_the_usage_limit_pauses_and_goes_to_the_scheduler() {
     // Catches a limit stop treated as an ordinary failure, which nobody would continue, or one the
-    // queue runs past (D39).
+    // queue runs past.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
 
@@ -58,7 +58,7 @@ async fn a_turn_stopped_at_the_usage_limit_pauses_and_goes_to_the_scheduler() {
 
 #[tokio::test]
 async fn a_full_read_sets_the_allowance_and_a_missing_answer_never_allows() {
-    // Catches a read without Codex's answer counted as permission to run (D38).
+    // Catches a read without Codex's answer counted as permission to run.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
 

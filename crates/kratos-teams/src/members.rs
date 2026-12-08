@@ -1,7 +1,7 @@
 //! Who is on the Team and which job each member holds.
 //!
 //! Identity and role are separate. A member keeps its Kratos thread and history for the whole task,
-//! and a role change moves jobs between members without touching either (D77).
+//! and a role change moves jobs between members without touching either.
 
 use std::fmt;
 
@@ -48,7 +48,7 @@ impl fmt::Display for Role {
 }
 
 /// What the rules need to know about a member. The branch name starts with the implementer's
-/// provider (D36). The model, permission, and thread belong to the engine.
+/// provider. The model, permission, and thread belong to the engine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
     pub id: MemberId,

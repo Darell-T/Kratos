@@ -47,7 +47,7 @@ try {
     }
     $report | ConvertTo-Json -Depth 8 -Compress
     if ($timings.dispatch.p95Ms -gt 5 -or $timings.completion.p95Ms -gt 5 -or $workingSet -gt 60 * 1024 * 1024) {
-        throw 'R3 performance budget exceeded'
+        throw 'Engine performance budget exceeded'
     }
 } finally {
     if ($null -ne $engineProcess -and -not $engineProcess.HasExited) {

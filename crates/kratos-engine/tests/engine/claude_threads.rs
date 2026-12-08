@@ -49,7 +49,7 @@ fn first_process_received(log: &Path) -> Vec<Value> {
 
 #[test]
 fn a_claude_thread_takes_messages_through_the_agent_routes_and_a_stop_reaches_its_process() {
-    // Catches the routes still answering a Claude thread from Codex or from R2's plain log once
+    // Catches the routes still answering a Claude thread from Codex or from the old plain log once
     // Claude can run: the message must reach the CLI as a queued message (201 with a message, not
     // an event), a stop must reach the CLI, and a setting the CLI cannot honor must be refused.
     let home = tempfile::tempdir().unwrap();

@@ -1,4 +1,4 @@
-//! Messages from the user to a member (D33). The user can message any member at any time, and a
+//! Messages from the user to a member. The user can message any member at any time, and a
 //! message never replaces the step that is running.
 //!
 //! The engine records the message with its target member and a delivery id before it tries to

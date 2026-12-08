@@ -1,7 +1,7 @@
-//! The account Claude runs under: the plan that pays for it (D24), its usage (D38), and the turns
-//! that stop at its usage limit (D39).
+//! The account Claude runs under: the plan that pays for it, its usage, and the turns
+//! that stop at its usage limit.
 //!
-//! Claude gives no account id, and the email is never kept (D24), so one account stands for the
+//! Claude gives no account id, and the email is never kept, so one account stands for the
 //! provider and the plan its `initialize` reports is the only way to notice that it changed.
 //! Usage arrives two ways. A `rate_limit_event` says what the server just applied, and a
 //! `get_usage` read after each session starts, and whenever the scheduler asks, says what the
@@ -54,7 +54,7 @@ impl Actor {
     }
 
     /// Asks the thread's open session for the account's usage. A read finished after the account
-    /// changed is dropped (D38).
+    /// changed is dropped.
     pub(super) fn read_usage(&self, thread_id: &ThreadId, reply: Option<Reply<()>>) {
         let open = self.threads.get(thread_id).and_then(|thread| thread.open());
         let Some(open) = open else {
@@ -125,7 +125,7 @@ impl Actor {
     }
 
     /// Records what a `rate_limit_event` states, and remembers it for the end of the turn. The
-    /// event changes nothing else: only the turn's result decides a stop (D39). A status Kratos
+    /// event changes nothing else: only the turn's result decides a stop. A status Kratos
     /// does not know is written on the running turn, since Kratos never continues on it.
     pub(super) async fn on_rate_limit(&mut self, thread_id: &ThreadId, event: RateLimitEvent) {
         let info = event.rate_limit_info;

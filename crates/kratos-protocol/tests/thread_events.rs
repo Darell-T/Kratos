@@ -1,4 +1,4 @@
-//! The R3 event kinds and request bodies against literal JSON.
+//! The thread event kinds and request bodies against literal JSON.
 //!
 //! Stored events outlive the build that wrote them, so a renamed field or kind leaves older rows
 //! unreadable. Round-trips between two builds of the same types would not notice; literal text
@@ -503,7 +503,7 @@ fn a_message_body_is_text_or_parts_with_an_optional_id() {
 #[test]
 fn thread_settings_refuse_unknown_fields() {
     // Catches a misspelled setting that would otherwise be dropped while the client believes it
-    // applied, which D76 forbids.
+    // applied.
     let settings: ThreadSettings = serde_json::from_str(
         r#"{"model":null,"permission":"fullAccess","planMode":true,"contextLimitTokens":null}"#,
     )

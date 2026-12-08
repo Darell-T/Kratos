@@ -358,7 +358,7 @@ impl Actor {
     }
 
     /// Runs `job` as one write to the thread's records. A write that fails parks the provider
-    /// rather than let Claude run unrecorded (L2), and the caller gets the error.
+    /// rather than let Claude run unrecorded, and the caller gets the error.
     pub(super) async fn write<T, F>(
         &mut self,
         thread_id: &ThreadId,
@@ -383,7 +383,7 @@ impl Actor {
 
     /// Ends every CLI and refuses new work, because the records can no longer keep up with Claude.
     /// Messages in flight stay as they are; the next engine start settles them from the
-    /// transcript (L1).
+    /// transcript.
     fn park(&mut self, reason: String) {
         if self.lifecycle.is_parked() {
             return;

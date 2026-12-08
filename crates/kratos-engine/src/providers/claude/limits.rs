@@ -1,4 +1,4 @@
-//! Claude's account limits in Kratos's terms (D38): the windows a `rate_limit_event` and a
+//! Claude's account limits in Kratos's terms: the windows a `rate_limit_event` and a
 //! `get_usage` read report, and whether the account may run.
 //!
 //! The two sources differ. An event states what the server just applied, as a fraction and Unix

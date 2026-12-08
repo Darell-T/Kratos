@@ -104,7 +104,7 @@ impl Actor {
         }
     }
 
-    /// Saves each reply and tool call of a completed assistant message (D88).
+    /// Saves each reply and tool call of a completed assistant message.
     async fn on_assistant(&mut self, thread_id: &ThreadId, assistant: &Assistant) {
         let ids = assistant.user_message_uuids.as_deref().unwrap_or_default();
         let turn = self.assistant_turn(thread_id, ids).await;
@@ -154,8 +154,8 @@ impl Actor {
         None
     }
 
-    /// Shows a reply as it is written, and the context each request fills as it starts and ends
-    /// (D76), to the clients following the thread.
+    /// Shows a reply as it is written, and the context each request fills as it starts and ends,
+    /// to the clients following the thread.
     fn on_stream(&mut self, thread_id: &ThreadId, stream: &StreamEvent) {
         let Some((turn_id, window)) = self
             .threads

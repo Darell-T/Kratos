@@ -1,6 +1,6 @@
-//! Every process Codex starts ends with the engine (D5). On Windows the job object Kratos puts
+//! Every process Codex starts ends with the engine. On Windows the job object Kratos puts
 //! Codex in ends them even when the engine is killed; on Unix the engine ends Codex's process
-//! group when it stops, and a killed engine leaving them behind is later work (D17).
+//! group when it stops, and a killed engine leaving them behind is later work.
 
 use std::thread;
 use std::time::{Duration, Instant};

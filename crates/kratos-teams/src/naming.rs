@@ -38,7 +38,7 @@ pub fn commit_subject(title: &str, round: u32) -> String {
 
 const SLUG_LIMIT: usize = 40;
 
-/// `codex/add-login`: the implementer's provider, a slash, and a slug of the title (D36). `taken`
+/// `codex/add-login`: the implementer's provider, a slash, and a slug of the title. `taken`
 /// is the repository's existing branch names, and a clash gets `-2`, `-3`, and so on.
 pub fn branch_name(provider: Provider, title: &str, taken: &[String]) -> String {
     let mut slug = String::new();

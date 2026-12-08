@@ -1,6 +1,6 @@
 //! A thread's queue of messages: sending, removing, retrying, and discarding them, settling
-//! uncertain ones from Codex's history, resuming a paused queue, and continuing after a usage limit
-//! (D11, D39, D85). What holds or pauses the queue is written inside the write of the step that
+//! uncertain ones from Codex's history, resuming a paused queue, and continuing after a usage limit.
+//! What holds or pauses the queue is written inside the write of the step that
 //! needs it.
 
 use kratos_codex_client::{RequestError, types};

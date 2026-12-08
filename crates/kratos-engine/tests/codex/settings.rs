@@ -1,5 +1,5 @@
 //! Changing a thread's settings: when a change takes effect, and which context limits Codex can
-//! honor (D76, D87).
+//! honor.
 
 use std::time::Duration;
 
@@ -263,7 +263,7 @@ async fn learn_the_window(harness: &mut Harness, window: i64) {
 #[tokio::test]
 async fn a_context_limit_waits_until_codex_has_reported_the_model_s_window() {
     // Catches a limit accepted with nothing to check it against, which could claim a window larger
-    // than the model's (D76).
+    // than the model's.
     let harness = Harness::start(Options::default()).await;
 
     let refused = harness
@@ -279,7 +279,7 @@ async fn a_context_limit_waits_until_codex_has_reported_the_model_s_window() {
 
 #[tokio::test]
 async fn a_negative_window_from_codex_is_not_taken_as_the_model_s_window() {
-    // Catches a negative window read as a huge one, which would accept any context limit (D76).
+    // Catches a negative window read as a huge one, which would accept any context limit.
     let mut harness = Harness::start(Options::default()).await;
     learn_the_window(&mut harness, -1).await;
 
@@ -296,7 +296,7 @@ async fn a_negative_window_from_codex_is_not_taken_as_the_model_s_window() {
 
 #[tokio::test]
 async fn a_context_limit_larger_than_the_model_s_window_is_refused() {
-    // Catches Kratos inventing a larger window than the model has (D76).
+    // Catches Kratos inventing a larger window than the model has.
     let mut harness = Harness::start(Options::default()).await;
     learn_the_window(&mut harness, 200_000).await;
 
@@ -369,7 +369,7 @@ async fn a_limit_changed_while_a_turn_runs_reaches_codex_before_the_next_turn() 
 #[tokio::test]
 async fn a_permission_changed_mid_turn_applies_from_the_next_turn() {
     // Catches a looser permission that reaches the turn already running, whose sandbox was chosen
-    // under the stricter one (D87).
+    // under the stricter one.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     let full_access = ThreadSettings {

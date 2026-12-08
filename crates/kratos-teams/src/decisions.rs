@@ -76,11 +76,11 @@ pub enum Decision {
     ReassignRoles {
         to: Bindings,
     },
-    /// Wait out a long or unknown usage-limit wait, and let the scheduler carry on (D41).
+    /// Wait out a long or unknown usage-limit wait, and let the scheduler carry on.
     KeepWaiting,
-    /// Let the engine try the stopped role on another account, this once (D40).
+    /// Let the engine try the stopped role on another account, this once.
     ApproveHandoff,
-    /// Wait for the reset instead (D40).
+    /// Wait for the reset instead.
     DeclineHandoff,
 }
 
@@ -625,13 +625,13 @@ pub struct ApprovalReport {
     pub approved_by: ApprovedBy,
     pub rounds: usize,
     /// Findings that never blocked: nits, pre-existing bugs, design opinions, and real problems
-    /// outside the changed lines. They are ranked by severity (D94).
+    /// outside the changed lines. They are ranked by severity.
     pub listed: Vec<Finding>,
     /// Findings Kratos could not confirm, with the reason.
     pub dropped: Vec<Finding>,
     /// Changed files outside the agreed scope.
     pub outside_scope: Vec<String>,
-    /// Every probe, kept or rejected or still offered, with the output that showed the bug (D78).
+    /// Every probe, kept or rejected or still offered, with the output that showed the bug.
     pub probes: Vec<Probe>,
 }
 

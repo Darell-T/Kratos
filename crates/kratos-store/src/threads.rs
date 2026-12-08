@@ -163,7 +163,7 @@ impl Store {
     }
 
     /// Every thread whose log shows a turn running, with that turn. After a restart no process
-    /// runs any of them (L1).
+    /// runs any of them.
     pub fn threads_with_running_turns(&self) -> Result<Vec<(ThreadId, TurnId)>, StoreError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, running_turn FROM threads WHERE running_turn IS NOT NULL ORDER BY rowid",
@@ -226,7 +226,7 @@ impl ThreadWrite<'_> {
         }
     }
 
-    /// Replaces the thread's settings, which apply from its next turn (D87).
+    /// Replaces the thread's settings, which apply from its next turn.
     pub fn set_settings(&mut self, settings: ThreadSettings) -> Result<(), StoreError> {
         self.require_active_thread()?;
         self.transaction.execute(
@@ -378,7 +378,7 @@ impl ThreadWrite<'_> {
     }
 
     /// Records that a provider session now serves the thread under the provider's own id, and the
-    /// plan that pays for it (D24).
+    /// plan that pays for it.
     pub fn begin_provider_session(
         &mut self,
         provider: Provider,

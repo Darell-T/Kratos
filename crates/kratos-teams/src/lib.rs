@@ -2,7 +2,7 @@
 //! randomness.
 //!
 //! A Team is two or three members that plan, build, and review each other's work on one task.
-//! Kratos's own code, and not a model, holds everyone to the process (D29), and this crate is that
+//! Kratos's own code, and not a model, holds everyone to the process, and this crate is that
 //! code. The engine runs it with real agents, git, and SQLite.
 //!
 //! ```text

@@ -15,7 +15,7 @@
 //! A message that corrects the previous one in the same session carries only the problem and what
 //! to do. A new or replacement session always gets the full text, because it has seen nothing.
 //!
-//! A message never holds the implementer's conversation or summary for the reviewer (D90), the
+//! A message never holds the implementer's conversation or summary for the reviewer, the
 //! findings Kratos dropped or listed for the implementer, or the reviewer's conversation for
 //! anyone.
 
@@ -538,7 +538,7 @@ fn history(finding: &Finding) -> Option<String> {
 }
 
 /// When the user delegated probe retention, the implementer gets the probes for the findings it
-/// fixes and the user's constraints (D78).
+/// fixes and the user's constraints.
 fn probe_offer(view: &TaskView) -> Option<String> {
     let ProbePolicy::Delegated { constraints } = &view.policy.probes else {
         return None;
@@ -612,7 +612,7 @@ fn answer_message(view: &TaskView, question: &Question) -> String {
 }
 
 /// What the implementer reported at each handoff, so a planner can answer a reviewer's question
-/// about the implementer's reasons without the implementer's conversation (D90).
+/// about the implementer's reasons without the implementer's conversation.
 fn implementer_record(view: &TaskView) -> Option<String> {
     let lines: Vec<String> = view
         .rounds

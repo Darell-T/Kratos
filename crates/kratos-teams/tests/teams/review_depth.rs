@@ -1,4 +1,4 @@
-//! Review depth and ranking (D94). A small change gets one pass. A large change also gets a
+//! Review depth and ranking. A small change gets one pass. A large change also gets a
 //! security pass and a regressions pass, each once per task and each from a fresh reviewer session.
 //! Findings reach the user ranked by severity.
 

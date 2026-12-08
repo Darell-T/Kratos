@@ -1,4 +1,4 @@
-//! The records R3 adds: the message queue, approvals, questions, continuations, and thread state.
+//! The thread records: the message queue, approvals, questions, continuations, and thread state.
 
 use std::path::Path;
 
@@ -119,7 +119,7 @@ fn approval(name: &str) -> Approval {
 #[test]
 fn a_full_queue_refuses_a_new_message_and_a_resent_id_stores_nothing_new() {
     // Catches a limit checked outside the write that stores the message, which lets an eleventh
-    // message in (D85), and a client retry that queues the same message twice.
+    // message in, and a client retry that queues the same message twice.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     for n in 0..MAX_PENDING {
@@ -171,8 +171,8 @@ fn a_delivered_message_leaves_room_and_a_continuation_goes_ahead_of_the_waiting_
 
 #[test]
 fn a_message_whose_delivery_is_uncertain_is_never_queued_again() {
-    // Catches a store that lets a caller resend a message the provider may already have acted on
-    // (D11). Only the provider's history or the user may settle it.
+    // Catches a store that lets a caller resend a message the provider may already have acted on.
+    // Only the provider's history or the user may settle it.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     enqueue(&mut store, &thread, "m", QueuePlace::Back);
@@ -231,7 +231,7 @@ fn a_write_that_fails_halfway_leaves_neither_its_change_nor_its_event() {
 #[test]
 fn the_first_decision_on_an_approval_counts_and_a_later_one_gets_it_back() {
     // Catches a second device overwriting the first decision, or getting an error instead of the
-    // recorded outcome (D83), and a close that reopens a decided request.
+    // recorded outcome, and a close that reopens a decided request.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     let mut write = store.write_thread(&thread).unwrap();
@@ -421,8 +421,7 @@ fn continuation(name: &str, state: ContinuationState) -> Continuation {
 #[test]
 fn a_thread_has_one_open_continuation_and_sending_it_queues_its_message_once() {
     // Catches two schedulers' timers each planning a continuation for one stop, and a send that
-    // queues the message but leaves the continuation open, so a restart would send it again
-    // (D39).
+    // queues the message but leaves the continuation open, so a restart would send it again.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     enqueue(&mut store, &thread, "later", QueuePlace::Back);
@@ -867,8 +866,8 @@ fn the_largest_context_limit_is_stored_and_read_back_unchanged() {
 
 #[test]
 fn settings_pauses_and_running_turns_survive_reopening() {
-    // Catches state kept only in memory: after a restart the engine must know a turn was running
-    // (L1), why the queue waits, and what the next turn runs with (D87).
+    // Catches state kept only in memory: after a restart the engine must know a turn was running,
+    // why the queue waits, and what the next turn runs with.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     let settings = ThreadSettings {

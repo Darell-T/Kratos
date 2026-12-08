@@ -1,5 +1,5 @@
 //! Requests Codex sends for the user: what the thread's permission settles alone, what reaches the
-//! user and why, and how each request closes (D83, D84).
+//! user and why, and how each request closes.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -46,7 +46,7 @@ async fn requested(harness: &mut Harness) -> Approval {
 #[tokio::test]
 async fn under_ask_me_every_command_reaches_the_user_and_the_first_decision_wins() {
     // Catches a permission that lets a command run unseen under Ask me, and a second decision,
-    // from another device, overriding the first or answering Codex twice (D83).
+    // from another device, overriding the first or answering Codex twice.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
 
@@ -125,7 +125,7 @@ async fn a_command_in_another_thread_s_turn_is_decided_by_that_thread_s_permissi
 
 #[tokio::test]
 async fn a_dangerous_command_reaches_the_user_under_full_access() {
-    // Catches the dangerous-command check skipped for the most trusting permission (D18).
+    // Catches the dangerous-command check skipped for the most trusting permission.
     let mut harness = Harness::start(with_permission(Permission::FullAccess)).await;
     harness.running_turn("a", "turn-1").await;
 
@@ -172,7 +172,7 @@ async fn a_command_that_asks_to_leave_the_sandbox_reaches_the_user() {
 #[tokio::test]
 async fn a_patch_into_kratos_s_own_folder_reaches_the_user_under_full_access() {
     // Catches the measured hole: an approved patch writes outside the sandbox, so a patch into a
-    // protected folder must reach the user whatever the permission (D20).
+    // protected folder must reach the user whatever the permission.
     let mut harness = Harness::start(with_permission(Permission::FullAccess)).await;
     harness.running_turn("a", "turn-1").await;
     let target = harness.root.path().join("kratos").join(CLIENT_TOKEN_FILE);

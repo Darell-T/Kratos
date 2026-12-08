@@ -6,7 +6,7 @@
 //! The plan fixes the agreed scope of the work. Scope is advice to the reviewer, not a wall: Kratos
 //! lists the changed files outside it in the review package, because lockfiles and generated files
 //! change as side effects, and the reviewer judges them. An implementer who needs more scope asks
-//! the user with a plan-change request (D30, D32).
+//! the user with a plan-change request.
 
 use std::fmt;
 
@@ -75,7 +75,7 @@ impl<'de> Deserialize<'de> for ScopePattern {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskPlan {
     pub build: String,
-    /// Checkable statements. A quote from here counts as requirement evidence (D30).
+    /// Checkable statements. A quote from here counts as requirement evidence.
     pub done_means: Vec<String>,
     /// Never empty. A plan that covers every file says `**`, on purpose.
     pub scope: Vec<ScopePattern>,
@@ -129,7 +129,7 @@ impl TaskPlan {
 }
 
 /// A request to change the agreed plan, most often to touch more files. It always goes to the user,
-/// even in a Team with a planner (D32).
+/// even in a Team with a planner.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanChangeRequest {
     pub reason: String,
@@ -146,7 +146,7 @@ pub struct Amendment {
     pub instructions: Option<String>,
 }
 
-/// What the user allowed when they handed probe retention to the implementer (D78). It is recorded
+/// What the user allowed when they handed probe retention to the implementer. It is recorded
 /// when the task starts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeConstraints {

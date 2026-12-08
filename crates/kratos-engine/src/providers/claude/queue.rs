@@ -1,5 +1,5 @@
 //! A thread's queue of messages: sending, removing, retrying, and discarding them, resuming a
-//! paused queue, and settling an uncertain message from Claude's own transcript (D11, D85). What
+//! paused queue, and settling an uncertain message from Claude's own transcript. What
 //! holds or pauses the queue is written inside the write of the step that needs it.
 
 use std::path::Path;
@@ -178,7 +178,7 @@ impl Actor {
     }
 
     /// Records the transcript's verdict on a discarded message: accepted when Claude's history
-    /// holds it, cancelled when it does not. Never sends it again (D11).
+    /// holds it, cancelled when it does not. Never sends it again.
     pub(super) async fn finish_discard(
         &mut self,
         thread_id: ThreadId,

@@ -1,4 +1,4 @@
-//! The usage scheduler's durable plans to carry on turns that stopped at a usage limit (D39).
+//! The usage scheduler's durable plans to carry on turns that stopped at a usage limit.
 //!
 //! A thread has at most one open continuation, `scheduled` or `awaitingUser`, which a unique index
 //! enforces. Sending one queues its message and marks it `sent` in the same write, so a crash
@@ -250,7 +250,7 @@ impl Store {
         continuation(&self.connection, id)
     }
 
-    /// Every open continuation, for re-arming the scheduler's timers after a restart (L6).
+    /// Every open continuation, for re-arming the scheduler's timers after a restart.
     pub fn open_continuations(&self) -> Result<Vec<(ThreadId, Continuation)>, StoreError> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {COLUMNS} FROM continuations WHERE state IN ({OPEN})

@@ -172,7 +172,7 @@ impl RulesSnapshot {
     }
 }
 
-/// Who decides which of the reviewer's probe tests become permanent tests (D78).
+/// Who decides which of the reviewer's probe tests become permanent tests.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProbePolicy {
@@ -184,7 +184,7 @@ pub enum ProbePolicy {
 }
 
 /// How many review rounds a task runs before it pauses at the cap. Only the user's explicit request
-/// adds rounds (D89).
+/// adds rounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct RoundCap(NonZeroU32);
@@ -206,7 +206,7 @@ impl Default for RoundCap {
     }
 }
 
-/// What counts as a large change, which gets the deeper review (D94). Either limit reached makes it
+/// What counts as a large change, which gets the deeper review. Either limit reached makes it
 /// large. These are proposed numbers that the user can change per Team.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LargeChange {
@@ -230,7 +230,7 @@ pub struct ChangeSize {
     pub lines: u32,
 }
 
-/// How deep the reviews of a round go (D94).
+/// How deep the reviews of a round go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Depth {
@@ -270,7 +270,7 @@ pub struct TaskPolicy {
     pub security_pass: bool,
     #[serde(default)]
     pub probes: ProbePolicy,
-    /// D40. Off by default. A usage limit never offers to move a role to another account unless
+    /// Off by default. A usage limit never offers to move a role to another account unless
     /// this is true, and even then each handoff needs the user's approval.
     #[serde(default)]
     pub account_handoff: bool,
@@ -278,7 +278,7 @@ pub struct TaskPolicy {
     pub round_cap: RoundCap,
     #[serde(default)]
     pub large_change: LargeChange,
-    /// The implementer's permission. The planner and the reviewer have fixed access (D84, D93).
+    /// The implementer's permission. The planner and the reviewer have fixed access.
     pub permission: Permission,
 }
 
@@ -296,7 +296,7 @@ pub struct TaskStarted {
     /// The first line of the request, from `naming::task_title`. It is stored and not derived
     /// again, so a later version of that function cannot rename the commits of a task in flight.
     pub title: String,
-    /// From `naming::branch_name`, which starts it with the implementer's provider (D36).
+    /// From `naming::branch_name`, which starts it with the implementer's provider.
     pub branch: String,
     pub base: Sha,
     pub rules: RulesSnapshot,
@@ -370,13 +370,12 @@ pub enum Fact {
         message: MessageId,
         resumes_at: Option<UnixMillis>,
     },
-    /// The scheduler will not resume by itself, and the user must decide (D41).
+    /// The scheduler will not resume by itself, and the user must decide.
     ContinuationDeclined {
         step: StepId,
         why: Declined,
     },
-    /// The engine tried to hand the stopped role to another account, after the user approved it
-    /// (D40).
+    /// The engine tried to hand the stopped role to another account, after the user approved it.
     AccountHandoff {
         step: StepId,
         outcome: HandoffOutcome,
@@ -426,7 +425,7 @@ pub struct EvidenceChecked {
     pub security_hits: Option<Vec<TriggerHit>>,
 }
 
-/// What git showed about one probe the implementer added (D78). The rules decide from it whether
+/// What git showed about one probe the implementer added. The rules decide from it whether
 /// the probe stays, so the engine cannot keep one the user's constraints refuse.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[expect(
@@ -472,8 +471,8 @@ pub enum Disposition {
     Queued,
 }
 
-/// Why the scheduler handed the decision to the user. R3 owns the cutoff and the evidence, and the
-/// rules do not know the number of hours (D41).
+/// Why the scheduler handed the decision to the user. The engine's usage scheduler owns the
+/// cutoff and the evidence, and the rules do not know the number of hours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Declined {

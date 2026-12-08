@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Exercise all host paths; the real sandbox blocking tests run separately on Windows (D99).
+        # Exercise all host paths; the real sandbox blocking tests run separately on Windows.
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

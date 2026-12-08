@@ -1,4 +1,4 @@
-//! The context a Claude thread fills (D76): what each request reports while a turn runs, and
+//! The context a Claude thread fills: what each request reports while a turn runs, and
 //! what a turn's result says when it ends, over a real store, driving the scripted `fake-claude`.
 
 use kratos_protocol::{ContextUsage, LiveUpdate, ThreadEventBody, TurnId};
@@ -10,7 +10,7 @@ use crate::usage::{recorded, second_turn};
 #[tokio::test]
 async fn a_result_reports_the_last_requests_context_in_the_turn_and_live() {
     // Catches context lost at the turn's end, the cache counted outside the input, or a window
-    // taken from the wrong place (D76).
+    // taken from the wrong place.
     let mut harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
     let (_, mut live) = harness.hub.watch_live(&harness.thread_id);
@@ -197,7 +197,7 @@ fn context(input: i64, cached: i64, output: i64, window: Option<i64>) -> Context
 #[tokio::test]
 async fn each_request_reports_its_context_live_before_the_turn_ends() {
     // Catches context shown only when a turn ends, a request's cache counted outside its input,
-    // and a window guessed before any turn reported one or forgotten after one did (D76).
+    // and a window guessed before any turn reported one or forgotten after one did.
     let harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
     let (_, mut live) = harness.hub.watch_live(&harness.thread_id);

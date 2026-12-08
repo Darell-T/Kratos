@@ -14,7 +14,7 @@
 //! - Unix: the child leads a new process group, and dropping kills the group. The group is
 //!   signalled at most once, and only while its leader is unreaped, because a reaped leader's group
 //!   id can pass to an unrelated program. A process that leaves the group, or an engine killed with
-//!   SIGKILL, leaves processes behind. Proving macOS and Linux isolation is later work (D17).
+//!   SIGKILL, leaves processes behind. Proving macOS and Linux isolation is later work.
 
 pub mod output;
 

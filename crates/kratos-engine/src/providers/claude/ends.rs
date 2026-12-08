@@ -1,5 +1,5 @@
-//! How a turn ends: its outcome, the report a report format asks for, the context it used (D76),
-//! and whether it stopped at the account's usage limit (D39). One write records them all, so the
+//! How a turn ends: its outcome, the report a report format asks for, the context it used,
+//! and whether it stopped at the account's usage limit. One write records them all, so the
 //! log never shows a turn that ended without the pause that explains why nothing follows it.
 
 use kratos_claude_client::{
@@ -99,7 +99,7 @@ impl TurnEnd {
     }
 }
 
-/// The context the turn's last request filled, the same meaning as Codex's `last` counts (D76):
+/// The context the turn's last request filled, the same meaning as Codex's `last` counts:
 /// input includes what the cache holds, and the total is input plus output. Claude counts thinking
 /// inside its output and reports no split per request, so the reasoning share is zero. A result
 /// that lists no request has no context, never a context of zeros.

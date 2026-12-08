@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use kratos_protocol::{Permission, ThreadSettings};
 
-/// The profile a turn selects, from the thread's settings at the turn's start (D87).
+/// The profile a turn selects, from the thread's settings at the turn's start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Profile {
     /// Reads everything but Kratos's data and writes nothing.
@@ -66,8 +66,8 @@ impl NpmCache {
     }
 }
 
-/// Folders an agent may not change without the user (D20), and Kratos's own data folder, which an
-/// agent may not even read (D19).
+/// Folders an agent may not change without the user, and Kratos's own data folder, which an
+/// agent may not even read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProtectedFolders {
     kratos_home: PathBuf,

@@ -1,8 +1,8 @@
-//! Settling unfinished Claude work after an engine restart or a CLI exit (L1).
+//! Settling unfinished Claude work after an engine restart or a CLI exit.
 //!
 //! No CLI outlives the engine that started it, so after a restart nothing runs: a turn the log
 //! shows running ended, and a message written to a CLI may or may not have reached the transcript.
-//! The transcript is Claude's own record of what it took, so it settles each message (D11): one it
+//! The transcript is Claude's own record of what it took, so it settles each message: one it
 //! holds was delivered, one it lacks is unknown, never undelivered, unless Claude had not begun a
 //! turn, and a transcript cut off mid-write makes every other message unknown.
 

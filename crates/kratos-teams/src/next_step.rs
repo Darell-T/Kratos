@@ -36,7 +36,7 @@ pub enum Step {
     /// access, and record the new bindings together. The result is `RolesReassigned` or
     /// `RoleChangeRejected`.
     ApplyRoles { from: Bindings, to: Bindings },
-    /// Try to move the stopped role to another account, because the user approved it (D40). The
+    /// Try to move the stopped role to another account, because the user approved it. The
     /// result is `AccountHandoff`.
     HandOffAccount { step: StepId, member: MemberId },
     /// Hand the stopped step to the usage scheduler, the only owner of automatic continuation.

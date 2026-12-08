@@ -1,5 +1,5 @@
 //! The provider that drives a thread, one dispatch over [`Provider`] for everything that reaches
-//! an agent: the HTTP routes and the usage scheduler (D39). Code that serves both providers calls
+//! an agent: the HTTP routes and the usage scheduler. Code that serves both providers calls
 //! these methods instead of matching on the provider itself.
 
 use kratos_protocol::{ContinuationId, Provider, ThreadId, ThreadSkills};
@@ -11,7 +11,7 @@ use super::{Continued, ProviderError};
 const NO_CODEX_SLASH_COMMANDS: &str =
     "Codex's app-server protocol does not list its slash commands, so Kratos cannot offer them";
 
-/// Kratos loads only the user's Claude settings (D21), so what a project defines is not in the
+/// Kratos loads only the user's Claude settings, so what a project defines is not in the
 /// CLI's list.
 const CLAUDE_COMMANDS_FROM_USER_SETTINGS: &str = "Kratos loads only your Claude settings, so a project's own slash commands and skills are not listed";
 
@@ -44,7 +44,7 @@ pub(crate) enum Agent<'a> {
 }
 
 impl Agent<'_> {
-    /// Reads the account's usage now (D38). Codex reads it from its one server; Claude reads it
+    /// Reads the account's usage now. Codex reads it from its one server; Claude reads it
     /// through a session of `thread_id`, starting one when none is open.
     pub(crate) async fn refresh_usage(&self, thread_id: &ThreadId) -> Result<(), ProviderError> {
         match self {
@@ -53,7 +53,7 @@ impl Agent<'_> {
         }
     }
 
-    /// What the agent CLI offers in the thread's folder (D97). Codex lists skills and no slash
+    /// What the agent CLI offers in the thread's folder. Codex lists skills and no slash
     /// commands. Claude lists its skills among its slash commands.
     pub(crate) async fn skills(&self, thread_id: ThreadId) -> Result<ThreadSkills, ProviderError> {
         Ok(match self {
@@ -98,7 +98,7 @@ impl Agent<'_> {
     }
 
     /// Queues a continuation's message ahead of the thread's waiting messages and lets the queue
-    /// run (D39). Called by the usage scheduler only.
+    /// run. Called by the usage scheduler only.
     pub(crate) async fn continue_thread(
         &self,
         thread_id: ThreadId,

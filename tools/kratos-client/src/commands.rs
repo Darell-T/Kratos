@@ -323,7 +323,7 @@ fn post(session: &mut Session, args: &Args) -> Result<(), Failure> {
     session.post(&path, &json!({ "text": args.positional[1] }))
 }
 
-/// Text alone goes as `text`; with attachments, as `input` parts, the text first (D86).
+/// Text alone goes as `text`; with attachments, as `input` parts, the text first.
 fn send(session: &mut Session, args: &Args) -> Result<(), Failure> {
     let path = routes::thread_messages(&thread_id(args));
     let text = &args.positional[1];

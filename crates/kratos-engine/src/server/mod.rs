@@ -297,7 +297,7 @@ impl From<StoreError> for ApiError {
 
 impl From<PlaceError> for ApiError {
     /// A place the git state rules out answers 400, git failing answers 500, and both say what
-    /// happened in plain words (L12).
+    /// happened in plain words.
     fn from(error: PlaceError) -> ApiError {
         match error {
             PlaceError::Store(error) => error.into(),

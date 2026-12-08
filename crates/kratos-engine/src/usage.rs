@@ -1,4 +1,4 @@
-//! Account usage (D38), and the stops at a usage limit that the scheduler continues (D39, D41).
+//! Account usage, and the stops at a usage limit that the scheduler continues.
 //!
 //! The tracker holds what each provider account may still use. Providers write what their CLI
 //! reports; the usage API and the resume scheduler read it. A full read replaces an account's
@@ -37,7 +37,7 @@ pub struct LimitStop {
 }
 
 impl LimitStop {
-    /// Reports the stop to the scheduler, which plans the continuation (D39). A scheduler that has
+    /// Reports the stop to the scheduler, which plans the continuation. A scheduler that has
     /// stopped has no plan to make, so a closed channel is not an error.
     pub(crate) fn report(self, stops: &mpsc::UnboundedSender<LimitStop>) {
         let _ = stops.send(self);

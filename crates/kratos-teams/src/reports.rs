@@ -144,8 +144,7 @@ pub struct FindingReport {
     /// The condition that shows the finding is fixed.
     pub fixed_when: String,
     /// Paths of the probe test files that show this finding, or an empty list. Kratos copies them
-    /// into the record, and the approval report lists each with the output that showed the bug
-    /// (D78).
+    /// into the record, and the approval report lists each with the output that showed the bug.
     pub probes: Vec<String>,
 }
 

@@ -1,4 +1,4 @@
-//! The usage scheduler continuing a turn that stopped at a usage limit (D39, D41, L6), on a clock
+//! The usage scheduler continuing a turn that stopped at a usage limit, on a clock
 //! the test moves by hand.
 
 use std::future::Future;
@@ -141,7 +141,7 @@ async fn continuation_starts(harness: &mut Harness) {
 #[tokio::test]
 async fn a_stop_at_the_five_hour_window_continues_at_the_reset_once_codex_allows_it() {
     // Catches a continuation sent before the reset, or sent at the reset on the strength of the
-    // reset time alone instead of a fresh read (D39).
+    // reset time alone instead of a fresh read.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -326,7 +326,7 @@ async fn a_locked_store_keeps_the_continuation_timer_until_the_update_succeeds()
 
 #[tokio::test]
 async fn a_weekly_limit_waits_for_the_user_s_go() {
-    // Catches Kratos resuming on its own after a wait longer than the five-hour window (D41).
+    // Catches Kratos resuming on its own after a wait longer than the five-hour window.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     let scheduler = harness.start_scheduler(clock.clone()).await;
@@ -474,7 +474,7 @@ async fn the_user_resuming_the_thread_cancels_the_continuation() {
 
 #[tokio::test]
 async fn a_scheduled_continuation_survives_a_restart() {
-    // Catches a plan kept only in memory, which a restart before the reset would lose (L6).
+    // Catches a plan kept only in memory, which a restart before the reset would lose.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -733,7 +733,7 @@ async fn a_stop_report_cannot_plan_after_the_user_changes_the_pause() {
 #[tokio::test]
 async fn one_bucket_still_spent_holds_the_continuation_though_the_account_may_run() {
     // Catches a continuation sent when Codex allows the account but a bucket the turn waited on
-    // is still spent (D38).
+    // is still spent.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -776,7 +776,7 @@ async fn one_bucket_still_spent_holds_the_continuation_though_the_account_may_ru
 #[tokio::test]
 async fn a_message_waiting_on_the_user_holds_the_continuation() {
     // Catches a continuation that lifts the pause around a message whose delivery is uncertain,
-    // which would leave that message holding a queue that no longer shows why (D11).
+    // which would leave that message holding a queue that no longer shows why.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -822,7 +822,7 @@ async fn a_message_waiting_on_the_user_holds_the_continuation() {
 
 #[tokio::test]
 async fn a_full_queue_at_the_reset_hands_the_continuation_to_the_user() {
-    // Catches a continuation that goes past the ten-message bound (D85), or one left scheduled
+    // Catches a continuation that goes past the ten-message bound, or one left scheduled
     // with no timer after the queue had no room.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;

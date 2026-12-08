@@ -52,7 +52,7 @@ pub use wire::native_id;
 pub struct ClaudeSettings {
     /// The folders a Claude tool may not read or write without the rules for protected folders.
     pub protected: super::codex::ProtectedFolders,
-    /// The native `claude` executable, found as the user's shell finds it (L8).
+    /// The native `claude` executable, found as the user's shell finds it.
     pub program: PathBuf,
     /// Where Claude Code's native updater reads the newest release on each channel.
     pub release_feed: String,
@@ -71,9 +71,9 @@ pub struct ClaudeSettings {
     pub control_timeout: Duration,
     /// The longest line Kratos reads from a CLI. A longer one ends that CLI's session.
     pub max_line_bytes: usize,
-    /// The wait after a CLI's first failure to run. Each failure in a row doubles it (L4).
+    /// The wait after a CLI's first failure to run. Each failure in a row doubles it.
     pub restart_wait: Duration,
-    /// Failures in a row after which only the user may start the CLI again (L4).
+    /// Failures in a row after which only the user may start the CLI again.
     pub max_restarts: u32,
 }
 
@@ -88,9 +88,9 @@ pub struct ClaudeProvider {
     release: Arc<release::Release>,
 }
 
-/// Starts the actor. It first settles what an earlier engine left unfinished (L1): turns shown
+/// Starts the actor. It first settles what an earlier engine left unfinished: turns shown
 /// running end as interrupted, and messages being sent are settled from Claude's transcripts.
-/// A CLI starts only when a thread's message needs one (L5), or when the scheduler needs the
+/// A CLI starts only when a thread's message needs one, or when the scheduler needs the
 /// account's usage through a thread's session.
 ///
 /// Every turn that stops at a usage limit goes to the scheduler through `limit_stops`, and the
@@ -115,7 +115,7 @@ pub async fn start(
 }
 
 impl ClaudeProvider {
-    /// Records the first decision and returns the recorded outcome on every later attempt (D83).
+    /// Records the first decision and returns the recorded outcome on every later attempt.
     pub async fn decide(
         &self,
         approval_id: ApprovalId,
@@ -156,7 +156,7 @@ impl ClaudeProvider {
         result.await.map_err(|_| ProviderError::Stopped)?
     }
 
-    /// Queues a message, then writes it to Claude when the thread is free (D85). A message id the
+    /// Queues a message, then writes it to Claude when the thread is free. A message id the
     /// client already sent returns that message.
     pub async fn send(
         &self,
@@ -218,7 +218,7 @@ impl ClaudeProvider {
     }
 
     /// Settles a message whose delivery is uncertain: accepted when Claude's transcript has it,
-    /// cancelled when it does not. Never sends it again (D11).
+    /// cancelled when it does not. Never sends it again.
     pub async fn discard(
         &self,
         thread_id: ThreadId,
@@ -246,7 +246,7 @@ impl ClaudeProvider {
             .await
     }
 
-    /// Replaces the thread's settings from its next turn (D87).
+    /// Replaces the thread's settings from its next turn.
     pub async fn set_settings(
         &self,
         thread_id: ThreadId,
@@ -271,7 +271,7 @@ impl ClaudeProvider {
     }
 
     /// Queues a continuation's message ahead of the thread's waiting messages and lets the queue
-    /// run (D39). Called by the usage scheduler only.
+    /// run. Called by the usage scheduler only.
     pub(crate) async fn continue_thread(
         &self,
         thread_id: ThreadId,
@@ -286,7 +286,7 @@ impl ClaudeProvider {
     }
 
     /// Reads the account's usage through a session of the thread, starting one when none runs,
-    /// because the continuation that follows needs it (D38, D39).
+    /// because the continuation that follows needs it.
     pub async fn refresh_usage(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
         self.ask(|reply| actor::Command::WhenOpen {
             thread_id,
@@ -296,7 +296,7 @@ impl ClaudeProvider {
     }
 
     /// Reads the account's usage through a session that is already open, for a usage report
-    /// that should be current (D38). It starts no process, so it fails when none is open.
+    /// that should be current. It starts no process, so it fails when none is open.
     pub async fn refresh_open_usage(&self) -> Result<(), ProviderError> {
         self.ask(|reply| actor::Command::RefreshOpenUsage { reply })
             .await
@@ -332,7 +332,7 @@ impl ClaudeProvider {
         task.await.map_err(|_| ProviderError::Stopped)?
     }
 
-    /// The slash commands the thread's session reports, opening one when none runs (D97).
+    /// The slash commands the thread's session reports, opening one when none runs.
     pub(crate) async fn slash_commands(
         &self,
         thread_id: ThreadId,

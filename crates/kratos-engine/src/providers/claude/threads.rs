@@ -16,7 +16,7 @@ use crate::providers::changes::ChangesRecorder;
 const LONGEST_RESTART_WAIT: Duration = Duration::from_secs(60);
 
 /// What a CLI process is launched with. A thread whose next message needs another launch gets a
-/// new process, because Claude applies these only when it starts (D87).
+/// new process, because Claude applies these only when it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SessionConfig {
     pub model: Option<String>,
@@ -26,7 +26,7 @@ pub(super) struct SessionConfig {
 }
 
 impl SessionConfig {
-    /// Default and plan modes preserve the permission callbacks Kratos decides (D21).
+    /// Default and plan modes preserve the permission callbacks Kratos decides.
     pub(super) fn of(settings: &ThreadSettings) -> SessionConfig {
         SessionConfig {
             model: settings
@@ -44,7 +44,7 @@ impl SessionConfig {
 }
 
 /// The server refused a request, as the latest `rate_limit_event` says. Only the turn's result
-/// decides whether the turn stopped at the usage limit (D39), so the refusal is kept until then.
+/// decides whether the turn stopped at the usage limit, so the refusal is kept until then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Rejection {
     pub resets_at: Option<Timestamp>,
@@ -108,7 +108,7 @@ impl StopState {
 #[derive(Default)]
 pub(super) struct SessionWork {
     /// Messages written to the process that no result has reported yet. The thread is busy while
-    /// any remain (D11).
+    /// any remain.
     in_flight: Vec<InFlight>,
     /// The turn the log shows running. It ends at a result, and messages still in flight after it
     /// start the next turn when Claude takes them.
@@ -511,7 +511,7 @@ pub(super) struct InFlight {
     pub settings: ThreadSettings,
 }
 
-/// Failures of the CLI to run, which delay and finally refuse starting it again (L4).
+/// Failures of the CLI to run, which delay and finally refuse starting it again.
 #[derive(Default)]
 pub(super) enum Restarts {
     #[default]
@@ -612,7 +612,7 @@ pub(super) struct RunningTurn {
     /// The refusal the turn's latest rate limit event reports, or nothing when that event allowed.
     /// Read by the turn's result.
     pub rejection: Option<Rejection>,
-    /// The model that wrote the turn's last reply, which names the window of its context (D76).
+    /// The model that wrote the turn's last reply, which names the window of its context.
     pub answering_model: Option<String>,
     pub changes: ChangesRecorder,
 }
@@ -859,7 +859,7 @@ mod tests {
     #[test]
     fn each_failure_in_a_row_doubles_the_wait_before_the_next_start() {
         // Catches a wait that stays the same after a second death, which would restart a dying
-        // CLI at a steady rate instead of backing off (L4).
+        // CLI at a steady rate instead of backing off.
         let start = Instant::now();
         let mut restarts = Restarts::default();
 
@@ -893,7 +893,7 @@ mod tests {
 
     #[test]
     fn the_failure_that_reaches_the_limit_refuses_with_the_last_error_until_a_reset() {
-        // Catches a stop that hides what the CLI last failed with (L8), and a reset that leaves the
+        // Catches a stop that hides what the CLI last failed with, and a reset that leaves the
         // count behind, so a user who fixed the problem still cannot start it.
         let start = Instant::now();
         let mut restarts = Restarts::default();

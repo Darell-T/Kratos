@@ -10,7 +10,7 @@ use tokio::process::{Child, Command};
 pub(super) const QUICK: Duration = Duration::from_secs(30);
 
 /// How long `git worktree add` may take. Checking out a large repository writes every tracked
-/// file, and users saw removals of big worktrees time out (Appendix I, L12).
+/// file, and users saw removals of big worktrees time out.
 pub(super) const CHECKOUT: Duration = Duration::from_secs(600);
 
 /// The most of git's error output kept for a message. The rest is read and dropped, so git never

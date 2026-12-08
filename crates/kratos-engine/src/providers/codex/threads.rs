@@ -17,7 +17,7 @@ pub(super) struct ThreadState {
     pub folder: String,
     pub settings: ThreadSettings,
     /// The settings the current or last turn started with. Codex's requests during a turn are
-    /// decided by these, so a change applies from the next turn (D87). A request that arrives with
+    /// decided by these, so a change applies from the next turn. A request that arrives with
     /// no turn is decided by the last turn's.
     /// `None` before the first turn, when settings changes have no running work to affect.
     pub turn_settings: Option<ThreadSettings>,
@@ -116,7 +116,7 @@ impl ThreadState {
 
 pub(super) enum ThreadLink {
     /// Not loaded. A load that failed leaves the thread here, and the pause says why. Kratos does
-    /// not start a new Codex thread in its place (L7), and the next use tries again.
+    /// not start a new Codex thread in its place, and the next use tries again.
     Detached,
     Attaching {
         /// Discards that wait for Codex to load the thread, run again once it has.
@@ -145,7 +145,7 @@ impl ThreadLink {
 pub(super) struct AttachedThread {
     pub native_id: String,
     pub model: String,
-    /// The context limit Codex loaded the thread with (D76).
+    /// The context limit Codex loaded the thread with.
     pub context_limit: Option<ContextLimit>,
     /// The access under which this session may have cached approval grants.
     pub access: AccessLimit,
@@ -273,7 +273,7 @@ impl StopRequest {
 pub(super) struct TurnWork {
     pub stop: StopRequest,
     pub changes: ChangesRecorder,
-    /// The latest context report (D76).
+    /// The latest context report.
     pub context: Option<ContextUsage>,
     /// The text of the turn's latest reply, which is the report under a report format.
     pub last_reply: Option<String>,
@@ -315,8 +315,8 @@ pub(super) enum TurnState {
         turn_id: TurnId,
         work: TurnWork,
     },
-    /// Codex ended the turn, but the write that records the end failed, so Codex is stopping
-    /// (L2). Its exit settles the turn.
+    /// Codex ended the turn, but the write that records the end failed, so Codex is stopping.
+    /// Its exit settles the turn.
     EndNotRecorded(EndingTurn),
 }
 

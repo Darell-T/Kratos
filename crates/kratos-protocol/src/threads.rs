@@ -101,7 +101,7 @@ const _: () = match Permission::AskMe {
 };
 
 /// What a thread's next turn runs with. A change applies from the next turn, never to the turn
-/// running now (D87).
+/// running now.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadSettings {
@@ -110,7 +110,7 @@ pub struct ThreadSettings {
     pub permission: Permission,
     /// The agent plans and changes nothing until the plan is approved.
     pub plan_mode: bool,
-    /// How many tokens of context the agent may fill before the provider compacts it (D76).
+    /// How many tokens of context the agent may fill before the provider compacts it.
     /// `None` keeps the provider's own limit. Never above the window the provider reported.
     pub context_limit_tokens: Option<ContextLimit>,
     /// The shape the agent's final reply must take, such as a Teams reviewer's report. Plan mode

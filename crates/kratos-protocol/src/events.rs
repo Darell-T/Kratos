@@ -109,10 +109,10 @@ pub enum ThreadEventBody {
         will_retry: bool,
     },
     /// The scheduler planned, changed, or dropped the continuation of a turn that stopped at a
-    /// usage limit (D39).
+    /// usage limit.
     #[serde(rename = "continuation.changed")]
     ContinuationChanged { continuation: Continuation },
-    /// A provider session began serving the thread, and the plan that pays for it (D24).
+    /// A provider session began serving the thread, and the plan that pays for it.
     #[serde(rename = "provider.session")]
     ProviderSession {
         provider: Provider,
@@ -148,7 +148,7 @@ pub enum PauseReason {
     /// The provider's session cannot serve the thread, for example after a crash.
     Unavailable { error: String },
     /// The turn stopped at the account's usage limit. Kratos's scheduler resumes the work once the
-    /// provider says the account may run again (D39); `resets_at` is when it will ask.
+    /// provider says the account may run again; `resets_at` is when it will ask.
     UsageLimit {
         turn_id: TurnId,
         resets_at: Option<Timestamp>,

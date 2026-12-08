@@ -11,7 +11,7 @@ string_id! {
     ApprovalId
 }
 
-/// Something an agent wants to do that waits for the user's decision (D83).
+/// Something an agent wants to do that waits for the user's decision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Approval {
@@ -93,16 +93,16 @@ pub enum NetworkAccess {
     rename_all_fields = "camelCase"
 )]
 pub enum AskReason {
-    /// The thread's permission is Ask me, or the thread is planning: every action asks (D84).
+    /// The thread's permission is Ask me, or the thread is planning: every action asks.
     AskEveryAction,
-    /// The dangerous-command check flagged the command, which asks under every permission (D18).
+    /// The dangerous-command check flagged the command, which asks under every permission.
     Dangerous,
     /// Kratos cannot check what the request will do: the command does not parse, it opens a shell
     /// or interpreter whose later input never reaches Kratos, or a patch's files are unknown.
     Unchecked,
     /// The agent asks to run outside the sandbox, for more permissions, or for network access.
     Escalation,
-    /// The change touches a folder only the user may let an agent write (D20).
+    /// The change touches a folder only the user may let an agent write.
     ProtectedFolder { path: String },
 }
 
@@ -143,7 +143,7 @@ pub struct DecideApproval {
 }
 
 /// What became of an approval. A decision on one device closes the request everywhere, and a
-/// later decision gets this recorded outcome back (D83).
+/// later decision gets this recorded outcome back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "state",

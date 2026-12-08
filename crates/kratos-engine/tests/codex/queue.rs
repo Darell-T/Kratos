@@ -1,4 +1,4 @@
-//! The queue's delivery rules (D11, D85), ported from the TypeScript provider's reliability and
+//! The queue's delivery rules, ported from the TypeScript provider's reliability and
 //! turn tests.
 
 use std::time::Duration;
@@ -45,7 +45,7 @@ async fn resuming_while_a_message_is_being_sent_tells_the_user_to_wait() {
 #[tokio::test]
 async fn runs_queued_messages_one_at_a_time_in_the_order_sent() {
     // Catches a queue that starts the next message before the turn before it is confirmed
-    // finished (D11), or out of order.
+    // finished, or out of order.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.send("b", "second").await;
@@ -106,7 +106,7 @@ async fn a_message_codex_refused_twice_before_running_it_fails_and_holds_the_que
 
 #[tokio::test]
 async fn an_uncertain_delivery_is_never_sent_again_and_holds_newer_messages() {
-    // Catches the rule D11 forbids breaking: resending a message Codex may have acted on, or
+    // Catches the never-resend rule broken: resending a message Codex may have acted on, or
     // letting a newer message overtake it.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
@@ -206,7 +206,7 @@ async fn a_delivery_the_history_shows_is_recorded_as_accepted() {
 #[tokio::test]
 async fn sending_an_id_again_returns_the_first_message_and_queues_nothing() {
     // Catches a client retry after a lost reply queuing the same message twice, and identical
-    // text under different ids merged into one (D85).
+    // text under different ids merged into one.
     let harness = Harness::start(Options::default()).await;
 
     let first = harness.send("a", "same text").await;
@@ -220,7 +220,7 @@ async fn sending_an_id_again_returns_the_first_message_and_queues_nothing() {
 
 #[tokio::test]
 async fn an_eleventh_waiting_message_is_refused_without_being_stored() {
-    // Catches a queue with no limit, which lets a stuck thread grow without bound (D85).
+    // Catches a queue with no limit, which lets a stuck thread grow without bound.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("m0", "first").await;
     harness.held("turn/start", 1).await;

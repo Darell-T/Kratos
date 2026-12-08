@@ -1,4 +1,4 @@
-//! Settling unfinished Codex work after an engine restart or a runtime process exit (L1).
+//! Settling unfinished Codex work after an engine restart or a runtime process exit.
 //!
 //! No Codex process outlives the engine that started it, so after a restart nothing runs: a turn
 //! the log shows running ended, a message being sent may or may not have reached Codex, and every

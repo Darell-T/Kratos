@@ -7,8 +7,8 @@
 //! and its tokio runtime run on a second thread. So a panic in the store ends the process, and the
 //! database closes only after the server, and every socket its runtime ran, has stopped.
 //!
-//! Codex is found through `CODEX_EXE`, else `PATH` (D2), and Claude through `CLAUDE_EXE`, else
-//! `PATH` (L8). Without one the engine still serves, and a request that needs it answers 503
+//! Codex is found through `CODEX_EXE`, else `PATH`, and Claude through `CLAUDE_EXE`, else
+//! `PATH`. Without one the engine still serves, and a request that needs it answers 503
 //! saying why.
 
 use std::ffi::OsString;
@@ -51,7 +51,7 @@ const SESSION_IDLE_CLOSE: Duration = Duration::from_secs(30 * 60);
 const REPORT_TURN_WAIT: Duration = Duration::from_secs(10);
 /// The feed `claude update` reads for a native install: `{feed}/latest` names the newest release.
 const CLAUDE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases";
-/// The wait after a Claude process's first failure, doubled by each failure in a row (L4), and the
+/// The wait after a Claude process's first failure, doubled by each failure in a row, and the
 /// failures after which only the user starts it again.
 const RESTART_WAIT: Duration = Duration::from_secs(1);
 const MAX_RESTARTS: u32 = 5;
@@ -174,7 +174,7 @@ fn run_server(
         let (worktrees, sweep_store) = (state.worktrees.clone(), state.store.clone());
         tokio::spawn(async move { worktrees.sweep(&sweep_store, unfinished).await });
         server::serve(listener, state.clone(), shutdown_signal()).await?;
-        // The agents end before the store closes, so nothing they report goes unrecorded (L2).
+        // The agents end before the store closes, so nothing they report goes unrecorded.
         if let Ok(claude) = &state.providers.claude {
             claude.shutdown().await;
         }

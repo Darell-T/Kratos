@@ -1,4 +1,4 @@
-//! R4's controlled perf probe: how long the Claude provider takes to hand a message to the CLI,
+//! A controlled perf probe: how long the Claude provider takes to hand a message to the CLI,
 //! and to forward a streamed delta to a live subscriber, against the scripted fake. Ignored by
 //! default; run with `cargo test -p kratos-engine --test claude perf -- --ignored --nocapture`.
 //! The budgets were declared before the first measurement.

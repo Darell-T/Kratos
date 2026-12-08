@@ -1,4 +1,4 @@
-//! Role changes (D77). The user can move roles between the Team's own members without losing either
+//! Role changes. The user can move roles between the Team's own members without losing either
 //! member's thread or history. The change becomes pending, the running step finishes, and the
 //! change applies right before the next new step. Nothing finished is repeated.
 

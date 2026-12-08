@@ -1,5 +1,5 @@
 //! What Kratos asks Codex for itself: the skills in a thread's folder, and a command run in the
-//! thread's sandbox (D97, L11).
+//! thread's sandbox.
 
 use std::time::Duration;
 

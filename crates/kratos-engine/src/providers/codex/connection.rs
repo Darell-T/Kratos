@@ -122,7 +122,7 @@ pub(super) fn launch(settings: &CodexSettings) -> Launch {
         program: settings.program.clone(),
         args,
         cwd: settings.server_folder.clone(),
-        // Codex and the tools it runs get none of Kratos's own settings (L8).
+        // Codex and the tools it runs get none of Kratos's own settings.
         env_remove: std::env::vars_os()
             .map(|(name, _)| name)
             .filter(|name| is_kratos_variable(name))
@@ -439,7 +439,7 @@ impl Actor {
     }
 
     /// Settles each message whose delivery was uncertain against Codex's history: a message the
-    /// history holds was accepted. One the history lacks stays uncertain for the user (D11). Once
+    /// history holds was accepted. One the history lacks stays uncertain for the user. Once
     /// nothing uncertain is left, the pause lifts, unless messages wait: the turn that took the
     /// message ended with the Codex that ran it, so it counts as interrupted.
     pub(super) async fn reconcile_history(

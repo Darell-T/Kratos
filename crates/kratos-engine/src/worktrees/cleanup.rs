@@ -1,4 +1,4 @@
-//! Removing a worktree Kratos made once every thread in it is archived (D16). Keep moves a clean
+//! Removing a worktree Kratos made once every thread in it is archived. Keep moves a clean
 //! checkout into a same-volume trash folder so late saves through open handles survive until
 //! Kratos empties expired trash; Discard deletes immediately. Branches always stay.
 

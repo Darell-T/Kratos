@@ -7,7 +7,7 @@ use tokio_stream::{StreamExt, StreamMap};
 
 use crate::hub::EventPages;
 
-/// The threads one socket follows. A follow is its stored pages and its live updates (D88) together,
+/// The threads one socket follows. A follow is its stored pages and its live updates together,
 /// so ending one ends the other.
 #[derive(Default)]
 pub(super) struct Follows {

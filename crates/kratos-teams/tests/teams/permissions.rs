@@ -1,4 +1,4 @@
-//! What each role may do without asking (D84, D93, D20, D18). The planner reads and never changes
+//! What each role may do without asking. The planner reads and never changes
 //! anything. The reviewer writes only in its own worktree. The implementer follows the Team's
 //! permission, and a protected folder and a destructive command ask under every permission.
 

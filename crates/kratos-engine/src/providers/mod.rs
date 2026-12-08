@@ -21,7 +21,7 @@ use kratos_store::StoreError;
 use crate::store_thread::StoreThread;
 use crate::worktrees::check_still_there;
 
-/// The most undelivered messages one thread holds (D85).
+/// The most undelivered messages one thread holds.
 pub(crate) const MAX_PENDING_MESSAGES: usize = 10;
 
 /// Why the thread's next turn may not start: Kratos made the worktree it works in, and the worktree
@@ -63,7 +63,7 @@ pub(crate) fn sender_label(origin: &MessageOrigin) -> Option<String> {
     ))
 }
 
-/// What became of a continuation the scheduler sent (D39).
+/// What became of a continuation the scheduler sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Continued {
     Queued,
@@ -101,7 +101,7 @@ pub enum ProviderError {
     Conflict(String),
     #[error("{0}")]
     Forbidden(String),
-    /// The setting is not one the pinned CLI supports, or is out of its reported bounds (D76).
+    /// The setting is not one the pinned CLI supports, or is out of its reported bounds.
     #[error("{0}")]
     Unsupported(String),
     /// The agent cannot run: its CLI is missing, failed to start, or keeps exiting.

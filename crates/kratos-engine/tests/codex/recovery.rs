@@ -1,4 +1,4 @@
-//! What an engine that starts again finds of the work the last one left (L1): no Codex process
+//! What an engine that starts again finds of the work the last one left: no Codex process
 //! outlives the engine that started it.
 
 use kratos_protocol::{
@@ -103,7 +103,7 @@ async fn a_turn_cut_off_by_a_restart_keeps_the_changes_its_log_recorded() {
 
 #[tokio::test]
 async fn a_message_being_sent_when_the_engine_stopped_is_settled_by_codex_s_history() {
-    // Catches the rule D11 forbids breaking after a restart: sending again a message Codex may
+    // Catches the never-resend rule broken after a restart: sending again a message Codex may
     // have taken. Here the history has it, so it is accepted, and the message behind it waits
     // because the turn that took it was cut off.
     let mut harness = Harness::start(Options::default()).await;

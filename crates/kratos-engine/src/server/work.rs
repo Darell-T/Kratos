@@ -1,4 +1,4 @@
-//! The routes for a thread's finished work (D27, D55): its diff, a commit, and a pull request.
+//! The routes for a thread's finished work: its diff, a commit, and a pull request.
 //! Each works in the thread's folder, archived or not, so the user can still commit what an
 //! archive kept.
 

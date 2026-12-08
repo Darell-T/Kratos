@@ -170,10 +170,10 @@ impl TaskView {
         self.retry_turn(turn, Note::Lost { reason }, seq)
     }
 
-    // Usage limits (D39 to D41). The rules never resend a message and never run a timer.
+    // Usage limits. The rules never resend a message and never run a timer.
 
     /// The provider stopped the turn at a usage limit. The step keeps its identity and goes to the
-    /// one scheduler. With account handoff on, the user is asked first, every time (D40).
+    /// one scheduler. With account handoff on, the user is asked first, every time.
     fn hold_turn(self: Box<Self>, turn: Turn, delivered: bool) -> Box<TaskView> {
         let stop = Stop {
             message: turn.message.clone(),
@@ -231,7 +231,7 @@ impl TaskView {
         Ok(self.active(Activity::Turn { turn, hold }))
     }
 
-    /// The scheduler will not resume by itself, so the user decides (D41).
+    /// The scheduler will not resume by itself, so the user decides.
     pub(crate) fn on_continuation_declined(
         self: Box<Self>,
         step: StepId,
@@ -265,11 +265,11 @@ impl TaskView {
         Ok(self.active(Activity::Turn { turn, hold }))
     }
 
-    // Questions (D31, D90, D91) and plan-change requests (D32).
+    // Questions and plan-change requests.
 
     /// Suspends `turn` on a question and routes it. An implementer or reviewer question goes to the
     /// planner, or to the user when there is no planner or the step used its questions.
-    /// A planner's own question goes to the user, because a planner never guesses (D91).
+    /// A planner's own question goes to the user, because a planner never guesses.
     fn ask(
         mut self: Box<Self>,
         seq: FactSeq,
@@ -345,7 +345,7 @@ impl TaskView {
         self.resume_step(resolution, seq)
     }
 
-    /// The plan is written and waits for the user's approval (D37).
+    /// The plan is written and waits for the user's approval.
     fn on_plan_done(
         mut self: Box<Self>,
         _seq: FactSeq,

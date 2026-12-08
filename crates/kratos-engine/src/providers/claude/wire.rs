@@ -16,7 +16,7 @@ const SESSION_NAMESPACE: Uuid = Uuid::from_u128(0x6b72_6174_6f73_5365_7373_696f_
 
 /// The session a thread's first Claude process starts. It is derived from the thread id, so an
 /// engine that stopped after Claude took the first message, and before Kratos saw Claude take it,
-/// finds that session's transcript again instead of starting a conversation without it (L7).
+/// finds that session's transcript again instead of starting a conversation without it.
 pub(super) fn first_session(thread_id: &ThreadId) -> SessionId {
     SessionId::from(Uuid::new_v5(
         &SESSION_NAMESPACE,
@@ -25,7 +25,7 @@ pub(super) fn first_session(thread_id: &ThreadId) -> SessionId {
 }
 
 /// The uuid Claude knows `message_id` by. Claude's transcript and replay echo hold only this uuid,
-/// so reconciling a crash (D11) recomputes it from the id. A client's id that is a uuid is used as
+/// so reconciling a crash recomputes it from the id. A client's id that is a uuid is used as
 /// it is; any other id maps to a fixed uuid derived from its text.
 pub fn native_id(message_id: &MessageId) -> Uuid {
     Uuid::parse_str(message_id.as_str())
@@ -39,7 +39,7 @@ pub(super) fn turn_of(message_id: &MessageId) -> TurnId {
 }
 
 /// The content blocks of a user message. A file or an image is named by its path in a text block,
-/// which Claude opens with its own tools (D86).
+/// which Claude opens with its own tools.
 pub(super) fn user_content(message: &Message) -> Value {
     let label = crate::providers::sender_label(&message.origin)
         .map(|text| json!({ "type": "text", "text": text }));
@@ -54,7 +54,7 @@ pub(super) fn user_content(message: &Message) -> Value {
     Value::Array(label.into_iter().chain(parts).collect())
 }
 
-/// The items a completed assistant message holds. Each text block is a reply, saved whole (D88);
+/// The items a completed assistant message holds. Each text block is a reply, saved whole;
 /// a tool call is kept by its tool's name until Kratos describes it.
 pub(super) fn assistant_items(assistant: &Assistant) -> Vec<AgentItem> {
     let message = &assistant.message;
@@ -121,7 +121,7 @@ pub(super) fn slash_commands(commands: &[kratos_claude_client::SlashCommand]) ->
         .collect()
 }
 
-/// The subscription that pays for the session, never the account behind it (D24).
+/// The subscription that pays for the session, never the account behind it.
 pub(super) fn plan(initialized: &Initialized) -> Option<String> {
     initialized
         .account

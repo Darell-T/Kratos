@@ -33,7 +33,7 @@ const PENDING: &str = "'queued', 'submitting', 'failed', 'unknown'";
 
 impl ThreadWrite<'_> {
     /// Adds a message to the thread's queue, unless the id is already in the thread or the queue
-    /// already holds `max_pending` undelivered messages (D85). Both checks run inside this write,
+    /// already holds `max_pending` undelivered messages. Both checks run inside this write,
     /// so two sends of one id store one message. `Err(MessageIdTaken)` when the thread holds the id
     /// with another message, and `Err(ThreadArchived)` for a new message to an archived thread.
     pub fn enqueue_message(
@@ -225,7 +225,7 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
 /// Whether a message may change from `from` to `to`. Anything else is a defect in the caller.
 ///
 /// A message whose delivery is uncertain only leaves `unknown` for `accepted`, when the provider's
-/// history shows it, or `cancelled`, when the user discards it (D11).
+/// history shows it, or `cancelled`, when the user discards it.
 fn may_move(from: &MessageStatus, to: &MessageStatus) -> bool {
     use MessageStatus::{Accepted, Cancelled, Failed, Queued, Submitting, Unknown};
     match from {

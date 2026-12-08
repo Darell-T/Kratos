@@ -1,4 +1,4 @@
-//! A thread's finished work (D27, D55): its diff, a commit of it, and a pull request for it.
+//! A thread's finished work: its diff, a commit of it, and a pull request for it.
 
 use std::fmt;
 use std::ops::Deref;

@@ -44,7 +44,7 @@ pub(crate) use profiles::{resolve_destination, sandbox_may_write};
 /// How the provider starts Codex and how long it waits on it.
 #[derive(Clone, Debug)]
 pub struct CodexSettings {
-    /// The Codex binary, `codex.exe` on Windows, never the npm shim (D2).
+    /// The Codex binary, `codex.exe` on Windows, never the npm shim.
     pub program: PathBuf,
     /// Arguments placed before Kratos's own, such as a test's `-c` model provider settings.
     pub extra_args: Vec<std::ffi::OsString>,
@@ -71,9 +71,9 @@ pub struct CodexProvider {
 /// without bound.
 const QUEUED_COMMANDS: usize = 64;
 
-/// Starts the actor. It first settles what an earlier engine left unfinished (L1): turns shown
+/// Starts the actor. It first settles what an earlier engine left unfinished: turns shown
 /// running end as interrupted, messages being sent become uncertain, and waiting approvals and
-/// questions close. Codex itself starts only when a thread needs it (L5), or in the background to
+/// questions close. Codex itself starts only when a thread needs it, or in the background to
 /// let its history settle a message whose delivery the restart left uncertain.
 ///
 /// Every turn that stops at a usage limit goes to the scheduler through `limit_stops`. The channel
@@ -106,7 +106,7 @@ impl CodexProvider {
         result.await.map_err(|_| ProviderError::Stopped)?
     }
 
-    /// Queues a message, then starts it when the thread is free (D85). A message id the client
+    /// Queues a message, then starts it when the thread is free. A message id the client
     /// already sent returns that message.
     pub async fn send(
         &self,
@@ -168,7 +168,7 @@ impl CodexProvider {
     }
 
     /// Settles a message whose delivery is uncertain: accepted when Codex's history has it,
-    /// cancelled when it does not. Never sends it again (D11).
+    /// cancelled when it does not. Never sends it again.
     pub async fn discard(
         &self,
         thread_id: ThreadId,
@@ -197,7 +197,7 @@ impl CodexProvider {
             .await
     }
 
-    /// Replaces the thread's settings from its next turn (D87).
+    /// Replaces the thread's settings from its next turn.
     pub async fn set_settings(
         &self,
         thread_id: ThreadId,
@@ -240,7 +240,7 @@ impl CodexProvider {
     }
 
     /// Records the first decision on an approval and sends it to Codex. A later decision gets the
-    /// recorded outcome (D83).
+    /// recorded outcome.
     pub async fn decide(
         &self,
         approval_id: ApprovalId,
@@ -269,7 +269,7 @@ impl CodexProvider {
         .await
     }
 
-    /// The skills Codex reports for the thread's folder (D97, L11).
+    /// The skills Codex reports for the thread's folder.
     pub async fn skills(&self, thread_id: ThreadId) -> Result<Vec<Skill>, ProviderError> {
         self.ask(|reply| {
             actor::Command::Deferrable(actor::DeferrableCommand::Skills { thread_id, reply })
@@ -278,7 +278,7 @@ impl CodexProvider {
     }
 
     /// Runs `command` in the thread's folder inside the sandbox of the thread's permission, through
-    /// Codex's command runner. Used where Kratos itself, not an agent, runs a command (R4, R8).
+    /// Codex's command runner. Used where Kratos itself, not an agent, runs a command.
     pub async fn run_command(
         &self,
         thread_id: ThreadId,
@@ -296,7 +296,7 @@ impl CodexProvider {
         .await
     }
 
-    /// Asks Codex for the account's usage now, for the scheduler (D38).
+    /// Asks Codex for the account's usage now, for the scheduler.
     pub async fn refresh_usage(&self) -> Result<(), ProviderError> {
         self.ask(|reply| {
             actor::Command::Deferrable(actor::DeferrableCommand::RefreshUsage { reply })
@@ -305,7 +305,7 @@ impl CodexProvider {
     }
 
     /// Queues a continuation's message ahead of the thread's waiting messages and lets the queue
-    /// run (D39). Called by the usage scheduler only.
+    /// run. Called by the usage scheduler only.
     pub(crate) async fn continue_thread(
         &self,
         thread_id: ThreadId,

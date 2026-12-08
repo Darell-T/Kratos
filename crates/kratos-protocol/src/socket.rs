@@ -21,7 +21,7 @@ pub enum ClientMessage {
         thread_id: ThreadId,
     },
     /// Sends the usage report now, then again each time an account's usage changes, such as
-    /// after each request an agent makes (D38).
+    /// after each request an agent makes.
     WatchUsage,
     UnwatchUsage,
 }

@@ -1,4 +1,4 @@
-//! A thread's finished work (R5, D27, D55): its diff, a commit, and a pull request, against real
+//! A thread's finished work: its diff, a commit, and a pull request, against real
 //! git in temporary repositories and a stand-in `gh`.
 
 use std::path::Path;

@@ -1,7 +1,7 @@
 //! A thread's turns: when the next queued message is written to Claude, how a message joins the
 //! turn that runs, how a stop ends it, and how a result closes it.
 //!
-//! A turn lasts while any message written to Claude lacks a result (D11). Claude may take a
+//! A turn lasts while any message written to Claude lacks a result. Claude may take a
 //! message into the running turn or run it after, so each result closes the run it reports, and a
 //! message still waiting for its result starts the next run when Claude takes it.
 
@@ -367,7 +367,7 @@ impl Actor {
 
     /// Records that Claude took `accept` into the turn that runs, starting one when none does, and
     /// ends the turn with `end` when it has an outcome. The first write for a thread also records
-    /// the session and the plan that pays for it (D24). One write, so the log never shows a message
+    /// the session and the plan that pays for it. One write, so the log never shows a message
     /// accepted by a turn it has not started.
     pub(super) async fn record_run(
         &mut self,

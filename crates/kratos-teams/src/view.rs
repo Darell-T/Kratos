@@ -66,7 +66,7 @@ pub struct TaskView {
     /// commit. A turn that ran no command cannot clear it, and a lost turn counts as dirty.
     pub dirty: bool,
     /// How many rounds existed when the user last asked for more work. The round cap and each open
-    /// finding's fix attempts count from there. Only the user's explicit requests move it (D89).
+    /// finding's fix attempts count from there. Only the user's explicit requests move it.
     pub leg_start: usize,
     /// The last commit a standard review judged. The next standard review reads the diff from
     /// there.
@@ -224,10 +224,9 @@ pub enum Trouble {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UsageLimitAsk {
-    /// The Team allows moving the role to another account, and each move needs the user's approval
-    /// (D40).
+    /// The Team allows moving the role to another account, and each move needs the user's approval.
     Handoff,
-    /// The scheduler will not resume by itself (D41). The user keeps waiting or cancels.
+    /// The scheduler will not resume by itself. The user keeps waiting or cancels.
     LongWait { why: Declined },
 }
 
@@ -321,7 +320,7 @@ pub enum Brief {
     },
 }
 
-/// One review pass. A change gets a standard pass, and then the passes its depth calls for (D94).
+/// One review pass. A change gets a standard pass, and then the passes its depth calls for.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Pass {
@@ -444,7 +443,7 @@ pub struct Stop {
     pub message: MessageId,
     /// Whether the provider had received it. The scheduler decides what that allows.
     pub delivered: bool,
-    /// The user chose to wait out a long or unknown wait (D41), so the scheduler should not ask
+    /// The user chose to wait out a long or unknown wait, so the scheduler should not ask
     /// again.
     pub user_accepted_wait: bool,
 }
@@ -455,7 +454,7 @@ pub struct Stop {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Hold {
-    /// The user approved moving the role to another account (D40). The engine tries that first.
+    /// The user approved moving the role to another account. The engine tries that first.
     HandOff { stop: Stop },
     /// The scheduler has not been told yet. Until `ContinuationScheduled` or `ContinuationDeclined`
     /// is recorded, `next_step` keeps asking the engine to hand the step over, and the scheduler
@@ -555,8 +554,7 @@ pub struct Question {
 }
 
 /// Where a question goes. Implementer and reviewer questions go to the planner, or to the user when
-/// there is none or the step has used its questions. A planner's own question goes to the user
-/// (D31).
+/// there is none or the step has used its questions. A planner's own question goes to the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answerer {
@@ -656,7 +654,7 @@ pub struct RulingRecord {
     pub by: Answerer,
 }
 
-/// A reviewer's probe test and what became of it (D78).
+/// A reviewer's probe test and what became of it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Probe {
     pub path: String,
@@ -726,7 +724,7 @@ pub enum DirectionStatus {
 }
 
 impl TaskView {
-    /// A Team with a planner always plans first. Otherwise the stored setting decides (D28).
+    /// A Team with a planner always plans first. Otherwise the stored setting decides.
     pub(crate) fn plans_first(&self) -> bool {
         self.bindings.has_planner() || self.policy.plan_first
     }
@@ -787,7 +785,7 @@ impl TaskView {
             .map(move |(index, finding)| (FindingId::nth(first + index), finding))
     }
 
-    /// Every text a requirement or constraint quote may come from (D30): the request, the user's
+    /// Every text a requirement or constraint quote may come from: the request, the user's
     /// constraints, task requirements and member messages, the approved plan with its conditions
     /// and amendments, and the three rules files.
     pub fn quote_sources(&self) -> Vec<&str> {
@@ -932,7 +930,7 @@ impl Finding {
     }
 
     /// The order in which the user reads findings. Severity comes first, then the strength of the
-    /// evidence, then the order they were found (D94).
+    /// evidence, then the order they were found.
     pub fn rank(&self) -> (Severity, Kind, FindingId) {
         (self.report.severity, self.report.kind, self.id)
     }

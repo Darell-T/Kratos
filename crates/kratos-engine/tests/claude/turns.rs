@@ -39,9 +39,9 @@ fn turn_trail(log: &[ThreadEventBody]) -> Vec<String> {
 
 #[tokio::test]
 async fn launches_claude_lazily_and_delivers_queued_messages_one_turn_at_a_time_in_order() {
-    // Catches a CLI started before a message needs one (L5), a launch missing the flags that
+    // Catches a CLI started before a message needs one, a launch missing the flags that
     // isolate settings and remove Claude's command tools, a second message written before the
-    // turn ahead of it has a result (D11), and a turn that does not end on its result.
+    // turn ahead of it has a result, and a turn that does not end on its result.
     let mut harness = Harness::start(Options::default()).await;
     assert!(
         harness.launches().is_empty(),
@@ -131,7 +131,7 @@ async fn launches_claude_lazily_and_delivers_queued_messages_one_turn_at_a_time_
 
 #[tokio::test]
 async fn records_the_plan_that_pays_for_the_session_and_never_the_account() {
-    // Catches the account's email or organization reaching the records (D22, D24), and a session
+    // Catches the account's email or organization reaching the records, and a session
     // that is not recorded under the plan Claude reported.
     let harness = Harness::start(Options::default()).await;
     let launch = {

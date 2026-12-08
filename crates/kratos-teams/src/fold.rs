@@ -370,7 +370,7 @@ impl TaskView {
     }
 
     /// An explicit request to go on starts a new count of rounds and of each open finding's fix
-    /// attempts (D89). Nothing else does.
+    /// attempts. Nothing else does.
     pub(crate) fn new_leg(mut self: Box<Self>) -> Box<TaskView> {
         self.leg_start = self.rounds.len();
         self.reset_attempts()

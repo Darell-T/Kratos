@@ -1,4 +1,4 @@
-//! What each role may do without asking, and what it must ask the user first (D84, D93).
+//! What each role may do without asking, and what it must ask the user first.
 //!
 //! The planner reads and never changes anything. The reviewer writes only inside its own worktree,
 //! to leave probe files. The implementer follows the Team's permission:
@@ -7,11 +7,11 @@
 //! | -------------- | ------------------- |
 //! | Ask me         | every action that changes something |
 //! | Approve for me | commands flagged as potentially dangerous, by the provider's check or by Kratos's |
-//! | Full access    | destructive commands, the ones Kratos's dangerous-command check flags (D18) |
+//! | Full access    | destructive commands, the ones Kratos's dangerous-command check flags |
 //!
 //! A write outside the worktree asks only under Ask me, unless the command is flagged as dangerous
 //! or destructive. Any action in a protected folder asks for the implementer and is denied for the
-//! planner and reviewer (D20).
+//! planner and reviewer.
 //!
 //! These rules are pure. The engine calls `approval` where the action runs, so the policy the user
 //! sees is the policy in effect, and a permission change cannot reach a turn already in progress,
@@ -32,11 +32,11 @@ pub enum ActionKind {
 pub enum Place {
     InsideWorktree,
     OutsideWorktree,
-    /// A Kratos, Claude, Codex, or credential folder (D20).
+    /// A Kratos, Claude, Codex, or credential folder.
     ProtectedFolder,
 }
 
-/// How dangerous a command is. Kratos runs the dangerous-command check on every command (D18).
+/// How dangerous a command is. Kratos runs the dangerous-command check on every command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Risk {
     Ordinary,

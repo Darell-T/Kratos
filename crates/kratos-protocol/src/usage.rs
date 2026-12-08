@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{MessageId, Provider, Timestamp, TurnId};
 
-/// The body of `GET /api/usage`: every provider account the engine has read (D38).
+/// The body of `GET /api/usage`: every provider account the engine has read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageReport {
@@ -13,7 +13,7 @@ pub struct UsageReport {
 #[serde(rename_all = "camelCase")]
 pub struct AccountUsage {
     pub provider: Provider,
-    /// The provider's id for the account, never its email (D24), when the provider gave one.
+    /// The provider's id for the account, never its email, when the provider gave one.
     pub account: Option<String>,
     /// The plan that pays, such as `plus`, when the provider said.
     pub plan: Option<String>,
@@ -61,12 +61,12 @@ pub struct UsageWindow {
 
 string_id! {
     /// A continuation's id, issued by the scheduler before it sends anything, so a retry of the
-    /// same continuation is recognizable (D39).
+    /// same continuation is recognizable.
     #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
     ContinuationId
 }
 
-/// The scheduler's plan to carry on a turn that stopped at a usage limit (D39, D41).
+/// The scheduler's plan to carry on a turn that stopped at a usage limit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Continuation {
@@ -99,7 +99,7 @@ pub enum ContinuationState {
     /// At `resetsAt` Kratos asks the provider again, and continues once it says the account may
     /// run.
     Scheduled,
-    /// Kratos needs the user's go before it schedules the continuation (D41), for example because
+    /// Kratos needs the user's go before it schedules the continuation, for example because
     /// the wait is longer than a five-hour window or the reset time is unknown.
     AwaitingUser {
         why: String,

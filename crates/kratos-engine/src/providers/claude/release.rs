@@ -15,7 +15,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::providers::ProviderError;
 
-/// The release R4 measured (`claude-cli-direct-driver.md`). An older one may lack the control
+/// The release Kratos was measured against. An older one may lack the control
 /// requests and flags Kratos sends.
 pub(super) const OLDEST: Version = Version::new(2, 1, 303);
 

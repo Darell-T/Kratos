@@ -1,4 +1,4 @@
-//! The engine binary driving a Codex thread over its API: the client token (D19), a message whose
+//! The engine binary driving a Codex thread over its API: the client token, a message whose
 //! reply streams live, an approval decided over HTTP, and the account's usage.
 
 use fake_agents::codex_control;
@@ -32,7 +32,7 @@ fn emit(engine: &RunningEngine, method: &str, params: Value) {
 
 #[test]
 fn every_route_but_the_health_check_refuses_a_request_without_this_start_s_token() {
-    // Catches an agent with network access reaching the API (D19): no token, a wrong one, or the
+    // Catches an agent with network access reaching the API: no token, a wrong one, or the
     // token of an earlier engine start all fail, and so does the socket handshake.
     let home = tempfile::tempdir().unwrap();
     let earlier = RunningEngine::start(home.path()).token();
@@ -78,8 +78,8 @@ fn a_refused_upload_is_read_to_its_end_so_the_client_sees_the_401() {
 
 #[test]
 fn a_codex_message_streams_its_reply_live_and_its_end_reaches_the_log() {
-    // Catches the reply missing from the socket while it is written (D88), and a client's retry
-    // after a lost reply queuing the message twice (D85).
+    // Catches the reply missing from the socket while it is written, and a client's retry
+    // after a lost reply queuing the message twice.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -178,7 +178,7 @@ fn a_follow_that_ends_on_an_unreadable_page_stops_its_live_updates_too() {
 
 #[test]
 fn an_approval_reaches_the_socket_and_the_decision_sent_over_http_reaches_codex() {
-    // Catches the D83 path broken between the API and Codex: the request never shown, or the
+    // Catches the approval path broken between the API and Codex: the request never shown, or the
     // decision recorded but never answered.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
@@ -228,7 +228,7 @@ fn an_approval_reaches_the_socket_and_the_decision_sent_over_http_reaches_codex(
 
 #[test]
 fn usage_reports_the_account_s_windows_with_their_resets() {
-    // Catches a usage route that serves nothing, or drops the secondary window (D38).
+    // Catches a usage route that serves nothing, or drops the secondary window.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -262,7 +262,7 @@ fn usage_reports_the_account_s_windows_with_their_resets() {
 #[test]
 fn skills_come_from_codex_and_the_missing_slash_commands_say_why() {
     // Catches skills read from Codex's private files, or a silent gap where slash commands
-    // should be (D97).
+    // should be.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let thread = engine.create_thread_of(Provider::Codex);
@@ -315,7 +315,7 @@ fn without_codex_a_codex_thread_answers_503_and_other_threads_still_work() {
 #[test]
 fn without_claude_a_claude_thread_answers_503_with_the_reason_and_stores_nothing() {
     // Catches a message accepted for a thread whose agent cannot run, which the user then
-    // believes Claude will read: a 201 that says nothing about the missing CLI (L8), and an event
+    // believes Claude will read: a 201 that says nothing about the missing CLI, and an event
     // logged that no agent will ever act on.
     let home = tempfile::tempdir().unwrap();
     let missing = home.path().join("no-claude-here");
@@ -451,7 +451,7 @@ fn a_message_id_sent_again_with_another_message_answers_409() {
 
 #[test]
 fn a_full_queue_answers_429_and_stores_nothing() {
-    // Catches an eleventh message stored and then refused, which a retry would duplicate (D85).
+    // Catches an eleventh message stored and then refused, which a retry would duplicate.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -485,7 +485,7 @@ fn a_full_queue_answers_429_and_stores_nothing() {
 #[test]
 fn a_claude_threads_skills_are_the_slash_commands_its_session_reports() {
     // Catches the route still refusing a Claude thread, a command listed without its aliases or
-    // its built-in mark, and a silent gap where the project's own commands are not listed (D97).
+    // its built-in mark, and a silent gap where the project's own commands are not listed.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start_with_answering_claude(home.path());
     let thread = engine.create_thread_of(Provider::Claude);
@@ -517,7 +517,7 @@ fn a_claude_threads_skills_are_the_slash_commands_its_session_reports() {
 #[test]
 fn a_codex_threads_skills_still_list_no_slash_commands_and_keep_their_gap() {
     // Catches the new slash command list leaking Claude's commands into a Codex thread, or the
-    // gap text Codex clients read changing (D97).
+    // gap text Codex clients read changing.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let thread = engine.create_thread_of(Provider::Codex);
@@ -572,11 +572,7 @@ fn usage_lists_the_claude_account_s_two_windows_beside_codex_s() {
 
     let claude = &usage.body["accounts"][0];
     assert_eq!(claude["allowance"], json!({ "state": "allowed" }));
-    assert_eq!(
-        claude["account"],
-        Value::Null,
-        "no account id and no email (D24)"
-    );
+    assert_eq!(claude["account"], Value::Null, "no account id and no email");
     assert_eq!(claude["plan"], "Claude Pro");
     let unified = &claude["buckets"][0];
     assert_eq!(unified["limitId"], "unified");
@@ -601,7 +597,7 @@ fn next_usage(socket: &mut kratos_api_client::EventSocket) -> kratos_protocol::U
 #[test]
 fn a_usage_watcher_gets_the_report_at_once_and_again_when_an_account_changes() {
     // Catches usage that reaches a client only when it polls, and a watcher that waits for a
-    // change before it sees anything (D38).
+    // change before it sees anything.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start_with_answering_claude(home.path());
     let client = engine.client();

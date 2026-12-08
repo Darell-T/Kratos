@@ -144,7 +144,7 @@ pub(super) enum Done {
     },
     Attached {
         thread_id: ThreadId,
-        /// The context limit the thread was loaded with (D76).
+        /// The context limit the thread was loaded with.
         context_limit: Option<ContextLimit>,
         access: AccessLimit,
         npm_cache: NpmCache,
@@ -256,16 +256,15 @@ pub(crate) struct Actor {
     pub(super) servers: Servers,
     pub(super) frames: mpsc::Receiver<Frame>,
     pub(super) frame_sender: mpsc::Sender<Frame>,
-    /// Each model's own context window, as Codex reported it with no setting of Kratos's in force
-    /// (D76).
+    /// Each model's own context window, as Codex reported it with no setting of Kratos's in force.
     pub(super) windows: HashMap<String, u64>,
-    /// The plan that pays for the running server's account (D24).
+    /// The plan that pays for the running server's account.
     pub(super) plan: Option<String>,
     pub(super) threads: HashMap<ThreadId, ThreadState>,
     pub(super) reconcile: Vec<ThreadId>,
     pub(super) done: mpsc::UnboundedSender<Completion>,
     pub(super) completions: mpsc::UnboundedReceiver<Completion>,
-    /// Where usage-limit stops go: the scheduler owns continuation (D39).
+    /// Where usage-limit stops go: the scheduler owns continuation.
     pub(super) limit_stops: mpsc::UnboundedSender<crate::usage::LimitStop>,
 }
 
@@ -403,7 +402,7 @@ impl Actor {
     }
 
     /// Runs `job` as one write to the thread's records. A write that fails stops Codex rather
-    /// than let it run unrecorded (L2), and the caller gets the error.
+    /// than let it run unrecorded, and the caller gets the error.
     pub(super) async fn write<T, F>(
         &mut self,
         thread_id: &ThreadId,

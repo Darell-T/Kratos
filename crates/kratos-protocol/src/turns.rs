@@ -35,7 +35,7 @@ pub struct TurnChanges {
     pub ran_command: bool,
 }
 
-/// Text Kratos keeps only the start of, because stored events have a size budget (L3).
+/// Text Kratos keeps only the start of, because stored events have a size budget.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CappedText {
@@ -100,7 +100,7 @@ pub struct FileChange {
     rename_all_fields = "camelCase"
 )]
 pub enum AgentItem {
-    /// Text the agent wrote to the user. Saved whole: it is the reply (D88).
+    /// Text the agent wrote to the user. Saved whole: it is the reply.
     Message { id: String, text: String },
     /// The plan a planning turn ends with.
     Plan { id: String, text: String },
@@ -126,7 +126,7 @@ pub enum AgentItem {
     Other { id: String, provider_type: String },
 }
 
-/// The context one turn used, as the provider reported it (D76). This is the conversation's
+/// The context one turn used, as the provider reported it. This is the conversation's
 /// context, not the account's quota.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -1,6 +1,6 @@
-//! The rules of Appendix I that bind a provider that drives a CLI: a thread never shows running
-//! without a process (L1), a failed write stops the provider (L2), a CLI that keeps dying is held
-//! back (L4), a failed resume says so (L7), and each completed reply is saved (D88).
+//! The rules that bind a provider that drives a CLI: a thread never shows running
+//! without a process, a failed write stops the provider, a CLI that keeps dying is held
+//! back, a failed resume says so, and each completed reply is saved.
 
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ fn accepted_by(status: &MessageStatus, turn: &str) -> bool {
 
 #[tokio::test]
 async fn a_crash_ends_the_running_turn_so_no_thread_shows_running_without_a_process() {
-    // Catches a thread that keeps showing a turn running after its CLI died (L1), and a crashed
+    // Catches a thread that keeps showing a turn running after its CLI died, and a crashed
     // turn that leaves no failure in the log for the user to read.
     let harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
@@ -49,8 +49,8 @@ async fn a_crash_ends_the_running_turn_so_no_thread_shows_running_without_a_proc
 
 #[tokio::test]
 async fn a_failed_event_write_closes_claude_and_refuses_new_work() {
-    // Catches a Claude process that keeps running after the records stopped keeping up with it
-    // (L2), and a provider that takes new messages it cannot record.
+    // Catches a Claude process that keeps running after the records stopped keeping up with it,
+    // and a provider that takes new messages it cannot record.
     let harness = Harness::start(Options::default()).await;
     harness.send(A, "A").await;
     let launch = harness.launch(1).await;
@@ -218,7 +218,7 @@ async fn die_and_retry(harness: &Harness, deaths: usize) -> Vec<(Instant, Instan
 
 #[tokio::test]
 async fn a_retry_inside_the_wait_starts_the_cli_once_the_wait_ends_and_each_failure_doubles_it() {
-    // Catches a pause that promises a restart nothing performs (L4), a restart before the wait
+    // Catches a pause that promises a restart nothing performs, a restart before the wait
     // ends, and a wait that does not grow: the second death must hold the next start for twice
     // the first wait.
     const WAIT: Duration = Duration::from_millis(500);
@@ -281,7 +281,7 @@ async fn removing_the_message_during_the_wait_starts_no_cli() {
 
 #[tokio::test]
 async fn a_cli_that_keeps_dying_is_started_a_bounded_number_of_times_until_the_user_resumes() {
-    // Catches a CLI restarted forever (L4), and a user who cannot start it again once they have
+    // Catches a CLI restarted forever, and a user who cannot start it again once they have
     // fixed what stopped it.
     let harness = Harness::start(Options {
         max_restarts: 3,
@@ -324,7 +324,7 @@ async fn a_cli_that_keeps_dying_is_started_a_bounded_number_of_times_until_the_u
 
 #[tokio::test]
 async fn a_start_that_fails_pauses_the_thread_with_the_cli_s_own_error_and_keeps_the_message() {
-    // Catches a CLI that cannot start whose error never reaches the user (L8), and a message called
+    // Catches a CLI that cannot start whose error never reaches the user, and a message called
     // failed or lost though it never left the queue.
     let harness = Harness::start(Options::default()).await;
     harness.start_failing(1);
@@ -352,7 +352,7 @@ async fn a_start_that_fails_pauses_the_thread_with_the_cli_s_own_error_and_keeps
 
 #[tokio::test]
 async fn a_resume_that_finds_no_saved_session_says_so_and_never_starts_a_new_one() {
-    // Catches a thread whose history is gone that silently continues in a fresh session (L7).
+    // Catches a thread whose history is gone that silently continues in a fresh session.
     let mut harness = Harness::start(Options::default()).await;
     let first = harness.begin(A, 1).await;
     harness.finish(&first, &[A], json!({})).await;
@@ -393,7 +393,7 @@ async fn a_resume_that_finds_no_saved_session_says_so_and_never_starts_a_new_one
 
 #[tokio::test]
 async fn each_completed_assistant_message_is_saved_whole_and_its_text_streams_live() {
-    // Catches a reply that is only streamed and never saved (D88), saved text that differs from
+    // Catches a reply that is only streamed and never saved, saved text that differs from
     // the streamed text's id so a client cannot replace one with the other, and a tool call lost
     // from the history.
     let mut harness = Harness::start(Options::default()).await;
@@ -457,7 +457,7 @@ async fn each_completed_assistant_message_is_saved_whole_and_its_text_streams_li
 
 #[tokio::test]
 async fn a_context_limit_is_refused_because_the_cli_cannot_set_its_window() {
-    // Catches a setting that is stored and then ignored (D76), which would tell the user their
+    // Catches a setting that is stored and then ignored, which would tell the user their
     // context is limited when it is not.
     let harness = Harness::start(Options::default()).await;
     let settings: ThreadSettings = serde_json::from_value(json!({

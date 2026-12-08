@@ -8,7 +8,7 @@ string_id! {
     WorktreeId
 }
 
-/// Where a new thread works. Without one, it works in its project folder (D26).
+/// Where a new thread works. Without one, it works in its project folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum PlaceRequest {
@@ -58,11 +58,11 @@ pub struct ProjectWorktree {
     pub ownership: Ownership,
 }
 
-/// Whether Kratos may delete a worktree once no thread uses it (D16).
+/// Whether Kratos may delete a worktree once no thread uses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Ownership {
-    /// Kratos made it, so it may remove it under D16's rules.
+    /// Kratos made it, so Kratos may remove it.
     CreatedByKratos,
     /// It existed before Kratos used it, so Kratos never removes it.
     Borrowed,
@@ -119,7 +119,7 @@ pub struct ArchiveThread {
 }
 
 /// What happens to files a worktree removal would delete: changed and untracked files, and files
-/// git ignores, such as `node_modules` (D16).
+/// git ignores, such as `node_modules`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LeftFiles {

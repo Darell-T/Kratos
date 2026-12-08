@@ -186,7 +186,7 @@ pub enum StoreError {
         why: &'static str,
     },
     /// A caller asked for a status change the queue's rules forbid, such as resending a message
-    /// whose delivery is uncertain (D11). Nothing was written.
+    /// whose delivery is uncertain. Nothing was written.
     #[error(
         "message {message_id} cannot go from {} to {}",
         messages::status_name(.from),

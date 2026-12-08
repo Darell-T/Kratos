@@ -1,4 +1,4 @@
-//! Where a thread works (R5), against real git in temporary repositories.
+//! Where a thread works, against real git in temporary repositories.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -160,7 +160,7 @@ pub(super) fn refusal(error: ClientError) -> (u16, String) {
 
 #[test]
 fn without_a_place_the_agent_edits_the_project_folder_and_no_worktree_is_made() {
-    // Catches a default that still makes a worktree (D26 changed on 2026-11-20), or a thread
+    // Catches a default that still makes a worktree, or a thread
     // whose agent runs somewhere other than the folder the user picked.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
@@ -285,7 +285,7 @@ fn threads_share_an_existing_worktree_that_stays_borrowed() {
 
 #[test]
 fn a_place_git_rules_out_is_refused_in_plain_words_and_records_nothing() {
-    // Catches a raw git error shown to the user (L12), a thread recorded before its place was
+    // Catches a raw git error shown to the user, a thread recorded before its place was
     // checked, a worktree of another repository, or a subfolder taken for a worktree.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);

@@ -1,4 +1,4 @@
-//! Probe tests (D78). The reviewer can leave probe tests while it proves a bug. The user decides
+//! Probe tests. The reviewer can leave probe tests while it proves a bug. The user decides
 //! which become permanent tests, or hands the choice to the implementer inside recorded
 //! constraints. Only the implementer adds a probe to the project, and the approval report always
 //! lists what was kept and what was not, with the output that showed each bug.

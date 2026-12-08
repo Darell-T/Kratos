@@ -1,8 +1,8 @@
-//! The one owner of automatic continuation (D39).
+//! The one owner of automatic continuation.
 //!
 //! When a turn stops at a usage limit, the scheduler plans its continuation and keeps the plan in
-//! the store, so a restart picks it up (L6). A stop at a five-hour window resumes on its own at the
-//! reset; any longer or unknown wait waits for the user's go (D41). At the reset the scheduler asks
+//! the store, so a restart picks it up. A stop at a five-hour window resumes on its own at the
+//! reset; any longer or unknown wait waits for the user's go. At the reset the scheduler asks
 //! the provider for the account's usage again, and sends the continuation only when that fresh read
 //! says the account may run and no bucket it waited on is still spent. A reset time is when to
 //! ask, never permission to send.
@@ -26,7 +26,7 @@ use crate::providers::{Agent, Continued, ProviderError, Providers};
 use crate::store_thread::StoreThread;
 use crate::usage::{LimitStop, UsageTracker};
 
-/// D41: a stop at a window this long resumes on its own at the reset.
+/// Only a stop at a window this long resumes on its own at the reset. Others wait for the user.
 const AUTOMATIC_WINDOW_MINUTES: i64 = 300;
 /// When a check finds no usable answer, the next one waits this long.
 const RECHECK_AFTER: Duration = Duration::from_secs(5 * 60);
@@ -65,7 +65,7 @@ pub struct Plan {
     pub state: ContinuationState,
 }
 
-/// Plans a continuation from the usage known at the stop (D41). Automatic only when every spent
+/// Plans a continuation from the usage known at the stop. Automatic only when every spent
 /// window is a five-hour window whose reset is known and still ahead of `now`; anything else waits
 /// for the user, who may let Kratos resume at the reset.
 pub fn plan(provider: Provider, account: Option<&AccountUsage>, now: SystemTime) -> Plan {
@@ -134,7 +134,7 @@ fn why_the_user_decides(
 
 /// The reset to record on a continuation: the plan's own. A stop recovered without evidence of its
 /// window, when the plan found no spent window, waits for the user, who may let Kratos resume at
-/// the reset the pause itself recorded (D41). A spent window that has no reset keeps none, so the
+/// the reset the pause itself recorded. A spent window that has no reset keeps none, so the
 /// user is not shown "did not say when the limit resets" beside a reset time.
 fn continuation_reset(
     planned: Option<Timestamp>,
@@ -223,7 +223,7 @@ pub(crate) enum Readiness {
 }
 
 enum Request {
-    /// The user's go for a continuation that waits on them (D41).
+    /// The user's go for a continuation that waits on them.
     Schedule {
         continuation_id: ContinuationId,
         reply: oneshot::Sender<Result<Continuation, SchedulerError>>,
@@ -280,7 +280,7 @@ struct RetryCounts {
     store_failures: u32,
 }
 
-/// Re-arms open continuations and recovers durable quota pauses missing their plans (L6), then
+/// Re-arms open continuations and recovers durable quota pauses missing their plans, then
 /// plans each stop its provider reports. Runs until every [`SchedulerHandle`] is dropped.
 pub async fn start(
     hub: Hub,
@@ -750,7 +750,7 @@ mod tests {
 
     #[test]
     fn only_a_spent_five_hour_window_with_a_reset_resumes_on_its_own() {
-        // Catches D41 broken either way: a weekly stop resumed without the user, or a five-hour
+        // Catches the rule broken either way: a weekly stop resumed without the user, or a five-hour
         // stop left waiting on them.
         let five_hours = account(
             Allowance::Blocked,
