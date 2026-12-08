@@ -30,7 +30,10 @@ pub(crate) fn settling_action(message: &Message) -> Option<String> {
         }
         MessageStatus::Failed { .. } => Some(format!("Retry or remove message {message_id}")),
         MessageStatus::Unknown { .. } => Some(format!("Discard message {message_id}")),
-        MessageStatus::Queued | MessageStatus::Accepted { .. } | MessageStatus::Cancelled => None,
+        MessageStatus::Queued
+        | MessageStatus::Draft
+        | MessageStatus::Accepted { .. }
+        | MessageStatus::Cancelled => None,
     }
 }
 
@@ -83,6 +86,24 @@ pub(crate) fn mark_uncertain(
     )?;
     write.pause(PauseReason::DeliveryUncertain { message_id, error })?;
     Ok(())
+}
+
+pub(crate) fn send_again(
+    write: &mut ThreadWrite<'_>,
+    message: &Message,
+) -> Result<Result<Message, String>, StoreError> {
+    let queued = if message.status == MessageStatus::Draft {
+        let Some(queued) = write.send_draft(&message.id, MAX_PENDING_MESSAGES)? else {
+            return Ok(Err(format!(
+                "The thread's queue is full with {MAX_PENDING_MESSAGES} messages: remove one, then send the draft"
+            )));
+        };
+        queued
+    } else {
+        write.set_message_status(&message.id, MessageStatus::Queued)?
+    };
+    resume_when_settled(write)?;
+    Ok(Ok(queued))
 }
 
 pub(crate) fn resume_when_settled(write: &mut ThreadWrite<'_>) -> Result<(), StoreError> {

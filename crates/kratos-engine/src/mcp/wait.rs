@@ -138,7 +138,7 @@ mod tests {
             "place": { "kind": "projectFolder" },
             "settings": { "model": null, "permission": "askMe", "planMode": false,
                           "contextLimitTokens": null },
-            "runningTurn": "turn", "paused": null, "queue": [], "approvals": [],
+            "runningTurn": "turn", "paused": null, "queue": [], "drafts": [], "approvals": [],
             "questions": [], "lastSeq": 10
         }))
         .unwrap()

@@ -693,6 +693,15 @@ impl Actor {
             let _ = reply.send(Err(error));
             return;
         }
+        if self.turn_work_mut(thread_id).is_some() {
+            let drafted = self
+                .write(thread_id, |write| write.draft_queued_messages())
+                .await;
+            if let Err(error) = drafted {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        }
         let turn = self
             .threads
             .get_mut(thread_id)

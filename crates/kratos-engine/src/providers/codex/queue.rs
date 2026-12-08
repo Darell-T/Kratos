@@ -16,7 +16,7 @@ use super::threads::ThreadLink;
 use super::turns::read_history;
 use super::{Continued, MAX_PENDING_MESSAGES, ProviderError, Sent, wire};
 use crate::providers::queue::{
-    continuation_write, pause_if_waiting, resume_queue, resume_when_settled,
+    continuation_write, pause_if_waiting, resume_queue, resume_when_settled, send_again,
 };
 
 impl Actor {
@@ -55,10 +55,10 @@ impl Actor {
         let message = self.message(thread_id, &message_id).await?;
         if !matches!(
             message.status,
-            MessageStatus::Queued | MessageStatus::Failed { .. }
+            MessageStatus::Queued | MessageStatus::Draft | MessageStatus::Failed { .. }
         ) {
             return Err(ProviderError::Conflict(
-                "Only a queued or failed message can be removed".into(),
+                "Only a queued, draft, or failed message can be removed".into(),
             ));
         }
         self.write(thread_id, move |write| {
@@ -76,17 +76,18 @@ impl Actor {
     ) -> Result<Message, ProviderError> {
         self.load(thread_id).await?;
         let message = self.message(thread_id, &message_id).await?;
-        if !matches!(message.status, MessageStatus::Failed { .. }) {
+        if !matches!(
+            message.status,
+            MessageStatus::Draft | MessageStatus::Failed { .. }
+        ) {
             return Err(ProviderError::Conflict(
-                "Only a message Codex refused before acting on it can be sent again".into(),
+                "Only a draft or a message Codex refused before acting on it can be sent again"
+                    .into(),
             ));
         }
-        self.write(thread_id, move |write| {
-            let queued = write.set_message_status(&message_id, MessageStatus::Queued)?;
-            resume_when_settled(write)?;
-            Ok(queued)
-        })
-        .await
+        self.write(thread_id, move |write| send_again(write, &message))
+            .await?
+            .map_err(ProviderError::Conflict)
     }
 
     /// Settles an uncertain message from Codex's history. Needs the thread loaded and idle, so the

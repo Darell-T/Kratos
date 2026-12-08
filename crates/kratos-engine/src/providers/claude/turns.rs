@@ -15,7 +15,9 @@ use kratos_store::{StoreError, ThreadWrite};
 use super::actor::{Actor, Done, Reply};
 use super::ends::{Stop, TurnEnd, end_turn};
 use super::session::answer_stops;
-use super::threads::{InFlight, JoinedTurn, ProcessProgress, SessionConfig, StopId, ThreadState};
+use super::threads::{
+    InFlight, JoinedTurn, ProcessProgress, SessionConfig, StopAtTurnEnd, StopId, ThreadState,
+};
 use super::{ProviderError, wire};
 use crate::providers::queue::mark_refused;
 use crate::providers::worktree_gone;
@@ -405,14 +407,18 @@ impl Actor {
         let turn_id = joined.id().clone();
         let thread = self.threads.get_mut(thread_id).expect("found above");
         thread.recorded = true;
-        if let Some(open) = thread.open_mut() {
-            match (reported, joined) {
-                (Some(reported), _) => answer_stops(open.work.end_turn(&reported)),
-                (None, JoinedTurn::New { id, settings }) => {
-                    open.work.note_turn_started(id, settings);
-                }
-                (None, JoinedTurn::Running(_)) => {}
+        let Some(open) = thread.open_mut() else {
+            return Ok(turn_id);
+        };
+        match (reported, joined) {
+            (Some(reported), _) => match open.work.end_turn(&reported) {
+                StopAtTurnEnd::Ended(waiters) => answer_stops(waiters),
+                StopAtTurnEnd::InterruptAgain(waiters) => self.interrupt(thread_id, waiters),
+            },
+            (None, JoinedTurn::New { id, settings }) => {
+                open.work.note_turn_started(id, settings);
             }
+            (None, JoinedTurn::Running(_)) => {}
         }
         Ok(turn_id)
     }
@@ -422,11 +428,18 @@ impl Actor {
             let _ = reply.send(Err(error));
             return;
         }
-        let thread = self.threads.get_mut(thread_id).expect("loaded above");
-        if !thread.is_busy() {
+        if !self.threads[thread_id].is_busy() {
             let _ = reply.send(Ok(()));
             return;
         }
+        let drafted = self
+            .write(thread_id, |write| write.draft_queued_messages())
+            .await;
+        if let Err(error) = drafted {
+            let _ = reply.send(Err(error));
+            return;
+        }
+        let thread = self.threads.get_mut(thread_id).expect("loaded above");
         if let Some(reply) = thread.join_stop(reply) {
             self.interrupt(thread_id, vec![reply]);
         }

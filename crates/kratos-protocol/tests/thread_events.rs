@@ -87,6 +87,7 @@ fn message_events_keep_their_stored_shape() {
             },
             r#""status":"unknown","error":"Codex exited""#,
         ),
+        (MessageStatus::Draft, r#""status":"draft""#),
         (MessageStatus::Cancelled, r#""status":"cancelled""#),
     ];
     for (status, fields) in statuses {

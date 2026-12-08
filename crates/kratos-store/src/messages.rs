@@ -148,6 +148,48 @@ impl ThreadWrite<'_> {
     pub fn pending_messages(&self) -> Result<Vec<Message>, StoreError> {
         pending_messages(&self.transaction, self.thread_id())
     }
+
+    pub fn draft_queued_messages(&mut self) -> Result<Vec<Message>, StoreError> {
+        let queued: Vec<MessageId> = self
+            .pending_messages()?
+            .into_iter()
+            .filter(|message| message.status == MessageStatus::Queued)
+            .map(|message| message.id)
+            .collect();
+        queued
+            .iter()
+            .map(|id| self.set_message_status(id, MessageStatus::Draft))
+            .collect()
+    }
+
+    pub fn send_draft(
+        &mut self,
+        id: &MessageId,
+        max_pending: usize,
+    ) -> Result<Option<Message>, StoreError> {
+        let current = message(&self.transaction, self.thread_id(), id)?.ok_or_else(|| {
+            StoreError::UnknownMessage {
+                thread_id: self.thread_id().clone(),
+                message_id: id.clone(),
+            }
+        })?;
+        if current.status != MessageStatus::Draft {
+            return Err(StoreError::MessageTransition {
+                message_id: id.clone(),
+                from: current.status,
+                to: MessageStatus::Queued,
+            });
+        }
+        let (pending, position) = self.queue_slot(QueuePlace::Back)?;
+        if pending >= max_pending {
+            return Ok(None);
+        }
+        self.transaction.execute(
+            "UPDATE thread_messages SET position = ?1 WHERE thread_id = ?2 AND id = ?3",
+            params![position, self.thread_id().as_str(), id.as_str()],
+        )?;
+        self.set_message_status(id, MessageStatus::Queued).map(Some)
+    }
 }
 
 impl Store {
@@ -163,6 +205,15 @@ impl Store {
     /// sent, and ones that failed or whose delivery is uncertain.
     pub fn pending_messages(&self, thread_id: &ThreadId) -> Result<Vec<Message>, StoreError> {
         pending_messages(&self.connection, thread_id)
+    }
+
+    pub fn drafts(&self, thread_id: &ThreadId) -> Result<Vec<Message>, StoreError> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {COLUMNS} FROM thread_messages WHERE thread_id = ?1 AND status = 'draft'
+             ORDER BY position"
+        ))?;
+        let messages = statement.query_map([thread_id.as_str()], message_from_row)?;
+        Ok(messages.collect::<Result<_, _>>()?)
     }
 
     /// Every message a provider was being sent when the engine stopped, by thread. After a restart
@@ -227,9 +278,10 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
 /// A message whose delivery is uncertain only leaves `unknown` for `accepted`, when the provider's
 /// history shows it, or `cancelled`, when the user discards it.
 fn may_move(from: &MessageStatus, to: &MessageStatus) -> bool {
-    use MessageStatus::{Accepted, Cancelled, Failed, Queued, Submitting, Unknown};
+    use MessageStatus::{Accepted, Cancelled, Draft, Failed, Queued, Submitting, Unknown};
     match from {
-        Queued => matches!(to, Submitting | Cancelled),
+        Queued => matches!(to, Submitting | Draft | Cancelled),
+        Draft => matches!(to, Queued | Cancelled),
         // Back to `queued` when the provider refused a steer before acting on it.
         Submitting => matches!(
             to,
@@ -244,6 +296,7 @@ fn may_move(from: &MessageStatus, to: &MessageStatus) -> bool {
 pub(crate) fn status_name(status: &MessageStatus) -> &'static str {
     match status {
         MessageStatus::Queued => "queued",
+        MessageStatus::Draft => "draft",
         MessageStatus::Submitting => "submitting",
         MessageStatus::Accepted { .. } => "accepted",
         MessageStatus::Failed { .. } => "failed",
@@ -258,9 +311,10 @@ fn status_details(status: &MessageStatus) -> (Option<&str>, Option<&str>) {
         MessageStatus::Failed { error } | MessageStatus::Unknown { error } => {
             (None, Some(error.as_str()))
         }
-        MessageStatus::Queued | MessageStatus::Submitting | MessageStatus::Cancelled => {
-            (None, None)
-        }
+        MessageStatus::Queued
+        | MessageStatus::Draft
+        | MessageStatus::Submitting
+        | MessageStatus::Cancelled => (None, None),
     }
 }
 
@@ -271,6 +325,7 @@ fn status_from_columns(
 ) -> Option<MessageStatus> {
     Some(match status {
         "queued" => MessageStatus::Queued,
+        "draft" => MessageStatus::Draft,
         "submitting" => MessageStatus::Submitting,
         "accepted" => MessageStatus::Accepted {
             turn_id: TurnId::new(turn_id?),

@@ -84,6 +84,7 @@ impl MessageOrigin {
 pub enum MessageStatus {
     /// Waiting for the turn before it to end.
     Queued,
+    Draft,
     /// Sent; the provider has not yet said whether a turn took it.
     Submitting,
     Accepted {

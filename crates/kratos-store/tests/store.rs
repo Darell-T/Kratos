@@ -16,7 +16,7 @@ use rusqlite::types::Value;
 use serde_json::json;
 use tempfile::TempDir;
 
-const STEPS: [&str; 9] = [
+const STEPS: [&str; 10] = [
     include_str!("../migrations/0001_workspaces_and_threads.sql"),
     include_str!("../migrations/0002_codex_threads.sql"),
     include_str!("../migrations/0003_claude_threads.sql"),
@@ -26,6 +26,7 @@ const STEPS: [&str; 9] = [
     include_str!("../migrations/0007_report_format.sql"),
     include_str!("../migrations/0008_thread_places.sql"),
     include_str!("../migrations/0009_thread_lifecycle_invariants.sql"),
+    include_str!("../migrations/0010_message_drafts.sql"),
 ];
 
 fn home() -> TempDir {
@@ -946,6 +947,37 @@ fn a_version_8_database_an_earlier_build_made_still_records_worktrees() {
     assert_eq!(ours.len(), 1);
     assert_eq!(ours[0].id, id);
     assert!(store.unfinished_worktrees().unwrap().is_empty());
+}
+
+#[test]
+fn a_version_9_database_keeps_every_message_and_takes_drafts_after_migrating() {
+    let home = home();
+    database_at_version(home.path(), 9);
+    let live = live_database(home.path());
+    Connection::open(&live)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO thread_messages (thread_id, id, position, input, origin, status, turn_id, error, queued_at)
+             VALUES ('thread-1', 'sent', 1, '[]', '{}', 'accepted', 'turn-1', NULL, '2030-01-01T00:00:03.000Z'),
+                    ('thread-1', 'refused', 2, '[]', '{}', 'failed', NULL, 'no', '2030-01-01T00:00:04.000Z'),
+                    ('thread-1', 'waiting', 3, '[]', '{}', 'queued', NULL, NULL, '2030-01-01T00:00:05.000Z');",
+        )
+        .unwrap();
+    let before = rows(&live, "thread_messages");
+
+    drop(Store::open(home.path()).unwrap());
+
+    assert_eq!(user_version(&live), SCHEMA_VERSION);
+    assert_eq!(rows(&live, "thread_messages"), before);
+    let connection = Connection::open(&live).unwrap();
+    let to = |status: &str| {
+        connection.execute(
+            "UPDATE thread_messages SET status = ?1 WHERE id = 'waiting'",
+            [status],
+        )
+    };
+    to("draft").unwrap();
+    assert!(to("parked").is_err());
 }
 
 #[test]

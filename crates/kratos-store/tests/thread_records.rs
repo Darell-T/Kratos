@@ -205,6 +205,68 @@ fn a_message_whose_delivery_is_uncertain_is_never_queued_again() {
 }
 
 #[test]
+fn a_stop_takes_the_queue_back_as_drafts_that_leave_room_and_go_to_the_back_when_sent() {
+    let home = home();
+    let (mut store, thread) = store_with_thread(home.path());
+    for message in ["sending", "b", "c"] {
+        enqueue(&mut store, &thread, message, QueuePlace::Back);
+    }
+    set_status(&mut store, &thread, "sending", MessageStatus::Submitting).unwrap();
+
+    let mut write = store.write_thread(&thread).unwrap();
+    let drafted = write.draft_queued_messages().unwrap();
+    write.commit().unwrap();
+
+    let drafted: Vec<_> = drafted
+        .iter()
+        .map(|m| (m.id.to_string(), m.status.clone()))
+        .collect();
+    assert_eq!(
+        drafted,
+        [
+            ("b".to_owned(), MessageStatus::Draft),
+            ("c".to_owned(), MessageStatus::Draft)
+        ]
+    );
+    assert_eq!(queue(&store, &thread), ["sending"]);
+    let drafts: Vec<_> = store
+        .thread_details(&thread)
+        .unwrap()
+        .drafts
+        .into_iter()
+        .map(|m| m.id.to_string())
+        .collect();
+    assert_eq!(drafts, ["b", "c"]);
+    for n in 0..MAX_PENDING - 2 {
+        enqueue(&mut store, &thread, &format!("m{n}"), QueuePlace::Back);
+    }
+
+    let mut write = store.write_thread(&thread).unwrap();
+    let sent = write.send_draft(&id("c"), MAX_PENDING).unwrap();
+    write.commit().unwrap();
+    assert_eq!(sent.map(|m| m.status), Some(MessageStatus::Queued));
+    assert_eq!(queue(&store, &thread).last().map(String::as_str), Some("c"));
+    let mut write = store.write_thread(&thread).unwrap();
+    let full = write.send_draft(&id("b"), MAX_PENDING).unwrap();
+    let not_a_draft = write.send_draft(&id("c"), MAX_PENDING);
+    drop(write);
+
+    assert_eq!(full, None);
+    assert!(
+        matches!(
+            not_a_draft,
+            Err(StoreError::MessageTransition {
+                from: MessageStatus::Queued,
+                ..
+            })
+        ),
+        "{not_a_draft:?}"
+    );
+    set_status(&mut store, &thread, "b", MessageStatus::Cancelled).unwrap();
+    assert!(store.thread_details(&thread).unwrap().drafts.is_empty());
+}
+
+#[test]
 fn a_write_that_fails_halfway_leaves_neither_its_change_nor_its_event() {
     // Catches a compound write that commits its first step before a later one fails, which would
     // leave an event that reports a change the records do not hold, or the reverse.

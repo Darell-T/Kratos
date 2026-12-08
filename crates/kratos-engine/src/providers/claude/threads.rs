@@ -116,6 +116,11 @@ pub(super) struct SessionWork {
     stop: StopState,
 }
 
+pub(super) enum StopAtTurnEnd {
+    Ended(Vec<Reply<()>>),
+    InterruptAgain(Vec<Reply<()>>),
+}
+
 /// The work a session held when it ended, for its exit to settle.
 pub(super) struct EndedWork {
     pub in_flight: Vec<InFlight>,
@@ -226,12 +231,18 @@ impl SessionWork {
     }
 
     /// The running turn reached its result: it ends, the messages it reported leave, and any stop
-    /// ends with it. Returns the stop's waiters.
-    pub(super) fn end_turn(&mut self, reported: &[MessageId]) -> Vec<Reply<()>> {
+    /// ends with it, unless the stop must go on to messages still in flight.
+    pub(super) fn end_turn(&mut self, reported: &[MessageId]) -> StopAtTurnEnd {
+        let was_stopping = self.is_stopping();
         self.turn = None;
         self.in_flight
             .retain(|flight| !reported.contains(&flight.message_id));
-        self.finish_stop()
+        let waiters = self.finish_stop();
+        if was_stopping && self.has_in_flight() {
+            StopAtTurnEnd::InterruptAgain(waiters)
+        } else {
+            StopAtTurnEnd::Ended(waiters)
+        }
     }
 
     /// Claude was asked to interrupt the work, which has not ended yet.
@@ -961,7 +972,7 @@ mod tests {
         let at_the_end = work.end_turn(&[first]);
 
         assert!(early.is_empty(), "the turn still runs, so the stop waits");
-        assert_eq!(at_the_end.len(), 1);
+        assert!(matches!(at_the_end, StopAtTurnEnd::Ended(waiters) if waiters.len() == 1));
         assert!(!work.is_working());
         assert!(!work.is_stopping());
     }

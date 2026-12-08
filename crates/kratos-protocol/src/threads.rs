@@ -258,8 +258,9 @@ pub struct ThreadDetails {
     pub settings: ThreadSettings,
     pub paused: Option<PauseReason>,
     pub running_turn: Option<TurnId>,
-    /// Messages not yet accepted or cancelled, oldest first.
+    /// Messages not yet accepted or cancelled, oldest first. Drafts are not part of it.
     pub queue: Vec<Message>,
+    pub drafts: Vec<Message>,
     pub approvals: Vec<Approval>,
     pub questions: Vec<Question>,
     /// The thread's newest event when these details were read, so a client that reads the events

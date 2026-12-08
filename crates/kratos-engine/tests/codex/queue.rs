@@ -315,7 +315,6 @@ async fn a_stop_waits_for_the_turn_to_end_before_the_next_message_starts() {
     // Catches the next message starting when Codex accepts the stop, before the turn has ended.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
-    harness.send("b", "second").await;
     harness.held("turn/start", 1).await;
     harness.settle_start("turn-1", "inProgress").await;
     harness
@@ -328,6 +327,7 @@ async fn a_stop_waits_for_the_turn_to_end_before_the_next_message_starts() {
     harness.held("turn/interrupt", 1).await;
     harness.settle("turn/interrupt", json!({})).await;
     stop.await.unwrap().unwrap();
+    harness.send("b", "second").await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
         harness.held("turn/start", 1).await.len(),
@@ -337,6 +337,49 @@ async fn a_stop_waits_for_the_turn_to_end_before_the_next_message_starts() {
 
     harness.complete(THREAD, "turn-1", "interrupted").await;
     harness.held("turn/start", 2).await;
+}
+
+#[tokio::test]
+async fn a_stop_takes_back_the_queued_messages_as_drafts_and_a_message_sent_after_it_runs() {
+    let mut harness = Harness::start(Options::default()).await;
+    harness.running_turn("a", "turn-1").await;
+    harness.send("b", "second").await;
+    harness.send("c", "third").await;
+
+    let provider = harness.provider.clone();
+    let thread_id = harness.thread_id.clone();
+    let stop = tokio::spawn(async move { provider.stop(thread_id).await });
+    harness.held("turn/interrupt", 1).await;
+    for kept in ["b", "c"] {
+        assert_eq!(harness.message(kept).await.status, MessageStatus::Draft);
+    }
+    harness.settle("turn/interrupt", json!({})).await;
+    stop.await.unwrap().unwrap();
+    harness.send("d", "after the stop").await;
+    harness.complete(THREAD, "turn-1", "interrupted").await;
+
+    let started = harness.held("turn/start", 2).await;
+    assert_eq!(started[1]["params"]["clientUserMessageId"], "d");
+    let details = harness.details().await;
+    assert_eq!(details.paused, None);
+    let drafts: Vec<_> = details.drafts.iter().map(|m| m.id.to_string()).collect();
+    assert_eq!(drafts, ["b", "c"]);
+    let removed = harness
+        .provider
+        .remove(harness.thread_id.clone(), message_id("b"))
+        .await
+        .unwrap();
+    assert_eq!(removed.status, MessageStatus::Cancelled);
+    let sent = harness
+        .provider
+        .retry(harness.thread_id.clone(), message_id("c"))
+        .await
+        .unwrap();
+    assert_eq!(sent.status, MessageStatus::Queued);
+    harness.settle_start("turn-2", "inProgress").await;
+    harness.complete(THREAD, "turn-2", "completed").await;
+    let started = harness.held("turn/start", 3).await;
+    assert_eq!(started[2]["params"]["clientUserMessageId"], "c");
 }
 
 #[tokio::test]
@@ -458,7 +501,6 @@ async fn a_message_queued_behind_a_stop_codex_ignores_runs_after_the_kill() {
     })
     .await;
     harness.send("a", "first").await;
-    harness.send("b", "second").await;
     harness.held("turn/start", 1).await;
     harness.settle_start("turn-1", "inProgress").await;
     harness
@@ -468,6 +510,7 @@ async fn a_message_queued_behind_a_stop_codex_ignores_runs_after_the_kill() {
     let thread_id = harness.thread_id.clone();
     let stop = tokio::spawn(async move { provider.stop(thread_id).await });
     harness.held("turn/interrupt", 1).await;
+    harness.send("b", "second").await;
     stop.await.unwrap().unwrap();
     harness
         .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
