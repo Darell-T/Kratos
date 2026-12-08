@@ -32,6 +32,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy --workspace --lib --bins --locked -- -D warnings -D clippy::unwrap_used -D clippy::panic_in_result_fn
       - run: cargo test --workspace --locked --no-fail-fast
 
   real-codex:
@@ -75,3 +76,15 @@ jobs:
       # gets rethought rather than split into a tiny helper. kratos-command-safety is Codex's code,
       # copied unchanged so it can be compared with upstream, so its functions keep Codex's shape.
       - run: pipx run --spec lizard==1.24.2 lizard -l rust -C 11 -w -x "crates/kratos-command-safety/*" crates tools
+
+  loose-state:
+    name: Loose state fields
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the toolchain rust-toolchain.toml pins
+        run: rustup toolchain install
+      # Fails on a struct in crates/ with two or more bool or Option fields that
+      # tools/loose-state-check/allowed.txt does not list with a reason.
+      - run: cargo run -p loose-state-check --locked
