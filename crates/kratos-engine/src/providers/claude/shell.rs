@@ -48,11 +48,38 @@ impl Shell {
     }
 
     fn flags(self, text: &str) -> bool {
-        let (words, platform) = self.words(text);
-        dangerous_command(&words, platform).is_some()
-            || reads_commands_from_input(&words)
-            || self.has_syntax_error(text)
+        if !self.has_syntax_error(text) {
+            return self.finds_danger(text);
+        }
+        match self {
+            Self::Bash => true,
+            Self::PowerShell => {
+                let spaced = space_out_commas_before_bare_words(text);
+                has_powershell_syntax_error(&spaced) || self.finds_danger(&spaced)
+            }
+        }
     }
+
+    fn finds_danger(self, text: &str) -> bool {
+        let (words, platform) = self.words(text);
+        dangerous_command(&words, platform).is_some() || reads_commands_from_input(&words)
+    }
+}
+
+fn space_out_commas_before_bare_words(text: &str) -> String {
+    text.char_indices()
+        .map(|(index, ch)| {
+            let before_bare_word = ch == ','
+                && text[index + 1..].strip_prefix(' ').is_some_and(|after| {
+                    after.trim_start_matches(' ').starts_with(starts_bare_word)
+                });
+            if before_bare_word { ' ' } else { ch }
+        })
+        .collect()
+}
+
+fn starts_bare_word(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '.' | '*' | '\\' | '/' | '~' | '?')
 }
 
 pub(super) fn command_text(input: &Value) -> Option<&str> {
@@ -148,6 +175,43 @@ mod tests {
                 flagged(shell, text),
                 Action::Command { flagged: expected },
                 "{shell:?} {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_only_powershell_with_bare_word_lists_is_not_flagged() {
+        for text in [
+            r#"if (Test-Path lane6-dir) { Get-ChildItem -Force lane6-dir | Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize | Out-String -Width 200 } else { "lane6-dir does not exist in $(Get-Location)" }"#,
+            "Get-ChildItem -Include *.rs, *.toml -Recurse",
+            "Get-ChildItem | Sort-Object Name, Length",
+            "Get-Process | Format-Table Id, ProcessName -AutoSize",
+        ] {
+            assert_eq!(
+                flagged(Shell::PowerShell, text),
+                Action::Command { flagged: false },
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_word_lists_do_not_hide_dangerous_or_interactive_commands() {
+        for text in [
+            "if (Test-Path x) { Remove-Item x -Recurse -Force }",
+            "if (Test-Path x) { Select-Object Name, Length; Remove-Item x -Recurse -Force }",
+            "Get-ChildItem x | Select-Object Name, Length; powershell",
+            r"Select-Object a, b; Write-Output `'; Remove-Item -Recurse -Force .\src",
+            "rundll32 url.dll,FileProtocolHandler https://example.com",
+            "rundll32.exe url.dll,FileProtocolHandler https://example.com",
+            "Select-Object a, b; rundll32 url.dll,FileProtocolHandler https://example.com",
+            "rundll32 url.dll,OpenURL https://example.com",
+            "cmd /c del,/f,x",
+        ] {
+            assert_eq!(
+                flagged(Shell::PowerShell, text),
+                Action::Command { flagged: true },
+                "{text}"
             );
         }
     }
