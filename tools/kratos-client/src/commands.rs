@@ -45,6 +45,7 @@ usage: kratos-client [--url <url>] [--normalize] <command>
   approve <approval-id> <decision>
   answer <question-id> <answers-json>
   schedule <continuation-id>
+  unschedule <continuation-id>
   usage
   claude-cli
   update-claude-cli
@@ -109,7 +110,7 @@ struct Command {
 }
 
 #[rustfmt::skip]
-const COMMANDS: [Command; 31] = [
+const COMMANDS: [Command; 32] = [
     Command { name: "health", positional: 0, options: &[], run: health },
     Command { name: "workspaces", positional: 0, options: &[], run: workspaces },
     Command { name: "create-workspace", positional: 2, options: &[], run: create_workspace },
@@ -138,6 +139,7 @@ const COMMANDS: [Command; 31] = [
     Command { name: "approve", positional: 2, options: &[], run: approve },
     Command { name: "answer", positional: 2, options: &[], run: answer },
     Command { name: "schedule", positional: 1, options: &[], run: schedule },
+    Command { name: "unschedule", positional: 1, options: &[], run: unschedule },
     Command { name: "usage", positional: 0, options: &[], run: usage_report },
     Command { name: "claude-cli", positional: 0, options: &[], run: claude_cli },
     Command { name: "update-claude-cli", positional: 0, options: &[], run: update_claude_cli },
@@ -439,6 +441,13 @@ fn answer(session: &mut Session, args: &Args) -> Result<(), Failure> {
 fn schedule(session: &mut Session, args: &Args) -> Result<(), Failure> {
     let path = routes::continuation_schedule(&ContinuationId::new(args.positional[0].clone()));
     session.post(&path, &json!({}))
+}
+
+fn unschedule(session: &mut Session, args: &Args) -> Result<(), Failure> {
+    let path = routes::continuation_schedule(&ContinuationId::new(args.positional[0].clone()));
+    let reply = session.client.delete(&path)?;
+    session.print_reply(reply);
+    Ok(())
 }
 
 fn usage_report(session: &mut Session, _: &Args) -> Result<(), Failure> {

@@ -24,6 +24,12 @@ pub enum ContinuationNotSendable {
     TurnRunning,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContinueCheckbox {
+    Checked,
+    Unchecked,
+}
+
 impl ThreadWrite<'_> {
     /// Records a new continuation. A previously planned source turn returns false, including one
     /// already sent or cancelled. `Err(Sqlite)` when another source turn still has an open plan.
@@ -105,15 +111,57 @@ impl ThreadWrite<'_> {
         Ok(Some(continuation))
     }
 
-    /// Replaces an open continuation's plan, after a fresh read found its limit still spent: the
-    /// buckets and account it waits on, its reset time, and its state. Returns `None`, writing
-    /// nothing, when the continuation is no longer open.
+    /// Sets the user's "continue when usage is back" checkbox on an open continuation: checked
+    /// schedules it, unchecked leaves it waiting for the user. Returns the continuation unchanged,
+    /// writing nothing, when the box already shows the choice, and `None` when the continuation is
+    /// no longer open. `Err(ContinuationNotAtItsStop)` either way while the thread is not paused
+    /// at the stop the continuation carries on, where the box does not apply.
+    pub fn set_continue_checkbox(
+        &mut self,
+        id: &ContinuationId,
+        checkbox: ContinueCheckbox,
+    ) -> Result<Option<Continuation>, StoreError> {
+        let active = self.require_active_thread()?;
+        let Some((_, found)) =
+            continuation(&self.transaction, id)?.filter(|(owner, _)| owner == self.thread_id())
+        else {
+            return Err(StoreError::UnknownContinuation(id.clone()));
+        };
+        if !is_open(&found.state) {
+            return Ok(None);
+        }
+        if !is_its_stop(active.pause_reason.as_ref(), &found.turn_id) {
+            return Err(StoreError::ContinuationNotAtItsStop(id.clone()));
+        }
+        let shown = matches!(
+            (checkbox, &found.state),
+            (ContinueCheckbox::Checked, ContinuationState::Scheduled)
+                | (
+                    ContinueCheckbox::Unchecked,
+                    ContinuationState::AwaitingUser { .. }
+                )
+        );
+        if shown {
+            return Ok(Some(found));
+        }
+        let chosen = match checkbox {
+            ContinueCheckbox::Checked => ContinuationState::Scheduled,
+            ContinueCheckbox::Unchecked => ContinuationState::AwaitingUser {
+                why: "You turned off continuing when usage is back".to_owned(),
+            },
+        };
+        self.update_continuation(id, found.resets_at, chosen)
+    }
+
+    /// Replaces a scheduled continuation's plan, after a fresh read found its limit still spent:
+    /// the buckets and account it waits on, and its reset time. It stays scheduled, because the
+    /// user's checked box holds until usage is back. Returns `None`, writing nothing, when the
+    /// continuation is no longer open.
     pub fn replan_continuation(
         &mut self,
         id: &ContinuationId,
         waits_on: &UsageWait,
         resets_at: Option<Timestamp>,
-        state: ContinuationState,
     ) -> Result<Option<Continuation>, StoreError> {
         self.require_active_thread()?;
         self.transaction.execute(
@@ -123,7 +171,7 @@ impl ThreadWrite<'_> {
             ),
             params![to_column(waits_on), id.as_str(), self.thread_id().as_str()],
         )?;
-        self.update_continuation(id, resets_at, state)
+        self.update_continuation(id, resets_at, ContinuationState::Scheduled)
     }
 
     /// Moves the open continuation off its stop when the thread's pause becomes `new_pause`, in

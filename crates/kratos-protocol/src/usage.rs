@@ -96,11 +96,14 @@ pub struct UsageWait {
     rename_all_fields = "camelCase"
 )]
 pub enum ContinuationState {
-    /// At `resetsAt` Kratos asks the provider again, and continues once it says the account may
-    /// run.
+    /// The "continue when usage is back" box is checked. Kratos asks the provider at `resetsAt`,
+    /// or every five minutes when `resetsAt` is null, and continues once it says the account may
+    /// run. A check with no answer, or a thread still busy, only means another check later.
     Scheduled,
-    /// Kratos needs the user's go before it schedules the continuation, for example because
-    /// the wait is longer than a five-hour window or the reset time is unknown.
+    /// The box is unchecked, and `why` says why: the user unchecked it, the stop started unchecked
+    /// because its wait is longer than a five-hour window or unknown, or something only the
+    /// user can settle came up: another signed-in account, a full queue, or a message that failed
+    /// or whose delivery is unknown.
     AwaitingUser {
         why: String,
     },

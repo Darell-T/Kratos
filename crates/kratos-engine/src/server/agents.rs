@@ -21,6 +21,7 @@ use super::threads::details;
 use super::{ApiError, MessagePath, ServerState, ThreadPath, json_reply, path};
 use crate::providers::claude::ClaudeProvider;
 use crate::providers::{MAX_PENDING_MESSAGES, Sent};
+use crate::scheduler::SchedulerHandle;
 
 /// How long `GET /api/usage` waits for each provider's fresh read before it answers with what it
 /// knows.
@@ -218,18 +219,30 @@ pub(super) async fn answer(
     Ok(json_reply(StatusCode::OK, &outcome))
 }
 
-/// `POST /api/continuations/{id}/schedule`: 200 with the continuation, now resuming on its own at
-/// the reset.
+/// `POST /api/continuations/{id}/schedule`: checks the "continue when usage is back" box. 200 with
+/// the continuation, now resuming on its own once usage is back.
 pub(super) async fn schedule(
     State(state): State<ServerState>,
     id: Result<Path<ContinuationId>, PathRejection>,
 ) -> Result<Response, ApiError> {
     let continuation_id = path(id)?;
-    let scheduler = state.scheduler.as_ref().ok_or_else(|| {
-        ApiError::unavailable("Kratos cannot schedule continuations without Codex".to_owned())
-    })?;
-    let continuation = scheduler.schedule(continuation_id).await?;
+    let continuation = scheduler(&state)?.schedule(continuation_id).await?;
     Ok(json_reply(StatusCode::OK, &continuation))
+}
+
+pub(super) async fn unschedule(
+    State(state): State<ServerState>,
+    id: Result<Path<ContinuationId>, PathRejection>,
+) -> Result<Response, ApiError> {
+    let continuation_id = path(id)?;
+    let continuation = scheduler(&state)?.unschedule(continuation_id).await?;
+    Ok(json_reply(StatusCode::OK, &continuation))
+}
+
+fn scheduler(state: &ServerState) -> Result<&SchedulerHandle, ApiError> {
+    state.scheduler.as_ref().ok_or_else(|| {
+        ApiError::unavailable("Kratos cannot schedule continuations without Codex".to_owned())
+    })
 }
 
 /// `GET /api/usage`: 200 with each account's usage, read fresh from Codex, and from Claude through

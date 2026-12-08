@@ -435,6 +435,11 @@ fn a_request_naming_a_thread_reaches_only_the_routes_kratos_s_tools_call() {
             "/api/continuations/any/schedule".to_owned(),
             json!(null),
         ),
+        (
+            "DELETE",
+            "/api/continuations/any/schedule".to_owned(),
+            json!(null),
+        ),
         ("GET", "/api/usage".to_owned(), json!(null)),
     ]
     .into_iter()

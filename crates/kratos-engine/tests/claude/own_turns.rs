@@ -11,7 +11,7 @@ use crate::requests::{approval, response, send};
 
 const SUMMARY: &str = "Background command \"cargo build\" completed (exit code 0)";
 
-async fn background_task_ends(harness: &Harness, launch: &Launch) {
+pub(crate) async fn background_task_ends(harness: &Harness, launch: &Launch) {
     harness
         .emit(
             launch,

@@ -431,6 +431,37 @@ async fn a_weekly_rejection_waits_for_the_user_and_the_users_go_sends_at_the_res
 }
 
 #[tokio::test]
+async fn a_turn_claude_runs_at_the_reset_holds_the_box_checked_until_it_ends() {
+    let clock = ManualClock::starting_at(at(RESET - 2 * MINUTE));
+    let mut harness = Harness::start(options(&clock)).await;
+    harness.start_scheduler().await;
+    let launch = stop_at_the_limit(&mut harness, "five_hour").await;
+    let scheduled = next_continuation(&mut harness).await;
+    clock.wait_for_wake_up_at(at(RESET)).await;
+    crate::own_turns::background_task_ends(&harness, &launch).await;
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::TurnStarted { .. }))
+        .await;
+
+    read_says(&harness, &launch, 5, RESET + 5 * HOUR).await;
+    clock.advance_to(at(RESET));
+    clock.wait_for_wake_up_at(at(RESET + 5 * MINUTE)).await;
+    assert_eq!(
+        continuation(&harness, &scheduled.id).await.state,
+        ContinuationState::Scheduled
+    );
+    harness.assert_written(&launch, &[A]).await;
+
+    harness.finish(&launch, &[], json!({})).await;
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
+        .await;
+    clock.advance_to(at(RESET + 5 * MINUTE));
+    let texts = wait_for_written(&harness, &launch, 2).await;
+    assert!(is_continuation(&texts[1]), "{texts:?}");
+}
+
+#[tokio::test]
 async fn a_failure_without_a_rejection_is_an_ordinary_failure_and_not_a_limit_stop() {
     // Catches a logged-out account or any error read as a usage stop, which would schedule a
     // continuation that sends a message into an account that cannot run.
@@ -484,9 +515,10 @@ async fn a_rejection_the_server_later_allowed_is_not_a_stop() {
 }
 
 #[tokio::test]
-async fn a_cli_without_get_usage_leaves_the_allowance_unavailable_and_the_decision_to_the_user() {
-    // Catches a missing answer counted as permission: with no read the scheduler must ask three
-    // times, then hand the continuation to the user and never send.
+async fn a_cli_without_get_usage_leaves_the_allowance_unavailable_and_keeps_checking() {
+    // Catches a missing answer counted as permission, and a checked box unchecked because the
+    // answer is missing: with no read the scheduler keeps the box checked, asks again every five
+    // minutes, and never sends.
     let clock = ManualClock::starting_at(at(RESET - 2 * MINUTE));
     let mut harness = Harness::start(options(&clock)).await;
     harness.start_scheduler().await;
@@ -512,17 +544,16 @@ async fn a_cli_without_get_usage_leaves_the_allowance_unavailable_and_the_decisi
     );
     clock.wait_for_wake_up_at(at(RESET)).await;
     clock.advance_to(at(RESET));
-    for check in 1..=2 {
+    for check in 1..=3 {
         let next = RESET + 300 * check;
         clock.wait_for_wake_up_at(at(next)).await;
         clock.advance_to(at(next));
     }
 
-    let handed = next_continuation(&mut harness).await;
-    assert!(
-        matches!(handed.state, ContinuationState::AwaitingUser { ref why }
-            if why == "Claude did not say whether the account may run"),
-        "{handed:?}"
+    clock.wait_for_wake_up_at(at(RESET + 1_200)).await;
+    assert_eq!(
+        continuation(&harness, &scheduled.id).await.state,
+        ContinuationState::Scheduled
     );
     harness.assert_written(&launch, &[A]).await;
 }
@@ -726,9 +757,9 @@ async fn a_turn_the_user_stopped_is_never_a_limit_stop_whatever_its_result_says(
 }
 
 #[tokio::test]
-async fn a_provider_that_is_not_running_tells_the_scheduler_and_the_user_why() {
-    // Catches the scheduler's own list of providers losing the reason a provider is missing: the
-    // user would read "not running" where the engine knows "not installed".
+async fn a_provider_that_is_not_running_keeps_the_box_checked_and_checking() {
+    // Catches a checked box unchecked because the provider is not running at the reset, though
+    // it may be installed or started before a later check.
     let clock = ManualClock::starting_at(at(RESET - 2 * MINUTE));
     let mut stopped = Harness::start(options(&clock)).await;
     stopped.start_scheduler().await;
@@ -743,22 +774,17 @@ async fn a_provider_that_is_not_running_tells_the_scheduler_and_the_user_why() {
     };
     restarted.start_scheduler_with(providers).await;
     clock.advance_to(at(RESET));
-    for check in 1..=2 {
+    for check in 1..=3 {
         let next = RESET + 300 * check;
         clock.wait_for_wake_up_at(at(next)).await;
         clock.advance_to(at(next));
     }
 
-    let deadline = tokio::time::Instant::now() + crate::harness::WAIT;
-    loop {
-        let state = continuation(&restarted, &scheduled.id).await.state;
-        if let ContinuationState::AwaitingUser { why } = state {
-            assert_eq!(why, "Claude Code is not installed");
-            return;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "still {state:?}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    clock.wait_for_wake_up_at(at(RESET + 1_200)).await;
+    assert_eq!(
+        continuation(&restarted, &scheduled.id).await.state,
+        ContinuationState::Scheduled
+    );
 }
 
 #[tokio::test]

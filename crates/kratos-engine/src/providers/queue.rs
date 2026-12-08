@@ -150,11 +150,10 @@ pub(crate) fn resume_queue(write: &mut ThreadWrite<'_>) -> Result<Result<(), Str
 
 /// The write that queues a continuation's message ahead of the waiting ones, marks the
 /// continuation sent, and lets the queue run, in one write. A continuation that is no longer
-/// scheduled sends nothing. One that would run past a message still being sent or waiting on the
-/// user, that the store cannot send (see [`ContinuationNotSendable`]), or that finds the queue full,
-/// goes back to the user, so a continuation never stays scheduled with nothing to wake it.
-/// Retrying with the same `continuation_id` queues nothing twice, because the store keeps one
-/// message per continuation.
+/// scheduled sends nothing. One that would run past a message still being sent, or that finds a
+/// turn running, is not sent yet. One that would run past a message waiting on the user, or that
+/// finds the queue full, goes back to the user. Retrying with the same `continuation_id`
+/// queues nothing twice, because the store keeps one message per continuation.
 pub(crate) fn continuation_write(
     continuation_id: ContinuationId,
 ) -> impl FnOnce(&mut ThreadWrite<'_>) -> Result<Continued, StoreError> + Send + 'static {
@@ -163,8 +162,15 @@ pub(crate) fn continuation_write(
         text: RequiredText::new(CONTINUATION_TEXT).expect("the continuation text is not blank"),
     }];
     move |write| {
-        if let Some(action) = write.pending_messages()?.iter().find_map(settling_action) {
+        let pending = write.pending_messages()?;
+        let mut held = pending
+            .iter()
+            .filter(|message| holds_queue(&message.status));
+        if let Some(action) = held.find_map(settling_action) {
             return Ok(Continued::NeedsUser(action));
+        }
+        if let Some(action) = pending.iter().find_map(settling_action) {
+            return Ok(Continued::NotYet(action));
         }
         let sent =
             write.send_continuation(&continuation_id, &message_id, input, MAX_PENDING_MESSAGES)?;
@@ -177,9 +183,9 @@ pub(crate) fn continuation_write(
                 "The thread's queue is full with {pending} messages: remove one, then let Kratos continue"
             )),
             Err(ContinuationNotSendable::NotScheduled) => Continued::NotOpen,
-            Err(ContinuationNotSendable::TurnRunning) => Continued::NeedsUser(
-                "A turn is running in the thread; let Kratos continue once it ends".to_owned(),
-            ),
+            Err(ContinuationNotSendable::TurnRunning) => {
+                Continued::NotYet("A turn is running in the thread".to_owned())
+            }
         })
     }
 }

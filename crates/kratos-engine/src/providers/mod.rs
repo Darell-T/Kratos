@@ -70,6 +70,7 @@ pub(crate) enum Continued {
     Queued,
     /// The continuation was cancelled or sent before; there is nothing to send.
     NotOpen,
+    NotYet(String),
     /// The thread cannot continue on its own, and the text says why: the user decides.
     NeedsUser(String),
 }

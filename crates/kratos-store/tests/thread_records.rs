@@ -10,7 +10,8 @@ use kratos_protocol::{
     ThreadSettings, TurnChanges, TurnId, TurnOutcome, UsageWait,
 };
 use kratos_store::{
-    ContinuationNotSendable, Enqueued, NewPlace, QueuePlace, Settle, Store, StoreError,
+    ContinuationNotSendable, ContinueCheckbox, Enqueued, NewPlace, QueuePlace, Settle, Store,
+    StoreError,
 };
 use rusqlite::Connection;
 use serde_json::json;
@@ -673,6 +674,61 @@ fn the_user_s_go_cannot_schedule_a_continuation_whose_thread_left_its_stop() {
         matches!(saved.state, ContinuationState::AwaitingUser { .. }),
         "{saved:?}"
     );
+}
+
+#[test]
+fn the_continue_checkbox_toggles_at_the_stop_and_is_refused_both_ways_after_it() {
+    let home = home();
+    let (mut store, thread) = store_with_thread(home.path());
+    let id = ContinuationId::new("c-1".into());
+    let mut write = store.write_thread(&thread).unwrap();
+    write
+        .pause(PauseReason::UsageLimit {
+            turn_id: TurnId::new("turn-1".into()),
+            resets_at: None,
+        })
+        .unwrap();
+    write
+        .add_continuation(continuation("c-1", ContinuationState::Scheduled))
+        .unwrap();
+
+    let unchecked = write
+        .set_continue_checkbox(&id, ContinueCheckbox::Unchecked)
+        .unwrap()
+        .unwrap();
+    let again = write
+        .set_continue_checkbox(&id, ContinueCheckbox::Unchecked)
+        .unwrap();
+    let checked = write
+        .set_continue_checkbox(&id, ContinueCheckbox::Checked)
+        .unwrap()
+        .unwrap();
+    write.commit().unwrap();
+
+    assert!(
+        matches!(unchecked.state, ContinuationState::AwaitingUser { .. }),
+        "{unchecked:?}"
+    );
+    assert_eq!(again, Some(unchecked));
+    assert_eq!(checked.state, ContinuationState::Scheduled);
+    let changes = kinds(&store, &thread)
+        .into_iter()
+        .filter(|kind| kind == "continuation.changed")
+        .count();
+    assert_eq!(
+        changes, 3,
+        "added, unchecked, checked: nothing for the repeat"
+    );
+
+    let mut write = store.write_thread(&thread).unwrap();
+    write.pause(PauseReason::Interrupted).unwrap();
+    for checkbox in [ContinueCheckbox::Checked, ContinueCheckbox::Unchecked] {
+        let refused = write.set_continue_checkbox(&id, checkbox);
+        assert!(
+            matches!(&refused, Err(StoreError::ContinuationNotAtItsStop(_))),
+            "{checkbox:?}: {refused:?}"
+        );
+    }
 }
 
 #[test]

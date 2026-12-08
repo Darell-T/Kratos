@@ -28,7 +28,7 @@ use rusqlite::Connection;
 pub use backups::{
     Backup, BackupError, BackupId, InvalidBackupId, RestoreError, Restored, restore,
 };
-pub use continuations::ContinuationNotSendable;
+pub use continuations::{ContinuationNotSendable, ContinueCheckbox};
 pub use data_directory::DirectoryError;
 pub use messages::{Enqueued, QueuePlace};
 pub use migrations::SCHEMA_VERSION;

@@ -198,7 +198,10 @@ fn user_routes() -> Router<ServerState> {
         .route(THREAD_PULL_REQUEST, post(work::pull_request))
         .route(THREAD_SETTINGS, put(agents::put_settings))
         .route(THREAD_SKILLS, get(agents::skills))
-        .route(CONTINUATION_SCHEDULE, post(agents::schedule))
+        .route(
+            CONTINUATION_SCHEDULE,
+            post(agents::schedule).delete(agents::unschedule),
+        )
         .route(USAGE, get(agents::usage))
         .route(CLAUDE_CLI, get(agents::claude_cli))
         .route(CLAUDE_CLI_UPDATE, post(agents::update_claude_cli))
