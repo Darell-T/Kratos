@@ -1335,8 +1335,9 @@ fn expired_trash_is_emptied_on_startup_without_deleting_recent_saves() {
 
     let _restarted = RunningEngine::start(&home);
 
-    wait_until_gone(&expired_dir);
-    assert!(!expired_dir.with_extension("json").exists());
+    // The engine deletes a slot's folder before its record, so the record going means it is done.
+    wait_until_gone(&expired_dir.with_extension("json"));
+    assert!(!expired_dir.exists());
     assert!(fresh_dir.exists());
 }
 
