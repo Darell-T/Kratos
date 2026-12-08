@@ -22,7 +22,6 @@ crates/kratos-teams/src/evidence.rs::Seen: the cited file and the diff are separ
 
 # Not independent. Each is a small state machine listed in the state machine lint report for a
 # later fix; it stays here so this check guards against new ones meanwhile.
-crates/kratos-engine/src/providers/claude/threads.rs::Restarts: not independent; a wait and its timer exist only after a failure
 crates/kratos-engine/tests/claude/harness.rs::Harness: not independent; test harness where starting the scheduler moves the stops receiver into it
 crates/kratos-engine/tests/codex/harness.rs::Harness: not independent; test harness where starting the scheduler moves the stops receiver into it
 crates/kratos-teams/src/diff.rs::Walker: not independent; a hunk is open only after a file header named a file

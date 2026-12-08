@@ -513,12 +513,16 @@ pub(super) struct InFlight {
 
 /// Failures of the CLI to run, which delay and finally refuse starting it again (L4).
 #[derive(Default)]
-pub(super) struct Restarts {
-    failures_in_a_row: u32,
-    not_before: Option<Instant>,
-    last_error: String,
-    /// The timer that starts the CLI when the wait ends. At most one runs.
-    timer: Option<AbortHandle>,
+pub(super) enum Restarts {
+    #[default]
+    NoFailures,
+    Failing {
+        failures: u32,
+        not_before: Instant,
+        last_error: String,
+        /// The timer that starts the CLI when the wait ends. At most one runs.
+        timer: Option<AbortHandle>,
+    },
 }
 
 /// Whether a new CLI may start now.
@@ -533,42 +537,60 @@ pub(super) enum Start {
 
 impl Restarts {
     pub(super) fn start_at(&self, now: Instant, max_restarts: u32) -> Start {
-        if self.failures_in_a_row >= max_restarts {
-            return Start::Refused(format!(
-                "Claude failed {} times in a row; the last failure was: {}. Fix what stops it, then resume the thread",
-                self.failures_in_a_row, self.last_error
-            ));
-        }
-        match self.not_before {
-            Some(not_before) if now < not_before => Start::After(not_before - now),
+        match self {
+            Restarts::Failing {
+                failures,
+                last_error,
+                ..
+            } if *failures >= max_restarts => Start::Refused(format!(
+                "Claude failed {failures} times in a row; the last failure was: {last_error}. Fix what stops it, then resume the thread"
+            )),
+            Restarts::Failing { not_before, .. } if now < *not_before => {
+                Start::After(*not_before - now)
+            }
             _ => Start::Now,
         }
     }
 
     /// Each failure in a row doubles the wait, up to a minute.
     pub(super) fn failed(&mut self, now: Instant, first_wait: Duration, error: String) {
+        let (failures, timer) = match std::mem::take(self) {
+            Restarts::NoFailures => (0, None),
+            Restarts::Failing {
+                failures, timer, ..
+            } => (failures, timer),
+        };
         let wait = first_wait
-            .saturating_mul(1 << self.failures_in_a_row.min(6))
+            .saturating_mul(1 << failures.min(6))
             .min(LONGEST_RESTART_WAIT);
-        self.failures_in_a_row += 1;
-        self.not_before = Some(now + wait);
-        self.last_error = error;
+        *self = Restarts::Failing {
+            failures: failures + 1,
+            not_before: now + wait,
+            last_error: error,
+            timer,
+        };
     }
 
     /// Whether a timer will start the CLI when the wait ends.
     pub(super) fn is_waiting(&self) -> bool {
-        self.timer.is_some()
+        matches!(self, Restarts::Failing { timer: Some(_), .. })
     }
 
-    pub(super) fn wait_with(&mut self, timer: AbortHandle) {
-        self.cancel_timer();
-        self.timer = Some(timer);
+    /// Only a failure's wait starts a timer, so with no failures there is nothing to keep.
+    pub(super) fn wait_with(&mut self, new_timer: AbortHandle) {
+        if let Restarts::Failing { timer, .. } = self
+            && let Some(old_timer) = timer.replace(new_timer)
+        {
+            old_timer.abort();
+        }
     }
 
     /// Drops the pending start. A timer that already fired is harmless: it only asks the thread to
     /// look for work again.
     pub(super) fn cancel_timer(&mut self) {
-        if let Some(timer) = self.timer.take() {
+        if let Restarts::Failing { timer, .. } = self
+            && let Some(timer) = timer.take()
+        {
             timer.abort();
         }
     }
@@ -576,7 +598,7 @@ impl Restarts {
     /// A turn finished, or the user resumed the thread.
     pub(super) fn reset(&mut self) {
         self.cancel_timer();
-        *self = Restarts::default();
+        *self = Restarts::NoFailures;
     }
 }
 
