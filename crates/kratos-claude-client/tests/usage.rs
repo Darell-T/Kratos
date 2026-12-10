@@ -189,7 +189,7 @@ async fn get_usage_asks_without_the_transcript_scan_and_a_refused_control_is_not
     claude.close().await;
 }
 
-fn result_with_two_requests() -> Value {
+fn result_whose_two_requests_and_top_level_all_differ() -> Value {
     json!({
         "subtype": "success", "is_error": false,
         "modelUsage": { "model-a": { "contextWindow": 200_000 } },
@@ -208,7 +208,7 @@ fn result_with_two_requests() -> Value {
 
 #[test]
 fn the_context_is_the_last_request_not_the_first_the_sum_or_the_top_level() {
-    let result = TurnResult::parse(result_with_two_requests()).unwrap();
+    let result = TurnResult::parse(result_whose_two_requests_and_top_level_all_differ()).unwrap();
 
     let last = result.context.last.unwrap();
 

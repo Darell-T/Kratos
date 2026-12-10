@@ -18,7 +18,9 @@ use crate::{
     ControlRequest, Initialize, Initialized, Launch, ParseError, StreamMessage, UsageRead,
 };
 
+const LINE_CLAUDE_SENT_FOR_AN_EDIT_OF_A_3_MB_FILE: usize = 3_082_014;
 pub const MAX_LINE_BYTES: usize = 256 * 1024 * 1024;
+const _: () = assert!(MAX_LINE_BYTES > LINE_CLAUDE_SENT_FOR_AN_EDIT_OF_A_3_MB_FILE);
 const QUEUE_CAPACITY: usize = 256;
 const STDERR_BYTES_KEPT: usize = 16 * 1024;
 const STDERR_LINES_KEPT: usize = 20;
