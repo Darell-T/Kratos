@@ -1,14 +1,6 @@
-//! Finds the `codex` executable the way the user's shell would, then looks through the npm
-//! launcher to the native binary it starts (D2, D5, L8).
-//!
-//! `npm install -g @openai/codex` puts a Node script on PATH (`codex.cmd` on Windows). Kratos never
-//! starts it: it starts the platform binary that script would start, from the platform package's
-//! `vendor/<target>/bin` folder.
-
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-/// The npm package that holds the native binary for this machine, and its target folder.
 const PLATFORM: Option<(&str, &str)> = if cfg!(all(windows, target_arch = "x86_64")) {
     Some(("codex-win32-x64", "x86_64-pc-windows-msvc"))
 } else if cfg!(all(windows, target_arch = "aarch64")) {
@@ -44,8 +36,6 @@ pub enum LocateError {
     NotAFile(PathBuf),
 }
 
-/// The binary to start: `codex_exe` (the `CODEX_EXE` variable) when set, else the first `codex` on
-/// `path` (the `PATH` variable), seen through the npm launcher when it is one.
 pub fn locate_codex(
     codex_exe: Option<&OsStr>,
     path: Option<&OsStr>,
@@ -73,18 +63,15 @@ pub fn locate_codex(
 
 enum Found {
     Binary(PathBuf),
-    /// An npm launcher, after following any symlink to `bin/codex.js` in the package.
     Launcher(PathBuf),
 }
 
-/// What `folder` holds under the name `codex`, in the order a shell tries names.
 fn on_path(folder: &Path) -> Option<Found> {
     let binary = folder.join(BINARY);
     if cfg!(windows) {
         if binary.is_file() {
             return Some(Found::Binary(binary));
         }
-        // npm writes codex.cmd, codex.ps1, and a shell script named codex next to each other.
         let launcher = folder.join("codex.cmd");
         return launcher.is_file().then_some(Found::Launcher(launcher));
     }
@@ -99,8 +86,6 @@ fn on_path(folder: &Path) -> Option<Found> {
     }
 }
 
-/// The binary an npm launcher starts. On Windows the launcher sits in npm's global folder, next to
-/// `node_modules`; elsewhere it is `bin/codex.js` inside the package.
 fn behind_launcher(launcher: &Path) -> Option<PathBuf> {
     let (platform_package, target) = PLATFORM?;
     let folder = launcher.parent()?;

@@ -1,10 +1,3 @@
-//! Reads a fact log the TypeScript rules wrote (`teams-core`, commit 6741f16) as Rust facts.
-//!
-//! The two implementations record different facts: the TypeScript names the thread and the report
-//! in separate facts, and the Rust names the message a result answers. This turns one into the
-//! other, so the same log can run through both `fold`s and the views can be compared. A fact the
-//! TypeScript had and Rust replaced on purpose, such as `needsUser`, is refused.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +8,6 @@ use serde_json::{Map, Value, json};
 
 use crate::observe::{camel_to_snake, observe};
 
-/// A fact log the TypeScript rules recorded, with their observable view after every fact.
 pub struct Reference {
     pub name: String,
     pub facts: Vec<Value>,
@@ -23,8 +15,6 @@ pub struct Reference {
 }
 
 impl Reference {
-    /// Keep the recorded TypeScript evidence unchanged. Its restart case forgot an earlier security
-    /// trigger at the final checkpoint; Rust must request that outstanding pass before approval.
     pub fn expected_rust(&self, fact: usize) -> Value {
         let mut expected = self.expected[fact - 1].clone();
         if self.name == "a restart at any fact continues the same way" && fact == 12 {
@@ -80,8 +70,6 @@ pub fn read_reference(path: &Path) -> Result<Reference, String> {
     })
 }
 
-/// The two members every reference log ran with. The TypeScript Team has an implementer on Codex
-/// and a reviewer on Claude.
 fn two_members() -> Value {
     json!({
         "planner": null,
@@ -90,8 +78,6 @@ fn two_members() -> Value {
     })
 }
 
-/// One fact of a reference log run through the Rust fold: what the TypeScript recorded, what Rust
-/// makes of it, and the Rust view behind it.
 pub struct Folded {
     pub fact: usize,
     pub kind: String,
@@ -99,8 +85,6 @@ pub struct Folded {
     pub observed: Value,
 }
 
-/// Runs a reference log through the Rust fold, one entry for each TypeScript fact, and returns the
-/// Rust facts it translated the log to.
 pub fn fold_reference(log: &Reference) -> Result<(Vec<Folded>, Vec<StoredFact>), String> {
     let two = two_members();
     let mut view: Option<TaskView> = None;
@@ -145,7 +129,6 @@ fn text<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("{name} is not text"))
 }
 
-/// The message the task is waiting on, which the result of the TypeScript's next fact answers.
 fn waiting_message(view: &TaskView) -> Result<String, String> {
     view.phase
         .waiting_message()
@@ -311,8 +294,6 @@ fn task_started(fact: &Value, two_members: Value) -> Result<Value, String> {
     }}))
 }
 
-/// One TypeScript fact as the JSON of a Rust fact, or `None` when Rust has no counterpart for it.
-/// The view is the Rust view before the fact, which knows the message each result answers.
 type Translator = fn(&Value, &TaskView) -> Result<Option<Value>, String>;
 
 const TRANSLATORS: [(&str, Translator); 10] = [
@@ -336,8 +317,6 @@ const TRANSLATORS: [(&str, Translator); 10] = [
     }),
 ];
 
-/// The first `implementer.opened` is the worktree being ready. A later one is a replacement thread,
-/// which is the engine's business, so Rust has no fact for it.
 fn opened(_: &Value, view: &TaskView) -> Result<Option<Value>, String> {
     let is_preparing = matches!(
         view.phase,
@@ -387,7 +366,6 @@ fn step_failed(fact: &Value, _: &TaskView) -> Result<Option<Value>, String> {
     ))
 }
 
-/// The Rust fact for one TypeScript fact, or `None` for a fact Rust has no counterpart for.
 pub fn translate(
     fact: &Value,
     view: Option<&TaskView>,

@@ -1,15 +1,12 @@
-//! The worktrees of a project's repository, which a new thread may work in.
-
 use std::path::{Path, PathBuf};
 
 use kratos_protocol::{Ownership, ProjectWorktree};
+use kratos_store::{KratosWorktree, WorktreeState};
 
 use super::{PlaceError, Worktrees, git, is_same_checkout, resolved, text};
 use crate::store_thread::StoreThread;
 
 impl Worktrees {
-    /// Every worktree of the repository whose top folder is `project`, other than the project
-    /// folder itself. A worktree whose folder is gone is left out, since no thread can work there.
     pub(crate) async fn list(
         &self,
         store: &StoreThread,
@@ -28,27 +25,33 @@ impl Worktrees {
                 continue;
             }
             let path = text(&path)?;
-            let is_ours = match ours.iter().find(|ours| ours.path == path) {
-                Some(recorded) => is_same_checkout(recorded).await,
-                None => false,
+            let ownership = match ours.iter().find(|ours| ours.path == path) {
+                Some(recorded) => listed_ownership(recorded).await,
+                None => Some(Ownership::Borrowed),
             };
-            worktrees.push(ProjectWorktree {
-                ownership: if is_ours {
-                    Ownership::CreatedByKratos
-                } else {
-                    Ownership::Borrowed
-                },
-                path,
-                branch,
-            });
+            if let Some(ownership) = ownership {
+                worktrees.push(ProjectWorktree {
+                    ownership,
+                    path,
+                    branch,
+                });
+            }
         }
         Ok(worktrees)
     }
 }
 
-/// The folder and branch of each worktree in `git worktree list --porcelain -z` output, leaving
-/// out a bare repository and a worktree git marks prunable, whose folder is gone. Each field ends
-/// with a NUL, and an empty field ends a worktree.
+async fn listed_ownership(recorded: &KratosWorktree) -> Option<Ownership> {
+    match recorded.state {
+        WorktreeState::Creating => None,
+        WorktreeState::Ready | WorktreeState::Removing if !is_same_checkout(recorded).await => {
+            Some(Ownership::Borrowed)
+        }
+        WorktreeState::Ready => Some(Ownership::CreatedByKratos),
+        WorktreeState::Removing | WorktreeState::Removed => None,
+    }
+}
+
 fn entries(listed: &str) -> Vec<(PathBuf, Option<String>)> {
     let mut entries = Vec::new();
     let mut current: Option<(PathBuf, Option<String>)> = None;

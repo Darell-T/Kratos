@@ -1,6 +1,3 @@
-//! The evidence rules that decide which findings Kratos believes: locations, quotes, commands, and
-//! the diff parser that says which lines a round changed. Ported from `teams-evidence.test.ts`.
-
 use kratos_protocol::CommandResult;
 use kratos_teams::diff::{Diff, GIT_DIFF_ARGS, LineRange};
 use kratos_teams::evidence::{
@@ -59,7 +56,6 @@ fn a_bug_is_confirmed_only_when_its_command_ran_and_exited_non_zero() {
 
 #[test]
 fn a_crashed_process_that_reports_a_negative_status_still_confirms_the_bug() {
-    // On Windows a crashed process reports its NTSTATUS, which reads as a negative number.
     assert!(matches!(
         judge_command(&exited(-1073741819, "", "")),
         CommandJudgment::Fails { .. }
@@ -88,7 +84,6 @@ fn a_rerun_that_could_not_run_is_inconclusive_and_the_exit_code_decides_otherwis
 
 #[test]
 fn a_location_counts_only_when_a_relative_path_names_an_existing_line() {
-    // Catches invalid locations losing their path error or being accepted as existing lines.
     let text = Some("one\ntwo\nthree\n");
 
     assert_eq!(location_problem(&location("src/a.ts", 3), text), None);
@@ -252,8 +247,6 @@ fn a_confirmed_finding_is_inside_the_diff_only_when_a_changed_line_covers_it() {
     assert!(!inside(&elsewhere));
 }
 
-/// Real `git diff -U0` output: a deletion-only hunk, a new file whose first line starts with "++",
-/// a deleted file, and a name with a space, which git ends with a tab.
 const UNIFIED_ZERO: &str = "diff --git a/a.ts b/a.ts
 index b2f931a..16beaec 100644
 --- a/a.ts
@@ -327,7 +320,6 @@ fn the_diff_parser_reads_changed_ranges_and_added_lines_from_git_diff_u0() {
 
 #[test]
 fn the_diff_parser_counts_context_lines_so_a_diff_with_context_reads_like_one_without() {
-    // The same change as the first hunk above, made with -U1: a context line before and after.
     let with_context = "diff --git a/a.ts b/a.ts
 --- a/a.ts
 +++ b/a.ts
@@ -383,8 +375,6 @@ fn the_no_newline_marker_belongs_to_its_line_and_counts_for_nothing() {
 
 #[test]
 fn a_quoted_path_with_non_ascii_bytes_decodes_as_one_name() {
-    // `core.quotePath=true` writes each byte of "é.rs" as an octal escape. The diff arguments turn
-    // that off, and the parser still reads the escapes if a caller forgot.
     let diff = Diff::parse("+++ \"b/\\303\\251.rs\"\n@@ -0,0 +1 @@\n+x\n");
 
     assert_eq!(diff.files[0].path, "é.rs");

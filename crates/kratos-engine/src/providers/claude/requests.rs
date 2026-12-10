@@ -1,11 +1,9 @@
-//! Claude controls waiting on the user, persisted through the same store and Hub flow as Codex.
-
 use std::collections::{BTreeMap, HashMap};
 
 use kratos_claude_client::IncomingControl;
 use kratos_protocol::{
     AccessLimit, Approval, ApprovalDecision, ApprovalId, ApprovalOutcome, AskReason, Question,
-    QuestionId, QuestionOutcome, ThreadId, TurnId,
+    QuestionId, QuestionOutcome, ThreadId,
 };
 use kratos_store::Settle;
 use serde_json::{Value, json};
@@ -14,88 +12,150 @@ use uuid::Uuid;
 use super::ProviderError;
 use super::actor::Actor;
 
-pub(super) enum Answer {
+const NO_LONGER_NEEDED: &str = "Claude no longer needs an answer";
+
+pub(super) struct PendingApproval {
+    pub control: IncomingControl,
+    pub input: Value,
+}
+
+impl PendingApproval {
+    pub(super) fn deny(self) {
+        let _ = self
+            .control
+            .answer(json!({ "behavior": "deny", "message": "The user declined this action" }));
+    }
+}
+
+pub(super) enum QuestionAsker {
     Tool(Value),
     Elicitation,
 }
 
-pub(super) struct Pending {
-    pub thread_id: ThreadId,
-    pub turn_id: TurnId,
+pub(super) struct PendingQuestion {
     pub control: IncomingControl,
-    pub answer: Answer,
+    pub asker: QuestionAsker,
 }
 
-impl Pending {
+impl PendingQuestion {
     pub(super) fn deny(self) {
-        let body = match self.answer {
-            Answer::Tool(_) => {
+        let body = match self.asker {
+            QuestionAsker::Tool(_) => {
                 json!({ "behavior": "deny", "message": "The user declined this action" })
             }
-            Answer::Elicitation => json!({ "action": "cancel" }),
+            QuestionAsker::Elicitation => json!({ "action": "cancel" }),
         };
         let _ = self.control.answer(body);
     }
 }
 
 #[derive(Default)]
-pub(super) struct Requests {
-    approvals: HashMap<ApprovalId, Pending>,
-    questions: HashMap<QuestionId, Pending>,
+pub(super) struct WaitingRequests {
+    approvals: HashMap<ApprovalId, PendingApproval>,
+    questions: HashMap<QuestionId, PendingQuestion>,
 }
 
 impl Actor {
-    pub(super) async fn request_approval(&mut self, pending: Pending, why: AskReason) {
-        let request = super::permissions::shown(&pending, &self.threads[&pending.thread_id].folder);
+    pub(super) async fn request_approval(
+        &mut self,
+        thread_id: &ThreadId,
+        pending: PendingApproval,
+        why: AskReason,
+    ) {
+        let thread = &self.threads[thread_id];
+        let Some(turn_id) = thread.running_id().cloned() else {
+            pending.deny();
+            return;
+        };
+        let request = super::permissions::shown(&pending.control, &thread.folder);
         let approval = Approval {
             id: ApprovalId::new(Uuid::new_v4().to_string()),
-            turn_id: pending.turn_id.clone(),
+            turn_id,
             request,
             why,
         };
         let id = approval.id.clone();
-        if self
-            .write(&pending.thread_id, move |write| {
-                write.request_approval(approval)
-            })
-            .await
-            .is_ok()
-        {
-            self.requests.approvals.insert(id, pending);
-        } else {
-            pending.deny();
-        }
-    }
-
-    pub(super) async fn request_question(&mut self, pending: Pending, question: Question) {
-        let id = question.id.clone();
-        if self
-            .write(&pending.thread_id, move |write| {
-                write.ask_question(question)
-            })
-            .await
-            .is_ok()
-        {
-            self.requests.questions.insert(id, pending);
-        } else {
-            pending.deny();
-        }
-    }
-
-    pub(super) fn allow_pending(&mut self, mut pending: Pending) {
-        let thread = &self.threads[&pending.thread_id];
-        if thread.stopping || thread.running_id() != Some(&pending.turn_id) {
-            pending.deny();
-            return;
-        }
-        match std::mem::replace(&mut pending.answer, Answer::Tool(Value::Null)) {
-            Answer::Tool(input) => {
-                let _ = pending
-                    .control
-                    .answer(json!({ "behavior": "allow", "updatedInput": input }));
+        let requested = self
+            .write(thread_id, move |write| write.request_approval(approval))
+            .await;
+        match (requested, self.waiting_requests(thread_id)) {
+            (Ok(_), Some(requests)) => {
+                requests.approvals.insert(id, pending);
             }
-            Answer::Elicitation => pending.deny(),
+            _ => pending.deny(),
         }
+    }
+
+    pub(super) async fn request_question(
+        &mut self,
+        thread_id: &ThreadId,
+        pending: PendingQuestion,
+        question: Question,
+    ) {
+        let id = question.id.clone();
+        let asked = self
+            .write(thread_id, move |write| write.ask_question(question))
+            .await;
+        match (asked, self.waiting_requests(thread_id)) {
+            (Ok(_), Some(requests)) => {
+                requests.questions.insert(id, pending);
+            }
+            _ => pending.deny(),
+        }
+    }
+
+    fn waiting_requests(&mut self, thread_id: &ThreadId) -> Option<&mut WaitingRequests> {
+        self.threads
+            .get_mut(thread_id)?
+            .open_mut()?
+            .work
+            .requests_mut()
+    }
+
+    pub(super) fn allow_pending(&mut self, thread_id: &ThreadId, pending: PendingApproval) {
+        let allowed = self
+            .threads
+            .get(thread_id)
+            .is_some_and(|thread| !thread.is_stopping());
+        if allowed {
+            let _ = pending
+                .control
+                .answer(json!({ "behavior": "allow", "updatedInput": pending.input }));
+        } else {
+            pending.deny();
+        }
+    }
+
+    fn take_approval(&mut self, id: &ApprovalId) -> Option<(ThreadId, PendingApproval)> {
+        self.threads.iter_mut().find_map(|(thread_id, thread)| {
+            let pending = thread
+                .open_mut()?
+                .work
+                .requests_mut()?
+                .approvals
+                .remove(id)?;
+            Some((thread_id.clone(), pending))
+        })
+    }
+
+    fn take_question(&mut self, id: &QuestionId) -> Option<(ThreadId, PendingQuestion)> {
+        self.threads.iter_mut().find_map(|(thread_id, thread)| {
+            let pending = thread
+                .open_mut()?
+                .work
+                .requests_mut()?
+                .questions
+                .remove(id)?;
+            Some((thread_id.clone(), pending))
+        })
+    }
+
+    fn still_needed(&self, thread_id: &ThreadId, control: &IncomingControl) -> bool {
+        control.is_pending()
+            && self
+                .threads
+                .get(thread_id)
+                .is_some_and(|thread| !thread.is_stopping())
     }
 
     pub(super) async fn decide(
@@ -103,7 +163,8 @@ impl Actor {
         id: ApprovalId,
         decision: ApprovalDecision,
     ) -> Result<ApprovalOutcome, ProviderError> {
-        let Some(pending) = self.requests.approvals.remove(&id) else {
+        self.refuse_if_parked()?;
+        let Some((thread_id, pending)) = self.take_approval(&id) else {
             let lookup = id.clone();
             return self
                 .store
@@ -112,26 +173,23 @@ impl Actor {
                 .map(|stored| stored.outcome)
                 .ok_or(ProviderError::UnknownApproval(id));
         };
-        let lookup = id.clone();
-        let settlement =
-            if pending.control.is_pending() && !self.threads[&pending.thread_id].stopping {
-                Settle::Decide(decision)
-            } else {
-                Settle::Close("Claude no longer needs an answer".into())
-            };
+        let settlement = if self.still_needed(&thread_id, &pending.control) {
+            Settle::Decide(decision)
+        } else {
+            Settle::Close(NO_LONGER_NEEDED.into())
+        };
         let outcome = self
-            .write(&pending.thread_id, move |write| {
-                write.settle_approval(&lookup, settlement)
+            .write(&thread_id, move |write| {
+                write.settle_approval(&id, settlement)
             })
             .await;
-        let thread_id = pending.thread_id.clone();
         match &outcome {
             Ok(ApprovalOutcome::Decided { decision: recorded })
                 if *recorded == decision && pending.control.is_pending() =>
             {
                 match decision {
                     ApprovalDecision::Accept | ApprovalDecision::AcceptForSession => {
-                        self.allow_pending(pending);
+                        self.allow_pending(&thread_id, pending);
                     }
                     ApprovalDecision::Decline | ApprovalDecision::Cancel => pending.deny(),
                 }
@@ -150,17 +208,16 @@ impl Actor {
         answers: BTreeMap<String, Vec<String>>,
         limit: Option<AccessLimit>,
     ) -> Result<QuestionOutcome, ProviderError> {
-        if let Some(pending) = self.requests.questions.get(&id)
-            && limit.is_some_and(|limit| {
-                !limit.covers(self.threads[&pending.thread_id].turn_settings().access())
-            })
+        self.refuse_if_parked()?;
+        if let Some(limit) = limit
+            && self.question_runs_above(&id, limit)
         {
             return Err(ProviderError::Forbidden(
                 "A thread cannot answer a question running with more permission than its own."
                     .into(),
             ));
         }
-        let Some(pending) = self.requests.questions.remove(&id) else {
+        let Some((thread_id, pending)) = self.take_question(&id) else {
             let lookup = id.clone();
             return self
                 .store
@@ -169,19 +226,18 @@ impl Actor {
                 .map(|stored| stored.outcome)
                 .ok_or(ProviderError::UnknownQuestion(id));
         };
-        let settlement =
-            if pending.control.is_pending() && !self.threads[&pending.thread_id].stopping {
-                Settle::Decide(())
-            } else {
-                Settle::Close("Claude no longer needs an answer".into())
-            };
+        let settlement = if self.still_needed(&thread_id, &pending.control) {
+            Settle::Decide(())
+        } else {
+            Settle::Close(NO_LONGER_NEEDED.into())
+        };
         let outcome = self
-            .write(&pending.thread_id, move |write| {
+            .write(&thread_id, move |write| {
                 write.settle_question(&id, settlement)
             })
             .await;
         if matches!(outcome, Ok(QuestionOutcome::Answered)) {
-            let body = question_response(pending.answer, answers);
+            let body = question_response(pending.asker, answers);
             let _ = pending.control.answer(body);
         } else {
             pending.deny();
@@ -189,60 +245,64 @@ impl Actor {
         outcome
     }
 
+    fn question_runs_above(&self, id: &QuestionId, limit: AccessLimit) -> bool {
+        self.threads.values().any(|thread| {
+            thread
+                .open()
+                .and_then(|open| open.work.requests())
+                .is_some_and(|requests| requests.questions.contains_key(id))
+                && !limit.covers(thread.turn_settings().access())
+        })
+    }
+
     pub(super) async fn close_requests(
         &mut self,
         thread_id: &ThreadId,
         control_id: Option<&str>,
         reason: &str,
-    ) {
-        let selected = |pending: &Pending| {
-            &pending.thread_id == thread_id && control_id.is_none_or(|id| pending.control.id == id)
+    ) -> Result<(), ProviderError> {
+        let Some(requests) = self.waiting_requests(thread_id) else {
+            return Ok(());
         };
-        let approvals: Vec<_> = self
-            .requests
+        let selected = |control: &IncomingControl| control_id.is_none_or(|id| control.id == id);
+        let approvals: Vec<_> = requests
             .approvals
-            .iter()
-            .filter(|(_, pending)| selected(pending))
-            .map(|(id, _)| id.clone())
+            .extract_if(|_, pending| selected(&pending.control))
             .collect();
-        let questions: Vec<_> = self
-            .requests
+        let questions: Vec<_> = requests
             .questions
-            .iter()
-            .filter(|(_, pending)| selected(pending))
-            .map(|(id, _)| id.clone())
+            .extract_if(|_, pending| selected(&pending.control))
             .collect();
-        let mut pending = Vec::new();
-        for id in &approvals {
-            pending.extend(self.requests.approvals.remove(id));
-        }
-        for id in &questions {
-            pending.extend(self.requests.questions.remove(id));
-        }
-        if pending.is_empty() {
-            return;
+        if approvals.is_empty() && questions.is_empty() {
+            return Ok(());
         }
         let reason = reason.to_owned();
-        let _ = self
+        let approval_ids: Vec<_> = approvals.iter().map(|(id, _)| id.clone()).collect();
+        let question_ids: Vec<_> = questions.iter().map(|(id, _)| id.clone()).collect();
+        let closed = self
             .write(thread_id, move |write| {
-                for id in approvals {
+                for id in approval_ids {
                     write.settle_approval(&id, Settle::Close(reason.clone()))?;
                 }
-                for id in questions {
+                for id in question_ids {
                     write.settle_question(&id, Settle::Close(reason.clone()))?;
                 }
                 Ok(())
             })
             .await;
-        for pending in pending {
+        for (_, pending) in approvals {
             pending.deny();
         }
+        for (_, pending) in questions {
+            pending.deny();
+        }
+        closed
     }
 }
 
-fn question_response(answer: Answer, answers: BTreeMap<String, Vec<String>>) -> Value {
-    match answer {
-        Answer::Tool(mut input) => {
+fn question_response(asker: QuestionAsker, answers: BTreeMap<String, Vec<String>>) -> Value {
+    match asker {
+        QuestionAsker::Tool(mut input) => {
             let answers: BTreeMap<_, _> = answers
                 .into_iter()
                 .map(|(key, values)| (key, values.join(", ")))
@@ -250,7 +310,7 @@ fn question_response(answer: Answer, answers: BTreeMap<String, Vec<String>>) -> 
             input["answers"] = json!(answers);
             json!({ "behavior": "allow", "updatedInput": input })
         }
-        Answer::Elicitation if answers.is_empty() => json!({ "action": "cancel" }),
-        Answer::Elicitation => json!({ "action": "accept", "content": answers }),
+        QuestionAsker::Elicitation if answers.is_empty() => json!({ "action": "cancel" }),
+        QuestionAsker::Elicitation => json!({ "action": "accept", "content": answers }),
     }
 }

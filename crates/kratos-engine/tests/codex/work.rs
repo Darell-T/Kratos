@@ -1,6 +1,3 @@
-//! Steering a running turn, stopping one before Codex named it, settling a refused message,
-//! starting turns in many threads at once, and closing their app-servers together.
-
 use std::time::{Duration, Instant};
 
 use kratos_engine::providers::ProviderError;
@@ -15,8 +12,6 @@ const THREAD: &str = "thread-A";
 
 #[tokio::test]
 async fn another_thread_s_message_waits_for_a_turn_of_its_own() {
-    // Catches a message from another thread steered into a running turn, where it would run with
-    // that turn's permission instead of no more than its sender's.
     let mut harness = Harness::start(Options::default()).await;
     let sender = harness.another_thread("sender").await;
     harness.running_turn("a", "turn-1").await;
@@ -51,8 +46,6 @@ async fn another_thread_s_message_waits_for_a_turn_of_its_own() {
 
 #[tokio::test]
 async fn a_steered_message_joins_the_running_turn() {
-    // Catches a steer sent as a turn of its own, or one whose message stays queued after Codex
-    // took it.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     harness.send("b", "also this").await;
@@ -89,8 +82,6 @@ async fn a_steered_message_joins_the_running_turn() {
 
 #[tokio::test]
 async fn a_steer_codex_refuses_puts_the_message_back_in_the_queue() {
-    // Catches a refused steer that loses the message, or marks it failed when it can simply run
-    // as the next turn.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     harness.send("b", "also this").await;
@@ -117,8 +108,6 @@ async fn a_steer_codex_refuses_puts_the_message_back_in_the_queue() {
 
 #[tokio::test]
 async fn a_steer_whose_answer_is_lost_is_never_sent_again() {
-    // Catches D11 broken for steering: a steer that may have reached Codex retried, or run as the
-    // next turn.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     harness.send("b", "also this").await;
@@ -155,8 +144,6 @@ async fn a_steer_whose_answer_is_lost_is_never_sent_again() {
 
 #[tokio::test]
 async fn a_stop_sent_before_codex_names_the_turn_stops_it_once_named() {
-    // Catches a stop lost because the turn had no id yet, which would leave the turn running after
-    // the user saw the stop succeed.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;
@@ -176,7 +163,6 @@ async fn a_stop_sent_before_codex_names_the_turn_stops_it_once_named() {
 
 #[tokio::test]
 async fn a_stop_before_codex_refuses_the_start_sends_no_retry() {
-    // Catches the one retry of a refused turn/start going out after the user asked to stop.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;
@@ -204,7 +190,6 @@ async fn a_stop_before_codex_refuses_the_start_sends_no_retry() {
 
 #[tokio::test]
 async fn a_stop_while_the_retry_is_out_interrupts_the_turn_it_starts() {
-    // Catches a retried start that runs on after the user asked to stop it.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;
@@ -227,8 +212,6 @@ async fn a_stop_while_the_retry_is_out_interrupts_the_turn_it_starts() {
 
 #[tokio::test]
 async fn a_refused_message_sent_again_runs_and_lifts_the_pause() {
-    // Catches a retry that leaves the queue paused, or one that skips ahead of the messages
-    // queued after it.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.send("b", "second").await;
@@ -254,7 +237,6 @@ async fn a_refused_message_sent_again_runs_and_lifts_the_pause() {
 
 #[tokio::test]
 async fn removing_a_refused_message_lets_the_next_one_run() {
-    // Catches a removal that leaves the queue held by a message that no longer exists.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.send("b", "second").await;

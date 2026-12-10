@@ -1,14 +1,7 @@
-//! A stand-in for the GitHub CLI. It appends its arguments, as one JSON array, to the file
-//! `FAKE_GH_LOG` names, and answers as `gh pr create` does with the new pull request's address.
-//!
-//! When the folder `FAKE_GH_GATE` names holds a file `hold`, the fake writes `held` there and
-//! waits for a file `open` before it answers, so a test can act while Kratos waits on `gh`.
-
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
-/// The address every pull request the fake opens gets.
 const PULL_REQUEST: &str = "https://github.com/example/repo/pull/1";
 
 fn main() -> ExitCode {

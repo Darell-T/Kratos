@@ -1,10 +1,3 @@
-//! The review loop: committing a handoff, checking a review's evidence, settling findings, rulings
-//! on disputes, and the pauses and approvals that end a round.
-//!
-//! A round is one implementer handoff plus the review of it. Rounds count from the user's last
-//! explicit request to go on (D89), and a blocking finding gets two fix attempts before the task
-//! pauses as stuck.
-
 use std::collections::BTreeMap;
 
 use crate::evidence::{EvidenceCheck, Rerun, RerunVerdict};
@@ -35,8 +28,6 @@ struct Judged {
 }
 
 impl TaskView {
-    /// `None` when the responses answer every open finding exactly once, and each dispute has a
-    /// reason.
     pub(crate) fn responses_problem(&self, responses: &[Response]) -> Option<String> {
         let open: Vec<FindingId> = self.open_findings().map(|finding| finding.id).collect();
         let Coverage {
@@ -78,8 +69,6 @@ impl TaskView {
         ])
     }
 
-    /// Records the round. After a handoff, each open finding gains an attempt and the response the
-    /// implementer gave it. A dispute goes to whoever rules, and otherwise the review begins.
     pub(crate) fn on_committed(
         self: Box<Self>,
         seq: FactSeq,
@@ -153,8 +142,6 @@ impl TaskView {
         Ok(self.waiting(Waiting::Ruling { disputed, commit }))
     }
 
-    /// The standard review of `commit`. Once a handoff requires deeper review, its unfinished
-    /// passes belong to the task even when later fixes are small (D94).
     pub(crate) fn begin_review(
         self: Box<Self>,
         seq: FactSeq,
@@ -186,10 +173,6 @@ impl TaskView {
         self.waiting(Waiting::Approved { commit, by })
     }
 
-    // Rulings on disputes (D31).
-
-    /// The planner ruled. A ruling must cover every disputed finding exactly once, and a ruling
-    /// that does not goes back once and then pauses with the user able to rule instead.
     pub(crate) fn on_rulings_done(
         mut self: Box<Self>,
         seq: FactSeq,
@@ -216,9 +199,6 @@ impl TaskView {
         self.apply_rulings(&not_bug, disputed, commit, seq)
     }
 
-    /// A ruling closes the findings ruled not a bug. The rest go back to the implementer with the
-    /// ruling. With none left, the review goes on at the same commit with no extra implementer
-    /// step.
     pub(crate) fn apply_rulings(
         mut self: Box<Self>,
         not_bug: &[FindingId],
@@ -261,9 +241,6 @@ impl TaskView {
         }
     }
 
-    /// Triages the review's new findings, settles the earlier ones by Kratos's reruns, and then
-    /// decides what follows. A verdict that disagrees with the confirmed findings goes back once on
-    /// the same step and then pauses, and the report's findings are not added.
     pub(crate) fn on_evidence_checked(
         self: Box<Self>,
         seq: FactSeq,
@@ -411,7 +388,6 @@ impl TaskView {
         )
     }
 
-    /// The next pass in the round, or the reviewer's approval (D94).
     fn after_approval(
         mut self: Box<Self>,
         seq: FactSeq,
@@ -430,16 +406,12 @@ impl TaskView {
         self.begin_step(Work::Review { job: next }, seq)
     }
 
-    /// Security comes after the standard pass, then regressions. A small change runs security only
-    /// when a trigger matched. A large change runs it whenever the Team runs the security pass
-    /// (D94).
     fn next_pass(&self, job: &ReviewJob) -> Option<Pass> {
         let thorough = job.depth == Depth::Thorough;
         let security = || {
             if !self.scans_for_security() {
                 return None;
             }
-            // A blocking review can defer security, but a later empty scan cannot cancel it.
             let mut hits = Vec::new();
             for hit in self
                 .rounds
@@ -468,7 +440,6 @@ impl TaskView {
         }
     }
 
-    /// The one place that decides whether the security pass still runs.
     pub(crate) fn scans_for_security(&self) -> bool {
         self.policy.security_pass
             && !self.passes_done.contains(&PassKind::Security)
@@ -476,8 +447,6 @@ impl TaskView {
     }
 }
 
-/// Each open finding takes the response the implementer gave it. A fix is an attempt, and a dispute
-/// is not, because the implementer has not tried to fix anything until the ruling says it must.
 fn record_attempts(findings: &mut [Finding], report: &ImplementerDone) {
     for finding in findings {
         let FindingStatus::Open {
@@ -497,7 +466,6 @@ fn record_attempts(findings: &mut [Finding], report: &ImplementerDone) {
     }
 }
 
-/// Only an important finding that is not a design opinion can block (HANDOFF, evidence rules).
 fn triage(
     id: FindingId,
     report: &FindingReport,
@@ -529,8 +497,6 @@ fn triage(
     }
 }
 
-/// An open bug's rerun decides it. Only a rerun that could not run falls back to the reviewer's
-/// word.
 fn settle(finding: &Finding, report: &ReviewDone, rerun: Option<&Rerun>) -> FindingStatus {
     let claim = report
         .still_open
@@ -561,7 +527,6 @@ fn settle(finding: &Finding, report: &ReviewDone, rerun: Option<&Rerun>) -> Find
     }
 }
 
-/// `None` when the rulings cover every disputed finding exactly once and give a reason for each.
 fn rulings_problem(disputed: &[FindingId], done: &RulingsDone) -> Option<String> {
     let Coverage {
         missing,

@@ -1,43 +1,35 @@
-//! A thread's turns: when the next queued message is written to Claude, how a message joins the
-//! turn that runs, how a stop ends it, and how a result closes it.
-//!
-//! A turn lasts while any message written to Claude lacks a result (D11). Claude may take a
-//! message into the running turn or run it after, so each result closes the run it reports, and a
-//! message still waiting for its result starts the next run when Claude takes it.
-
 use kratos_claude_client::{Control, TurnResult};
 use kratos_protocol::{
-    LiveUpdate, Message, MessageId, MessageStatus, Place, Provider, ThreadId, TurnId, TurnOrigin,
+    LiveUpdate, Message, MessageId, MessageStatus, Place, Provider, ThreadId, ThreadSettings,
+    TurnId, TurnOrigin,
 };
 use kratos_store::{StoreError, ThreadWrite};
 
 use super::actor::{Actor, Done, Reply};
 use super::ends::{Stop, TurnEnd, end_turn};
-use super::threads::{ActiveTurn, InFlight, SessionConfig};
+use super::session::answer_stops;
+use super::threads::{
+    InFlight, JoinedTurn, ProcessProgress, SessionConfig, StopAtTurnEnd, StopId, ThreadState,
+};
 use super::{ProviderError, wire};
 use crate::providers::queue::mark_refused;
 use crate::providers::worktree_gone;
 use crate::usage::LimitStop;
 
-/// Why Kratos ends a CLI that was asked to stop and did not.
 const STOP_FAILED: &str = "Claude did not stop the turn; its process was closed";
 
 impl Actor {
-    /// Writes the thread's next queued message to Claude when nothing holds the queue: no message
-    /// is in flight, the queue is not paused, and a process with the right settings runs. Safe to
-    /// call at any time; it does nothing otherwise.
     pub(super) async fn dispatch(&mut self, thread_id: &ThreadId) {
-        if self.parked.is_some() || !matches!(self.update_hold, super::actor::UpdateHold::Open) {
+        if !self.lifecycle.may_start_messages() {
             return;
         }
         let Some(thread) = self.threads.get(thread_id) else {
             return;
         };
-        if thread.is_busy() {
+        if thread.is_busy() || thread.is_closing() {
             return;
         }
         let Some((next, place)) = self.next_to_start(thread_id).await else {
-            // Nothing waits to be sent, so a pending start has no work.
             self.threads
                 .get_mut(thread_id)
                 .expect("found above")
@@ -79,11 +71,9 @@ impl Actor {
             }
             self.retire_session(thread_id);
         }
-        let _ = self.open_session(thread_id, wanted).await;
+        let _ = self.open_session(thread_id, wanted, Vec::new()).await;
     }
 
-    /// The thread's first waiting message when it may start: the queue is not paused, and the
-    /// message is queued. A failed or uncertain message holds the queue until the user settles it.
     async fn next_to_start(&self, thread_id: &ThreadId) -> Option<(Message, Place)> {
         let thread_id = thread_id.clone();
         let next = self
@@ -91,7 +81,8 @@ impl Actor {
             .call(move |store| {
                 let thread = store.provider_thread(&thread_id)?;
                 let first = store.pending_messages(&thread_id)?.into_iter().next();
-                Ok::<_, kratos_store::StoreError>((thread.paused, thread.place, first))
+                let pause_reason = thread.lifecycle.pause_reason().cloned();
+                Ok::<_, kratos_store::StoreError>((pause_reason, thread.place, first))
             })
             .await;
         match next {
@@ -121,34 +112,29 @@ impl Actor {
         if recorded.is_err() {
             return;
         }
-        if let Some(lowered) = lowered {
-            self.threads
-                .get_mut(thread_id)
-                .expect("dispatch loaded the thread")
-                .settings = lowered;
-        }
         let thread = self.threads.get_mut(thread_id).expect("dispatch loaded it");
-        thread.turn_settings = Some(thread.settings.clone());
-        self.deliver(thread_id, &message);
+        if let Some(lowered) = lowered {
+            thread.settings = lowered;
+        }
+        let settings = thread.settings.clone();
+        self.deliver(thread_id, &message, settings);
     }
 
-    /// Writes `message` to Claude. It counts as in flight from here until a result names it.
-    fn deliver(&mut self, thread_id: &ThreadId, message: &Message) {
-        let thread = self
-            .threads
-            .get_mut(thread_id)
-            .expect("the caller loaded the thread");
-        let claude = thread
-            .open()
-            .expect("a message is written to an open session")
-            .claude
-            .clone();
+    fn deliver(&mut self, thread_id: &ThreadId, message: &Message, settings: ThreadSettings) {
+        let Some(thread) = self.threads.get_mut(thread_id) else {
+            return;
+        };
+        let epoch = thread.epoch;
+        let Some(open) = thread.open_mut() else {
+            return;
+        };
+        let claude = open.claude.clone();
         let native = wire::native_id(&message.id).to_string();
-        thread.pending.push(InFlight {
+        open.work.send(InFlight {
             message_id: message.id.clone(),
             native: native.clone(),
+            settings,
         });
-        let epoch = thread.epoch;
         let (thread_id, message_id) = (thread_id.clone(), message.id.clone());
         let content = wire::user_content(message);
         self.spawn(async move {
@@ -177,37 +163,40 @@ impl Actor {
         }
         match result {
             Ok(()) => {
-                if !thread.stop_waiters.is_empty() && !thread.stopping {
-                    let waiters = std::mem::take(&mut thread.stop_waiters);
-                    self.interrupt(&thread_id, waiters);
+                let asked_before_send = thread
+                    .open_mut()
+                    .map(|open| open.work.take_stops_after_send())
+                    .unwrap_or_default();
+                if !asked_before_send.is_empty() {
+                    self.interrupt(&thread_id, asked_before_send);
                 }
             }
             Err(error) => {
-                // The message never reached Claude's input, so sending it again is safe.
-                thread
-                    .pending
-                    .retain(|flight| flight.message_id != message_id);
+                let nothing_to_stop = thread
+                    .open_mut()
+                    .map(|open| open.work.unsent(&message_id))
+                    .unwrap_or_default();
                 let error = format!("Claude was not sent the message: {error}");
                 let _ = self
                     .write(&thread_id, move |write| {
                         mark_refused(write, message_id, error)
                     })
                     .await;
-                self.settle_idle_stops(&thread_id);
+                answer_stops(nothing_to_stop);
             }
         }
     }
 
-    /// Adds a queued message to the turn that runs instead of waiting for it to end.
     pub(super) async fn steer(
         &mut self,
         thread_id: &ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
-        self.running()?;
+        self.refuse_if_parked()?;
         self.load(thread_id).await?;
         let thread = &self.threads[thread_id];
-        if thread.pending.is_empty() || thread.stopping || thread.open().is_none() {
+        let has_in_flight = thread.open().is_some_and(|open| open.work.has_in_flight());
+        if !has_in_flight || thread.is_stopping() || thread.is_closing() {
             return Err(ProviderError::Conflict(
                 "Only a running turn can be steered".into(),
             ));
@@ -226,7 +215,8 @@ impl Actor {
         let submitting = self
             .set_message_status(thread_id, &message_id, MessageStatus::Submitting)
             .await?;
-        self.deliver(thread_id, &message);
+        let settings = self.threads[thread_id].turn_settings().clone();
+        self.deliver(thread_id, &message, settings);
         Ok(submitting)
     }
 
@@ -243,25 +233,15 @@ impl Actor {
         .await
     }
 
-    /// Claude took the message with this uuid: the turn it joins is the one running, or starts.
     pub(super) async fn on_replay(&mut self, thread_id: &ThreadId, uuid: &str) {
-        let Some(flight) = self
+        let taken = self
             .threads
             .get(thread_id)
-            .and_then(|thread| thread.pending.iter().find(|flight| flight.native == uuid))
-        else {
+            .and_then(ThreadState::open)
+            .and_then(|open| open.work.taken(uuid));
+        let Some(message_id) = taken else {
             return;
         };
-        let message_id = flight.message_id.clone();
-        let thread = self.threads.get_mut(thread_id).expect("found above");
-        if thread.run.is_none() {
-            // The CLI's stdout is ordered, and it echoes a turn's first message before that turn
-            // makes any request. So whatever the CLI wrote before the echo, between turns or
-            // while the message was on its way, is already handled, and no later event is from an
-            // earlier turn. What was left must not decide this turn's end.
-            thread.rejection = None;
-            thread.answering_model = None;
-        }
         let _ = self.record_run(thread_id, vec![message_id], None).await;
     }
 
@@ -282,6 +262,9 @@ impl Actor {
     }
 
     pub(super) async fn on_result(&mut self, thread_id: &ThreadId, result: TurnResult) {
+        if self.refuse_if_parked().is_err() {
+            return;
+        }
         let Some(ended) = self
             .messages_for_result(thread_id, &result.message_ids)
             .await
@@ -293,11 +276,16 @@ impl Actor {
             .get_mut(thread_id)
             .expect("matched a result for this thread");
         if let Some(open) = thread.open_mut() {
-            open.worked = true;
+            open.progress = ProcessProgress::FinishedTurn;
         }
         thread.restarts.reset();
-        self.close_requests(thread_id, None, "Claude's turn ended")
-            .await;
+        if self
+            .close_requests(thread_id, None, "Claude's turn ended")
+            .await
+            .is_err()
+        {
+            return;
+        }
         let thread = self.threads.get_mut(thread_id).expect("found above");
         let end = thread.reported_end(&result);
         let (context, stop) = (end.context.clone(), end.stop.clone());
@@ -322,28 +310,17 @@ impl Actor {
             }
             .report(&self.limit_stops);
         }
-        let thread = self.threads.get_mut(thread_id).expect("found above");
-        thread
-            .pending
-            .retain(|flight| !ended.contains(&flight.message_id));
-        thread.run = None;
-        thread.stopping = false;
-        thread.stop_epoch += 1;
-        for waiter in std::mem::take(&mut thread.stop_waiters) {
-            let _ = waiter.send(Ok(()));
-        }
         self.dispatch(thread_id).await;
     }
 
-    /// Claude Code 2.1.322 can start a turn to report finished background work before reading its next input.
     pub(super) async fn start_background_turn(&mut self, thread_id: &ThreadId) {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
-        if thread.run.is_some() {
-            return;
-        }
-        let Some(open) = thread.open_mut() else {
+        let Some(open) = thread
+            .open_mut()
+            .filter(|open| open.work.turn_id().is_none())
+        else {
             return;
         };
         let finished = open
@@ -354,24 +331,22 @@ impl Actor {
         let origin = TurnOrigin::BackgroundTask {
             summary: (!finished.is_empty()).then(|| finished.join("\n")),
         };
-        thread.rejection = None;
-        thread.answering_model = None;
-        thread.turn_settings = Some(thread.settings.clone());
+        let settings = thread.settings.clone();
         let turn_id = TurnId::new(uuid::Uuid::new_v4().to_string());
         let recorded = turn_id.clone();
         let started = self
             .write(thread_id, move |write| write.start_turn(recorded, origin))
             .await;
-        if started.is_ok() {
-            let thread = self.threads.get_mut(thread_id).expect("found above");
-            thread.run = Some(ActiveTurn::Background(turn_id));
+        if started.is_ok()
+            && let Some(open) = self
+                .threads
+                .get_mut(thread_id)
+                .and_then(ThreadState::open_mut)
+        {
+            open.work.start_background_turn(turn_id, settings);
         }
     }
 
-    /// Records that Claude took `accept` into the turn that runs, starting one when none does, and
-    /// ends the turn with `end` when it has an outcome. The first write for a thread also records
-    /// the session and the plan that pays for it (D24). One write, so the log never shows a message
-    /// accepted by a turn it has not started.
     pub(super) async fn record_run(
         &mut self,
         thread_id: &ThreadId,
@@ -379,59 +354,49 @@ impl Actor {
         end: Option<TurnEnd>,
     ) -> Result<TurnId, ProviderError> {
         let thread = &self.threads[thread_id];
-        let (turn_id, started) = match thread.running_id() {
-            Some(turn_id) => (turn_id.clone(), true),
-            None => (wire::turn_of(&accept[0]), false),
+        let Some(open) = thread.open() else {
+            return Err(ProviderError::Unavailable("Claude is not running".into()));
         };
-        let session = match (thread.recorded, thread.open()) {
-            (false, Some(open)) => Some((thread.session_id.to_string(), open.plan.clone())),
-            _ => None,
+        let Some(joined) = open.work.turn_joined_by(&accept) else {
+            return Err(ProviderError::Conflict(
+                "No Claude turn runs for this result".into(),
+            ));
         };
-        let ends = end.is_some();
+        let session =
+            (!thread.recorded).then(|| (thread.session_id.to_string(), open.plan.clone()));
+        let reported = end.is_some().then(|| accept.clone());
         let end = end.map(|end| {
-            let thread = self
+            let turn = self
                 .threads
                 .get_mut(thread_id)
-                .expect("recording a loaded thread");
-            (end, std::mem::take(&mut thread.changes).finish())
+                .and_then(ThreadState::running_turn_mut);
+            let changes = turn
+                .map(|turn| std::mem::take(&mut turn.changes))
+                .unwrap_or_default();
+            (end, changes.finish())
         });
-        let recorded_turn = turn_id.clone();
+        let recorded = joined.clone();
         self.write(thread_id, move |write| {
-            if let Some((native_id, plan)) = session {
-                write.begin_provider_session(Provider::Claude, &native_id, plan)?;
-            }
-            accept_submitted(write, &accept, &recorded_turn)?;
-            if !started {
-                write.start_turn(recorded_turn.clone(), TurnOrigin::Messages)?;
-            }
-            end.map_or(Ok(()), |(end, changes)| {
-                end_turn(write, recorded_turn, end, changes)
-            })
+            write_run(write, session, &accept, &recorded, end)
         })
         .await?;
+        let turn_id = joined.id().clone();
         let thread = self.threads.get_mut(thread_id).expect("found above");
         thread.recorded = true;
-        if ends {
-            thread.run = None;
-        } else {
-            thread
-                .run
-                .get_or_insert_with(|| ActiveTurn::Messages(turn_id.clone()));
+        let Some(open) = thread.open_mut() else {
+            return Ok(turn_id);
+        };
+        match (reported, joined) {
+            (Some(reported), _) => match open.work.end_turn(&reported) {
+                StopAtTurnEnd::Ended(waiters) => answer_stops(waiters),
+                StopAtTurnEnd::InterruptAgain(waiters) => self.interrupt(thread_id, waiters),
+            },
+            (None, JoinedTurn::New { id, settings }) => {
+                open.work.note_turn_started(id, settings);
+            }
+            (None, JoinedTurn::Running(_)) => {}
         }
         Ok(turn_id)
-    }
-
-    /// Answers every stop that waited for work, when no work is left for it to stop.
-    pub(super) fn settle_idle_stops(&mut self, thread_id: &ThreadId) {
-        let Some(thread) = self.threads.get_mut(thread_id) else {
-            return;
-        };
-        if thread.is_busy() {
-            return;
-        }
-        for waiter in std::mem::take(&mut thread.stop_waiters) {
-            let _ = waiter.send(Ok(()));
-        }
     }
 
     pub(super) async fn stop(&mut self, thread_id: &ThreadId, reply: Reply<()>) {
@@ -439,37 +404,42 @@ impl Actor {
             let _ = reply.send(Err(error));
             return;
         }
-        let thread = self.threads.get_mut(thread_id).expect("loaded above");
-        if !thread.is_busy() {
+        if !self.threads[thread_id].is_busy() {
             let _ = reply.send(Ok(()));
-        } else if thread.stopping
-            || (thread.pending.is_empty() && thread.run.is_none())
-            || thread.open().is_none()
-        {
-            // Stopped when the interrupt is answered, or once the message is written.
-            thread.stop_waiters.push(reply);
-        } else {
+            return;
+        }
+        let drafted = self
+            .write(thread_id, |write| write.draft_queued_messages())
+            .await;
+        if let Err(error) = drafted {
+            let _ = reply.send(Err(error));
+            return;
+        }
+        let thread = self.threads.get_mut(thread_id).expect("loaded above");
+        if let Some(reply) = thread.join_stop(reply) {
             self.interrupt(thread_id, vec![reply]);
         }
     }
 
     pub(super) fn interrupt(&mut self, thread_id: &ThreadId, waiters: Vec<Reply<()>>) {
-        let Some(thread) = self.threads.get_mut(thread_id) else {
-            return;
-        };
-        thread.stop_waiters.extend(waiters);
-        let Some(open) = thread.open() else {
-            for waiter in std::mem::take(&mut thread.stop_waiters) {
+        let Some(open) = self
+            .threads
+            .get_mut(thread_id)
+            .and_then(ThreadState::open_mut)
+        else {
+            for waiter in waiters {
                 let _ = waiter.send(Err(ProviderError::Unavailable(
                     "Claude is not running".into(),
                 )));
             }
             return;
         };
+        let stop_id = StopId(uuid::Uuid::new_v4());
+        if let Err(nothing_to_stop) = open.work.begin_interrupt(stop_id, waiters) {
+            answer_stops(nothing_to_stop);
+            return;
+        }
         let claude = open.claude.clone();
-        thread.stopping = true;
-        thread.stop_epoch += 1;
-        let (epoch, stop_epoch) = (thread.epoch, thread.stop_epoch);
         let (timeout, control_timeout) =
             (self.settings.stop_timeout, self.settings.control_timeout);
         let thread_id = thread_id.clone();
@@ -481,8 +451,7 @@ impl Actor {
                 .map(|_| ());
             Done::Interrupted {
                 thread_id,
-                epoch,
-                stop_epoch,
+                stop_id,
                 result,
             }
         });
@@ -490,26 +459,26 @@ impl Actor {
             tokio::time::sleep(timeout).await;
             Done::StopExpired {
                 thread_id: expired,
-                stop_epoch,
+                stop_id,
             }
         });
     }
 
-    pub(super) async fn on_interrupted(
+    pub(super) fn on_interrupted(
         &mut self,
-        thread_id: ThreadId,
-        epoch: u64,
-        stop_epoch: u64,
+        thread_id: &ThreadId,
+        stop_id: StopId,
         result: Result<(), kratos_claude_client::RequestError>,
     ) {
-        let Some(thread) = self.threads.get_mut(&thread_id) else {
+        let Some(open) = self
+            .threads
+            .get_mut(thread_id)
+            .and_then(ThreadState::open_mut)
+            .filter(|open| open.work.is_interrupting(stop_id))
+        else {
             return;
         };
-        if thread.epoch != epoch || thread.stop_epoch != stop_epoch || !thread.stopping {
-            return;
-        }
         match result {
-            // The CLI is ending, and its exit answers every waiting stop.
             Err(
                 kratos_claude_client::RequestError::Exited(_)
                 | kratos_claude_client::RequestError::Closing,
@@ -518,26 +487,43 @@ impl Actor {
                 if let Err(error) = other {
                     eprintln!("Claude did not answer the stop of thread {thread_id}: {error}");
                 }
-                for waiter in std::mem::take(&mut thread.stop_waiters) {
-                    let _ = waiter.send(Ok(()));
-                }
+                answer_stops(open.work.interrupt_answered(stop_id));
             }
         }
     }
 
-    /// The turn was asked to stop and still runs, so Claude is closed.
-    pub(super) fn on_stop_expired(&mut self, thread_id: &ThreadId, stop_epoch: u64) {
+    pub(super) fn on_stop_expired(&mut self, thread_id: &ThreadId, stop_id: StopId) {
         let expired = self
             .threads
             .get(thread_id)
-            .is_some_and(|thread| thread.stopping && thread.stop_epoch == stop_epoch);
+            .and_then(ThreadState::open)
+            .is_some_and(|open| open.work.is_interrupting(stop_id));
         if expired {
             self.close_session(thread_id, STOP_FAILED);
         }
     }
 }
 
-/// Accepts each of `messages` that is still being sent into `turn_id`, in the caller's write.
+fn write_run(
+    write: &mut ThreadWrite<'_>,
+    session: Option<(String, Option<String>)>,
+    accept: &[MessageId],
+    joined: &JoinedTurn,
+    end: Option<(TurnEnd, kratos_protocol::TurnChanges)>,
+) -> Result<(), StoreError> {
+    if let Some((native_id, plan)) = session {
+        write.begin_provider_session(Provider::Claude, &native_id, plan)?;
+    }
+    let turn_id = joined.id();
+    accept_submitted(write, accept, turn_id)?;
+    if let JoinedTurn::New { .. } = joined {
+        write.start_turn(turn_id.clone(), TurnOrigin::Messages)?;
+    }
+    end.map_or(Ok(()), |(end, changes)| {
+        end_turn(write, turn_id.clone(), end, changes)
+    })
+}
+
 fn accept_submitted(
     write: &mut ThreadWrite<'_>,
     messages: &[MessageId],

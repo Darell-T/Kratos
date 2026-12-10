@@ -373,7 +373,6 @@ mod tests {
 
     #[test]
     fn a_missing_control_port_reports_its_file_when_the_deadline_expires() {
-        // Catches a shared wait returning a raw missing-file error or losing the control path.
         let dir = tempfile::tempdir().unwrap();
         let control_file = dir.path().join("missing-control");
 
@@ -385,7 +384,6 @@ mod tests {
 
     #[test]
     fn a_closed_event_socket_is_reported_as_closed_not_as_a_timeout() {
-        // Catches a received close frame being reported as a timeout or with debug Option codes.
         use tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
 
         for (frame, diagnostic) in [

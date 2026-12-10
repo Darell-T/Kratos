@@ -1,7 +1,3 @@
-//! What each role may do without asking (D84, D93, D20, D18). The planner reads and never changes
-//! anything. The reviewer writes only in its own worktree. The implementer follows the Team's
-//! permission, and a protected folder and a destructive command ask under every permission.
-
 use kratos_protocol::Permission;
 use kratos_teams::members::Role;
 use kratos_teams::permissions::{Action, ActionKind, Approval, Place, Risk, approval};
@@ -201,8 +197,6 @@ fn a_protected_folder_asks_under_every_permission_even_for_an_ordinary_write() {
 
 #[test]
 fn reading_a_protected_folder_follows_role_policy_while_other_reads_stay_allowed() {
-    // Catches `approval()` returning `Allow` for `ActionKind::Read` before checking
-    // `Place::ProtectedFolder`, letting every role read credential and Kratos data folders.
     for permission in PERMISSIONS {
         assert_eq!(
             approval(Role::Planner, permission, read(Place::ProtectedFolder)),

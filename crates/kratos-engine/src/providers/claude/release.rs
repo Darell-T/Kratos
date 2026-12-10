@@ -1,6 +1,3 @@
-//! The installed Claude Code release. A session starts only on a release Kratos has run, and the
-//! user can install the newest one through Kratos instead of finding the CLI's updater.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,15 +12,11 @@ use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::providers::ProviderError;
 
-/// The release R4 measured (`claude-cli-direct-driver.md`). An older one may lack the control
-/// requests and flags Kratos sends.
 pub(super) const OLDEST: Version = Version::new(2, 1, 303);
 
-/// What the CLI's release commands need, shared by every handle to the provider.
 pub(super) struct Release {
     pub program: PathBuf,
     pub env_set: Vec<(OsString, OsString)>,
-    /// Where the native install's updater reads the newest release on each channel.
     pub feed: String,
     pub updating: Mutex<Updating>,
 }
@@ -36,8 +29,6 @@ pub(super) enum Updating {
         task: AbortHandle,
         ended: watch::Receiver<()>,
     },
-    /// The updater or the version check after it runs. Stopping it midway can leave a broken CLI,
-    /// so shutdown waits for it.
     Installing {
         ended: watch::Receiver<()>,
     },
@@ -151,14 +142,12 @@ impl Release {
         }
     }
 
-    /// Refuses an install another manager owns, whose updater Kratos does not run.
     pub async fn check_native(&self) -> Result<(), ProviderError> {
         check_native(&self.program, &self.env_set)
             .await
             .map_err(update_error)
     }
 
-    /// Runs the native install's updater. The caller closes every session first.
     pub async fn update(&self) -> Result<(), ProviderError> {
         update(&self.program, &self.env_set)
             .await
@@ -176,9 +165,6 @@ fn update_error(error: ReleaseError) -> ProviderError {
     }
 }
 
-/// Refuses to start a session on a release older than [`OLDEST`]. A version Kratos cannot read
-/// does not stop the start: a newer CLI may print it differently, and a missing one fails to
-/// start with its own error.
 pub(super) async fn supported(
     program: &Path,
     env_set: &[(OsString, OsString)],

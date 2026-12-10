@@ -1,13 +1,5 @@
-//! The file a Claude path names. The CLI expands `~` and, on Windows, `/c/...`, `/mnt/c/...`, and
-//! `/cygdrive/c/...` into drive paths, and it trims the text first, before it touches the disk. A
-//! rule that judged the text as written would judge a different file than the one the CLI writes.
-
 use std::path::{Path, PathBuf};
 
-/// The file `raw` names for a tool running in `base`, always an absolute path, or `None` when the
-/// CLI may resolve it to a place Kratos cannot name: `~other`, `~` without a known home folder, or
-/// a Windows drive-relative path such as `C:..\x`, which names a file relative to that drive's
-/// current folder and not to `base`.
 pub(super) fn expand(raw: &str, base: &Path, home: Option<&Path>) -> Option<PathBuf> {
     let text = raw.trim_matches(trimmed);
     let named = if let Some(rest) = text.strip_prefix('~') {
@@ -24,13 +16,10 @@ pub(super) fn expand(raw: &str, base: &Path, home: Option<&Path>) -> Option<Path
     named.is_absolute().then_some(named)
 }
 
-/// The characters trimmed from a path's ends: Rust's whitespace and JavaScript's, which also counts
-/// U+FEFF. Trimming both judges a name at least as near the home folder as the one the CLI opens.
 fn trimmed(character: char) -> bool {
     character.is_whitespace() || character == '\u{feff}'
 }
 
-/// `/c/dir`, `/mnt/c/dir`, and `/cygdrive/c/dir` as the `C:\dir` the CLI opens, on Windows only.
 fn windows_drive(text: &str) -> Option<String> {
     if !cfg!(windows) {
         return None;
@@ -66,7 +55,6 @@ mod tests {
 
     #[test]
     fn tilde_names_the_home_folder_and_a_relative_name_stays_in_the_workspace() {
-        // Catches `~` joined to the workspace as a folder name, and a plain name leaving the workspace.
         let home = base().join("h");
         for raw in ["~/a/b", "  ~/a/b  ", "\u{feff}~/a/b"] {
             assert_eq!(
@@ -90,7 +78,6 @@ mod tests {
 
     #[test]
     fn a_tilde_the_cli_may_resolve_elsewhere_names_no_file() {
-        // Catches `~other` or `~` without a home folder being judged as a workspace file.
         assert_eq!(expand("~other/x", &base(), Some(&base())), None);
         assert_eq!(expand("~/x", &base(), None), None);
     }
@@ -107,7 +94,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn unix_style_drive_paths_become_drive_paths() {
-        // Catches `/c/Users` being joined to the workspace's drive as `C:\c\Users`.
         let expected = Some(PathBuf::from("C:/Users/x"));
         for raw in [
             "/c/Users/x",

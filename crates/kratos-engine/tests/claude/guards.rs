@@ -1,5 +1,3 @@
-//! Plan settings and post-tool changes through the real Claude control transport.
-
 use kratos_protocol::{ApprovalDecision, Permission, ThreadEventBody, ThreadSettings};
 use serde_json::{Value, json};
 
@@ -9,7 +7,6 @@ use crate::requests::{approval, response, send};
 #[tokio::test]
 async fn launches_in_native_plan_mode_denies_exit_plan_mode_asks_before_tools_and_keeps_the_setting_across_changes_and_restarts()
  {
-    // Catches a planning agent disabling its own guard or a mid-turn settings change weakening a running turn.
     let mut harness = Harness::start(Options {
         settings: ThreadSettings {
             permission: Permission::FullAccess,
@@ -150,7 +147,6 @@ async fn hook(
 
 #[tokio::test]
 async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_last_command() {
-    // Catches failed edits counted as writes, repeated file names, and edit state leaking between turns.
     let mut harness = Harness::start(Options {
         ..Options::default()
     })
@@ -466,8 +462,6 @@ fn try_link_file(target: &std::path::Path, link: &std::path::Path) -> bool {
 
 #[tokio::test]
 async fn plan_mode_pre_tool_hook_refuses_to_exempt_linked_plans_dir_or_plan_file_symlink() {
-    // Catches `edits_in_plan_directory` checking paths lexically, letting a linked `.claude/plans`
-    // directory or a file symlink inside it bypass Kratos's PreToolUse `ask` gate in plan mode.
     let plan_options = || Options {
         settings: ThreadSettings {
             plan_mode: true,

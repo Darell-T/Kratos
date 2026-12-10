@@ -15,10 +15,7 @@ pub struct EventSocket {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Incoming {
-    /// A message's text, exactly as the engine sent it.
     Text(String),
-    /// The engine closed the socket, with the close frame's code when it sent one (1009 means
-    /// "message too big").
     Closed(Option<u16>),
 }
 
@@ -43,6 +40,10 @@ impl EventSocket {
                 Err(ClientError::Handshake(response.status().as_u16()))
             }
             Err(HandshakeError::Failure(error)) => Err(error.into()),
+            #[expect(
+                clippy::unreachable,
+                reason = "tungstenite's error type has a variant only nonblocking streams produce"
+            )]
             Err(HandshakeError::Interrupted(_)) => {
                 unreachable!("a blocking stream never interrupts the handshake")
             }
@@ -67,12 +68,10 @@ impl EventSocket {
         self.send_text(text)
     }
 
-    /// Sends `text` as one text message, as is: invalid JSON and oversized messages included.
     pub fn send_text(&mut self, text: String) -> Result<(), ClientError> {
         Ok(self.socket.send(Message::text(text))?)
     }
 
-    /// The next message or close, waiting at most `wait`. `Ok(None)` when nothing arrived in time.
     pub fn next_incoming(&mut self, wait: Duration) -> Result<Option<Incoming>, ClientError> {
         self.socket.get_ref().set_read_timeout(Some(wait))?;
         read_incoming(&mut self.socket)
@@ -89,9 +88,7 @@ fn read_incoming<S: Read + Write>(
                 let code = frame.map(|frame| u16::from(frame.code));
                 return Ok(Some(Incoming::Closed(code)));
             }
-            // The engine sends only text. tungstenite answers pings by itself.
             Ok(_) => {}
-            // Linux socket reads with SO_RCVTIMEO do not auto-restart on signals (EINTR).
             Err(Error::Io(error)) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(Error::Io(error)) if is_timeout(&error) => return Ok(None),
             Err(Error::ConnectionClosed | Error::AlreadyClosed) => {
@@ -106,7 +103,6 @@ fn http_format_error(error: impl Into<tungstenite::http::Error>) -> Error {
     Error::HttpFormat(error.into())
 }
 
-/// A read timeout is `WouldBlock` on Unix and `TimedOut` on Windows.
 fn is_timeout(error: &io::Error) -> bool {
     matches!(
         error.kind(),

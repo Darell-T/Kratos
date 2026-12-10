@@ -1,6 +1,3 @@
-//! The engine's HTTP routes: each path as the router declares it, with `{…}` for an id, and a
-//! builder per route that fills its ids in for a client, percent-encoding each one.
-
 use crate::{ApprovalId, ContinuationId, MessageId, QuestionId, Seq, ThreadId, WorkspaceId};
 
 pub const HEALTH: &str = "/api/health";
@@ -114,7 +111,6 @@ pub fn continuation_schedule(id: &ContinuationId) -> String {
     fill(CONTINUATION_SCHEDULE, &[id.as_str()])
 }
 
-/// `pattern` with its `{…}` placeholders replaced, in order, by `ids`, each percent-encoded.
 fn fill(pattern: &str, ids: &[&str]) -> String {
     let mut path = String::new();
     let mut rest = pattern;
@@ -133,7 +129,6 @@ fn fill(pattern: &str, ids: &[&str]) -> String {
     path
 }
 
-/// Every byte but the unreserved characters (`A-Z a-z 0-9 - . _ ~`), as `%XX`.
 fn encode(text: &str) -> String {
     let mut encoded = String::new();
     for byte in text.bytes() {
@@ -152,8 +147,6 @@ mod tests {
 
     #[test]
     fn a_builder_fills_each_id_into_its_route_encoded() {
-        // Catches an id with a reserved character that splits the path or the query, and a
-        // builder that fills the ids into the wrong placeholders.
         let thread_id = ThreadId::new("a/b c".to_owned());
         let message_id = MessageId::new("m?1".to_owned());
         assert_eq!(
@@ -176,8 +169,6 @@ mod tests {
 
     #[test]
     fn every_builder_names_as_many_ids_as_its_route_has_placeholders() {
-        // Catches a builder paired with a route of another shape, which would panic on its first
-        // call instead of in a test.
         let (thread_id, message_id) = (
             ThreadId::new("t".to_owned()),
             MessageId::new("m".to_owned()),

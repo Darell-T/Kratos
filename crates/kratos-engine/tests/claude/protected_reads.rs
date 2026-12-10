@@ -1,5 +1,3 @@
-//! Native file reads cannot expose protected data through direct reads or recursive searches.
-
 use kratos_protocol::{Permission, ThreadSettings};
 use serde_json::json;
 
@@ -8,7 +6,6 @@ use crate::requests::{response, send};
 
 #[tokio::test]
 async fn protected_native_reads_are_denied_until_the_thread_has_unsandboxed_full_access() {
-    // Catches an automatic Claude read exposing the client token or provider and credential folders.
     for (permission, plan_mode, expected) in [
         (Permission::ApproveForMe, false, "deny"),
         (Permission::AskMe, false, "deny"),
@@ -62,7 +59,6 @@ async fn protected_native_reads_are_denied_until_the_thread_has_unsandboxed_full
 
 #[tokio::test]
 async fn recursive_and_absolute_searches_cannot_reach_protected_data_from_an_allowed_folder() {
-    // Catches Grep of a parent folder and Glob patterns escaping an otherwise safe search root.
     let harness = Harness::start(Options {
         settings: ThreadSettings {
             permission: Permission::ApproveForMe,
@@ -90,7 +86,6 @@ async fn recursive_and_absolute_searches_cannot_reach_protected_data_from_an_all
         ),
         ("relative-glob", "Glob", json!({ "pattern": "../kratos/*" })),
     ];
-    // On Windows `C:..` names a folder relative to that drive's current folder, not the thread's.
     if cfg!(windows) {
         searches.extend([
             (

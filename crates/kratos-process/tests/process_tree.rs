@@ -1,5 +1,3 @@
-//! A child's whole process tree ends when its owner drops it or ends it.
-
 use std::time::{Duration, Instant};
 
 use fake_agents::process_is_running;
@@ -9,8 +7,11 @@ use tokio::process::Command;
 
 const GONE_WITHIN: Duration = Duration::from_secs(20);
 
-/// A shell that starts a grandchild sleeping for five minutes, prints the grandchild's process id,
-/// and waits for it.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
 fn parent_of_a_sleeper() -> Command {
     #[cfg(windows)]
     kratos_process::contain_current_process().unwrap();
@@ -72,7 +73,6 @@ async fn dropping_the_owner_ends_the_grandchild_too() {
 
 #[tokio::test]
 async fn cancelling_wait_preserves_drop_cleanup() {
-    // Catches a cancelled wait discarding ownership before Drop can end the child's whole tree.
     let mut owner = OwnedChild::spawn(parent_of_a_sleeper()).unwrap();
     let grandchild = grandchild_id(&mut owner).await;
 
@@ -105,7 +105,6 @@ async fn ending_the_tree_still_reports_the_child_exit() {
 #[cfg(unix)]
 #[tokio::test]
 async fn waiting_for_the_leader_also_ends_its_surviving_grandchild() {
-    // Catches reaping a naturally exited leader before safely ending its remaining group.
     let mut command = Command::new("sh");
     command
         .args([
@@ -128,7 +127,6 @@ async fn waiting_for_the_leader_also_ends_its_surviving_grandchild() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_process_without_its_own_containment_cannot_spawn_owned_children() {
-    // Catches a host starting an owned child without process-lifetime containment.
     use std::os::windows::process::CommandExt;
     const HELPER: &str = "KRATOS_TEST_UNCONTAINED_OWNER";
     let executable = std::env::current_exe().unwrap();
@@ -151,7 +149,7 @@ async fn a_process_without_its_own_containment_cannot_spawn_owned_children() {
             "--nocapture",
         ])
         .env(HELPER, "1")
-        .creation_flags(0x0800_0000)
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .unwrap();
     assert!(
@@ -164,7 +162,6 @@ async fn a_process_without_its_own_containment_cannot_spawn_owned_children() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_suspended_child_ends_with_its_process_inside_an_existing_job() {
-    // Catches a child orphaned between its suspended creation and assignment to its own job.
     use std::io::Write;
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
@@ -176,7 +173,7 @@ async fn a_suspended_child_ends_with_its_process_inside_an_existing_job() {
     if std::env::var_os(HELPER).is_some() {
         let child = std::process::Command::new(executable)
             .arg("--list")
-            .creation_flags(0x0800_0004) // CREATE_NO_WINDOW | CREATE_SUSPENDED.
+            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
@@ -196,9 +193,8 @@ async fn a_suspended_child_ends_with_its_process_inside_an_existing_job() {
         .env(HELPER, "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    // The outer owner models a runner's existing job and cleans up even when the assertion fails.
-    let mut owner = OwnedChild::spawn(command).unwrap();
-    let stdout = owner.take_stdout().unwrap();
+    let mut helper_in_its_own_job = OwnedChild::spawn(command).unwrap();
+    let stdout = helper_in_its_own_job.take_stdout().unwrap();
     let mut lines = BufReader::new(stdout).lines();
     let child = tokio::time::timeout(GONE_WITHIN, async {
         loop {
@@ -216,8 +212,13 @@ async fn a_suspended_child_ends_with_its_process_inside_an_existing_job() {
     .expect("the helper starts its suspended child");
     assert!(process_is_running(child));
 
-    owner.take_stdin().unwrap().write_all(b"\n").await.unwrap();
-    let status = tokio::time::timeout(GONE_WITHIN, owner.wait())
+    helper_in_its_own_job
+        .take_stdin()
+        .unwrap()
+        .write_all(b"\n")
+        .await
+        .unwrap();
+    let status = tokio::time::timeout(GONE_WITHIN, helper_in_its_own_job.wait())
         .await
         .expect("the helper exits without Rust cleanup")
         .unwrap();

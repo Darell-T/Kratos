@@ -9,14 +9,14 @@ use kratos_protocol::{
 };
 use kratos_store::{
     BackupId, Checkout, DirectoryError, NewPlace, OpenError, Removal, RemovalEnd, RestoreError,
-    SCHEMA_VERSION, Store, StoreError, restore,
+    SCHEMA_VERSION, Store, StoreError, WorktreeClaim, WorktreeReservation, WorktreeState, restore,
 };
 use rusqlite::Connection;
 use rusqlite::types::Value;
 use serde_json::json;
 use tempfile::TempDir;
 
-const STEPS: [&str; 8] = [
+const STEPS: [&str; 10] = [
     include_str!("../migrations/0001_workspaces_and_threads.sql"),
     include_str!("../migrations/0002_codex_threads.sql"),
     include_str!("../migrations/0003_claude_threads.sql"),
@@ -25,6 +25,8 @@ const STEPS: [&str; 8] = [
     include_str!("../migrations/0006_messages_from_threads.sql"),
     include_str!("../migrations/0007_report_format.sql"),
     include_str!("../migrations/0008_thread_places.sql"),
+    include_str!("../migrations/0009_thread_lifecycle_invariants.sql"),
+    include_str!("../migrations/0010_message_drafts.sql"),
 ];
 
 fn home() -> TempDir {
@@ -86,6 +88,14 @@ fn seed_thread(store: &mut Store, title: &str) -> Thread {
         .unwrap()
 }
 
+fn borrowed_at(reservation: &WorktreeReservation) -> NewPlace {
+    NewPlace::Borrowed(Checkout {
+        path: reservation.path.clone(),
+        repository: reservation.repository.clone(),
+        branch: Some(reservation.branch.clone()),
+    })
+}
+
 fn seqs(store: &Store, thread_id: &ThreadId, after: u64, max_bytes: usize) -> Vec<u64> {
     let events = store
         .events_after(thread_id, Seq::new(after), max_bytes)
@@ -93,8 +103,6 @@ fn seqs(store: &Store, thread_id: &ThreadId, after: u64, max_bytes: usize) -> Ve
     events.iter().map(|event| event.seq.get()).collect()
 }
 
-/// Writes `home/kratos.db` at schema `version`, with one workspace, thread, and event, plus a Codex
-/// thread at version 2 and up and a Claude thread at version 3 and up.
 fn database_at_version(home: &Path, version: u32) {
     fs::create_dir_all(home).unwrap();
     let connection = Connection::open(live_database(home)).unwrap();
@@ -201,9 +209,7 @@ fn open_error(home: &Path) -> OpenError {
 }
 
 #[test]
-fn numbers_events_per_thread_from_one() {
-    // Catches a seq shared across threads or starting at 0, and a last_seq that disagrees with the
-    // log.
+fn numbers_events_per_thread_from_one_and_last_seq_matches_the_log() {
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let first = seed_thread(&mut store, "first");
@@ -234,9 +240,7 @@ fn numbers_events_per_thread_from_one() {
 }
 
 #[test]
-fn keeps_events_across_reopening() {
-    // Catches commits lost on close, numbering that restarts, and a backup taken of a current
-    // database, which would add one to the disk on every start.
+fn keeps_events_across_reopening_without_backing_up_a_current_database() {
     let home = home();
     let thread = {
         let mut store = Store::open(home.path()).unwrap();
@@ -273,7 +277,6 @@ fn keeps_events_across_reopening() {
 
 #[test]
 fn appending_sets_the_thread_updated_at_to_the_event_time() {
-    // Catches an append that forgets the thread, which would sort the thread list wrongly.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let thread = seed_thread(&mut store, "clock");
@@ -289,7 +292,6 @@ fn appending_sets_the_thread_updated_at_to_the_event_time() {
 
 #[test]
 fn refuses_events_for_an_unknown_thread_without_writing() {
-    // Catches orphan event rows, and a missing thread reported as success.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let missing = ThreadId::new("missing".into());
@@ -307,7 +309,6 @@ fn refuses_events_for_an_unknown_thread_without_writing() {
 
 #[test]
 fn lists_only_a_workspace_own_threads_oldest_first() {
-    // Catches a missing WHERE (another workspace's threads leak in) or a descending order.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let mine = store
@@ -356,7 +357,6 @@ fn lists_only_a_workspace_own_threads_oldest_first() {
 
 #[test]
 fn refuses_a_thread_whose_stored_provider_it_does_not_know() {
-    // Catches a provider name this build does not know read back as some provider it does.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let thread = seed_thread(&mut store, "from a later build");
@@ -381,8 +381,6 @@ fn refuses_a_thread_whose_stored_provider_it_does_not_know() {
 
 #[test]
 fn reports_an_unknown_workspace_when_listing_or_creating_threads() {
-    // Catches an empty list where the API must answer 404, and a thread created in a missing
-    // workspace.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let unknown = WorkspaceId::new("nope".into());
@@ -404,24 +402,22 @@ fn reports_an_unknown_workspace_when_listing_or_creating_threads() {
 
 #[test]
 fn pages_events_by_size_and_always_moves_forward() {
-    // Catches a follower stuck forever behind one large event, and a page that overshoots its
-    // budget.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let thread = seed_thread(&mut store, "paged");
-    // Each of these events is stored as `{"kind":"user.message","text":"xxxx…"}`: 133 bytes.
     let text = "x".repeat(100);
     for _ in 0..3 {
         append(&mut store, &thread.id, message(&text)).unwrap();
     }
+    let stored_event_bytes = r#"{"kind":"user.message","text":""}"#.len() + text.len();
 
     assert_eq!(
-        seqs(&store, &thread.id, 0, 266),
+        seqs(&store, &thread.id, 0, 2 * stored_event_bytes),
         [1, 2],
         "two events fit exactly"
     );
     assert_eq!(
-        seqs(&store, &thread.id, 0, 265),
+        seqs(&store, &thread.id, 0, 2 * stored_event_bytes - 1),
         [1],
         "one byte short of two"
     );
@@ -434,12 +430,14 @@ fn pages_events_by_size_and_always_moves_forward() {
     assert_eq!(seqs(&store, &thread.id, 2, 1), [3]);
     assert!(seqs(&store, &thread.id, 3, 1).is_empty());
     assert_eq!(seqs(&store, &thread.id, 0, usize::MAX), [1, 2, 3]);
+    assert!(
+        seqs(&store, &thread.id, u64::MAX, usize::MAX).is_empty(),
+        "a cursor past SQLite's largest integer pages nothing instead of failing"
+    );
 }
 
 #[test]
 fn backs_up_each_older_version_before_migrating_it() {
-    // Catches a missing, partial, or post-migration backup: the backup must be the database as the
-    // older build left it, and the migrated database must keep every row.
     for version in 1..SCHEMA_VERSION {
         let home = home();
         database_at_version(home.path(), version);
@@ -503,8 +501,6 @@ fn backs_up_each_older_version_before_migrating_it() {
 
 #[test]
 fn restores_a_backup_and_keeps_the_replaced_database_as_a_backup() {
-    // Catches a restore that overwrites a backup, loses the database it replaced, or leaves a log
-    // behind.
     for version in 1..SCHEMA_VERSION {
         let home = home();
         database_at_version(home.path(), version);
@@ -553,8 +549,6 @@ fn restores_a_backup_and_keeps_the_replaced_database_as_a_backup() {
 
 #[test]
 fn restores_into_a_home_that_lost_its_database() {
-    // Catches a restore that needs a live database to replace, when the case it exists for is a
-    // database that was moved aside after it broke.
     let home = home();
     database_at_version(home.path(), 2);
     let at_version = contents(&live_database(home.path()));
@@ -571,7 +565,6 @@ fn restores_into_a_home_that_lost_its_database() {
     assert_eq!(contents(&live_database(home.path())), at_version);
 }
 
-/// The write-ahead log is left behind, as a crash would leave it.
 fn crash_while_writing(home: &Path) {
     let status = Command::new(std::env::current_exe().unwrap())
         .args(["crashed_writer", "--exact", "--ignored", "--nocapture"])
@@ -607,8 +600,6 @@ fn crashed_writer() {
 
 #[test]
 fn restore_discards_the_log_a_crash_left_behind_and_saves_what_it_held() {
-    // Catches a stale write-ahead log replayed into the restored file, which would mix two
-    // databases.
     let home = home();
     database_at_version(home.path(), 2);
     let backup = Store::open(home.path())
@@ -640,7 +631,6 @@ fn restore_discards_the_log_a_crash_left_behind_and_saves_what_it_held() {
 
 #[test]
 fn refuses_orphaned_sidecars_without_installing_a_backup_or_losing_bytes() {
-    // A missing main file does not prove that an external SQLite writer has closed its sidecars.
     for sidecars in [vec!["wal", "shm"], vec!["wal"], vec!["shm"]] {
         let home = home();
         database_at_version(home.path(), 2);
@@ -688,7 +678,6 @@ fn refuses_orphaned_sidecars_without_installing_a_backup_or_losing_bytes() {
 
 #[test]
 fn refuses_a_damaged_backup_and_changes_nothing() {
-    // Catches a restore that installs a cut-short or mislabeled backup over a working database.
     let home = home();
     database_at_version(home.path(), 2);
     let backup = Store::open(home.path())
@@ -730,7 +719,6 @@ fn refuses_a_damaged_backup_and_changes_nothing() {
 
 #[test]
 fn refuses_a_database_newer_than_this_build_and_leaves_it_untouched() {
-    // Catches a build that downgrades or damages a database a newer build wrote.
     let home = home();
     database_at_version(home.path(), SCHEMA_VERSION);
     Connection::open(live_database(home.path()))
@@ -762,9 +750,6 @@ fn refuses_a_database_newer_than_this_build_and_leaves_it_untouched() {
 
 #[test]
 fn a_failed_migration_keeps_the_previous_version_and_its_backup() {
-    // Catches migrations run outside their own transaction: migration 4's first statement succeeds
-    // and its second fails, and a half-applied step would make every later start fail on a
-    // duplicate column.
     let home = home();
     database_at_version(home.path(), 3);
     let live = live_database(home.path());
@@ -803,9 +788,24 @@ fn a_failed_migration_keeps_the_previous_version_and_its_backup() {
 }
 
 #[test]
+fn a_backup_id_reads_only_the_hyphenated_form_backup_file_names_use() {
+    let hyphenated = "018f0000-0000-7000-8000-000000000000";
+    let id: BackupId = hyphenated.parse().unwrap();
+    assert_eq!(id.to_string(), hyphenated);
+    for other_uuid_form in [
+        "018f0000000070008000000000000000",
+        "{018f0000-0000-7000-8000-000000000000}",
+        "urn:uuid:018f0000-0000-7000-8000-000000000000",
+    ] {
+        assert!(
+            other_uuid_form.parse::<BackupId>().is_err(),
+            "{other_uuid_form} names no backup file"
+        );
+    }
+}
+
+#[test]
 fn refuses_a_second_open_and_a_restore_while_the_directory_is_held() {
-    // Catches a missing lock, which would let two engines migrate and write one database, and a
-    // lock that is never released.
     let home = home();
     let store = Store::open(home.path()).unwrap();
     let id: BackupId = "018f0000-0000-7000-8000-000000000000".parse().unwrap();
@@ -839,19 +839,17 @@ fn refuses_a_second_open_and_a_restore_while_the_directory_is_held() {
 
 #[test]
 fn a_reserved_worktree_stays_reserved_until_a_thread_uses_it_or_git_never_made_it() {
-    // Catches a failed thread insert that drops the reservation, which would leave a worktree git
-    // made with no record of being Kratos's, or a released path that stays blocked.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let workspace = store
         .create_workspace(&workspace_request("repo", "/work/repo"))
         .unwrap();
-    let checkout = Checkout {
+    let reservation = WorktreeReservation {
         path: "/work/repo/.kratos-worktrees/chat".into(),
         repository: "/work/repo/.git".into(),
-        branch: Some("chat".into()),
+        branch: "chat".into(),
     };
-    let reserved = store.reserve_worktree(&checkout, "0000000").unwrap();
+    let reserved = store.reserve_worktree(&reservation, "0000000").unwrap();
     let unknown = WorkspaceId::new("gone".into());
 
     let failed = store.create_thread(
@@ -860,7 +858,7 @@ fn a_reserved_worktree_stays_reserved_until_a_thread_uses_it_or_git_never_made_i
     );
     assert!(matches!(failed, Err(StoreError::UnknownWorkspace(_))));
     assert!(matches!(
-        store.reserve_worktree(&checkout, "0000000"),
+        store.reserve_worktree(&reservation, "0000000"),
         Err(StoreError::WorktreeTaken(_))
     ));
 
@@ -873,15 +871,15 @@ fn a_reserved_worktree_stays_reserved_until_a_thread_uses_it_or_git_never_made_i
     store.release_reservation(&reserved).unwrap();
     assert!(
         matches!(
-            store.reserve_worktree(&checkout, "0000000"),
+            store.reserve_worktree(&reservation, "0000000"),
             Err(StoreError::WorktreeTaken(_))
         ),
         "a worktree a thread uses is no longer a reservation to release"
     );
 
-    let other = Checkout {
+    let other = WorktreeReservation {
         path: "/work/repo/.kratos-worktrees/never-made".into(),
-        ..checkout
+        ..reservation
     };
     let never_made = store.reserve_worktree(&other, "0000000").unwrap();
     store.release_reservation(&never_made).unwrap();
@@ -890,8 +888,6 @@ fn a_reserved_worktree_stays_reserved_until_a_thread_uses_it_or_git_never_made_i
 
 #[test]
 fn a_version_8_database_an_earlier_build_made_still_records_worktrees() {
-    // Catches a column added to step 8 after builds had run it: a database already at version 8
-    // never runs the step again, so every query of the new column fails there.
     let home = home();
     drop(Store::open(home.path()).unwrap());
     let connection = Connection::open(live_database(home.path())).unwrap();
@@ -918,13 +914,13 @@ fn a_version_8_database_an_earlier_build_made_still_records_worktrees() {
     let workspace = store
         .create_workspace(&workspace_request("repo", "/work/repo"))
         .unwrap();
-    let checkout = Checkout {
+    let reservation = WorktreeReservation {
         path: "/work/repo/.kratos-worktrees/chat".into(),
         repository: "/work/repo/.git".into(),
-        branch: Some("chat".into()),
+        branch: "chat".into(),
     };
 
-    let id = store.reserve_worktree(&checkout, "0000000").unwrap();
+    let id = store.reserve_worktree(&reservation, "0000000").unwrap();
     store
         .create_thread(
             &thread_request(&workspace.id, "chat", "codex"),
@@ -939,20 +935,49 @@ fn a_version_8_database_an_earlier_build_made_still_records_worktrees() {
 }
 
 #[test]
+fn a_version_9_database_keeps_every_message_and_takes_drafts_after_migrating() {
+    let home = home();
+    database_at_version(home.path(), 9);
+    let live = live_database(home.path());
+    Connection::open(&live)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO thread_messages (thread_id, id, position, input, origin, status, turn_id, error, queued_at)
+             VALUES ('thread-1', 'sent', 1, '[]', '{}', 'accepted', 'turn-1', NULL, '2030-01-01T00:00:03.000Z'),
+                    ('thread-1', 'refused', 2, '[]', '{}', 'failed', NULL, 'no', '2030-01-01T00:00:04.000Z'),
+                    ('thread-1', 'waiting', 3, '[]', '{}', 'queued', NULL, NULL, '2030-01-01T00:00:05.000Z');",
+        )
+        .unwrap();
+    let before = rows(&live, "thread_messages");
+
+    drop(Store::open(home.path()).unwrap());
+
+    assert_eq!(user_version(&live), SCHEMA_VERSION);
+    assert_eq!(rows(&live, "thread_messages"), before);
+    let connection = Connection::open(&live).unwrap();
+    let to = |status: &str| {
+        connection.execute(
+            "UPDATE thread_messages SET status = ?1 WHERE id = 'waiting'",
+            [status],
+        )
+    };
+    to("draft").unwrap();
+    assert!(to("parked").is_err());
+}
+
+#[test]
 fn a_worktree_is_removed_only_once_every_thread_in_it_is_archived_and_no_thread_joins_meanwhile() {
-    // Catches a removal that starts while a thread still works in the worktree, a thread that
-    // joins a worktree being removed, or a removed worktree whose path stays blocked.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let workspace = store
         .create_workspace(&workspace_request("repo", "/work/repo"))
         .unwrap();
-    let checkout = Checkout {
+    let reservation = WorktreeReservation {
         path: "/work/repo/.kratos-worktrees/chat".into(),
         repository: "/work/repo/.git".into(),
-        branch: Some("chat".into()),
+        branch: "chat".into(),
     };
-    let id = store.reserve_worktree(&checkout, "0000000").unwrap();
+    let id = store.reserve_worktree(&reservation, "0000000").unwrap();
     let thread = store
         .create_thread(
             &thread_request(&workspace.id, "chat", "codex"),
@@ -965,12 +990,13 @@ fn a_worktree_is_removed_only_once_every_thread_in_it_is_archived_and_no_thread_
     write.archive().unwrap();
     write.commit().unwrap();
     let started = Removal::Started {
-        repository: checkout.repository.clone(),
+        repository: reservation.repository.clone(),
+        claim: WorktreeClaim::ClaimedByThread,
     };
     assert_eq!(store.begin_removal(&id).unwrap(), started);
     let joining = store.create_thread(
         &thread_request(&workspace.id, "late", "codex"),
-        &NewPlace::Borrowed(checkout.clone()),
+        &borrowed_at(&reservation),
     );
     assert!(
         matches!(joining, Err(StoreError::WorktreeTaken(_))),
@@ -994,5 +1020,151 @@ fn a_worktree_is_removed_only_once_every_thread_in_it_is_archived_and_no_thread_
 
     store.end_removal(&id, RemovalEnd::Removed).unwrap();
     assert_eq!(store.begin_removal(&id).unwrap(), Removal::Done);
-    store.reserve_worktree(&checkout, "0000000").unwrap();
+    store.reserve_worktree(&reservation, "0000000").unwrap();
+}
+
+#[test]
+fn a_reservation_a_removal_keeps_stays_a_reservation_no_thread_can_join() {
+    let home = home();
+    let mut store = Store::open(home.path()).unwrap();
+    let workspace = store
+        .create_workspace(&workspace_request("repo", "/work/repo"))
+        .unwrap();
+    let reservation = WorktreeReservation {
+        path: "/work/repo/.kratos-worktrees/leftover".into(),
+        repository: "/work/repo/.git".into(),
+        branch: "leftover".into(),
+    };
+    let id = store.reserve_worktree(&reservation, "0000000").unwrap();
+    assert_eq!(
+        store.begin_removal(&id).unwrap(),
+        Removal::Started {
+            repository: reservation.repository.clone(),
+            claim: WorktreeClaim::Unclaimed,
+        }
+    );
+
+    store.end_removal(&id, RemovalEnd::Kept).unwrap();
+
+    let joining = store.create_thread(
+        &thread_request(&workspace.id, "late", "codex"),
+        &borrowed_at(&reservation),
+    );
+    assert!(
+        matches!(joining, Err(StoreError::WorktreeTaken(_))),
+        "{joining:?}"
+    );
+    assert_eq!(store.unfinished_worktrees().unwrap()[0].id, id);
+}
+
+#[test]
+fn a_worktree_another_checkout_replaced_while_its_removal_was_blocked_can_be_closed() {
+    let home = home();
+    let mut store = Store::open(home.path()).unwrap();
+    let workspace = store
+        .create_workspace(&workspace_request("repo", "/work/repo"))
+        .unwrap();
+    let reservation = WorktreeReservation {
+        path: "/work/repo/.kratos-worktrees/chat".into(),
+        repository: "/work/repo/.git".into(),
+        branch: "chat".into(),
+    };
+    let id = store.reserve_worktree(&reservation, "0000000").unwrap();
+    let thread = store
+        .create_thread(
+            &thread_request(&workspace.id, "chat", "codex"),
+            &NewPlace::Created(id.clone()),
+        )
+        .unwrap();
+    let mut write = store.write_thread(&thread.id).unwrap();
+    write.archive().unwrap();
+    write.commit().unwrap();
+    assert!(matches!(
+        store.begin_removal(&id).unwrap(),
+        Removal::Started { .. }
+    ));
+
+    store.close_replaced_worktree(&id).unwrap();
+
+    let borrowed = store.create_thread(
+        &thread_request(&workspace.id, "users", "codex"),
+        &borrowed_at(&reservation),
+    );
+    assert!(borrowed.is_ok(), "{borrowed:?}");
+}
+
+#[test]
+fn a_transition_from_the_wrong_state_changes_nothing_and_a_refused_take_names_the_state() {
+    let home = home();
+    let mut store = Store::open(home.path()).unwrap();
+    let workspace = store
+        .create_workspace(&workspace_request("repo", "/work/repo"))
+        .unwrap();
+    let reservation = WorktreeReservation {
+        path: "/work/repo/.kratos-worktrees/chat".into(),
+        repository: "/work/repo/.git".into(),
+        branch: "chat".into(),
+    };
+    let id = store.reserve_worktree(&reservation, "0000000").unwrap();
+
+    store.end_removal(&id, RemovalEnd::Removed).unwrap();
+    store.close_replaced_worktree(&id).unwrap();
+    assert_eq!(
+        store.kratos_worktree(&id).unwrap().unwrap().state,
+        WorktreeState::Creating,
+        "a reservation Kratos may still be making is never closed"
+    );
+    let thread = store
+        .create_thread(
+            &thread_request(&workspace.id, "chat", "codex"),
+            &NewPlace::Created(id.clone()),
+        )
+        .unwrap();
+    store.release_reservation(&id).unwrap();
+    assert_eq!(
+        store.kratos_worktree(&id).unwrap().unwrap().state,
+        WorktreeState::Ready,
+        "a reservation a thread took is no longer released"
+    );
+    let taken_twice = store.create_thread(
+        &thread_request(&workspace.id, "again", "codex"),
+        &NewPlace::Created(id.clone()),
+    );
+    assert!(
+        matches!(
+            taken_twice,
+            Err(StoreError::NotAReservation {
+                state: WorktreeState::Ready,
+                ..
+            })
+        ),
+        "{taken_twice:?}"
+    );
+    let unknown = kratos_protocol::WorktreeId::new("gone".into());
+    let never_reserved = store.create_thread(
+        &thread_request(&workspace.id, "never", "codex"),
+        &NewPlace::Created(unknown),
+    );
+    assert!(
+        matches!(never_reserved, Err(StoreError::UnknownWorktree(_))),
+        "{never_reserved:?}"
+    );
+
+    let mut write = store.write_thread(&thread.id).unwrap();
+    write.archive().unwrap();
+    write.commit().unwrap();
+    assert_eq!(
+        store.begin_removal(&id).unwrap(),
+        Removal::Started {
+            repository: reservation.repository.clone(),
+            claim: WorktreeClaim::ClaimedByThread,
+        }
+    );
+    store.end_removal(&id, RemovalEnd::Kept).unwrap();
+    store.end_removal(&id, RemovalEnd::Removed).unwrap();
+    assert_eq!(
+        store.kratos_worktree(&id).unwrap().unwrap().state,
+        WorktreeState::Ready,
+        "a kept worktree a thread took is ready again"
+    );
 }

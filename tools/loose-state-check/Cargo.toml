@@ -1,0 +1,14 @@
+[package]
+name = "loose-state-check"
+description = "Fails when a struct in crates/ has two or more bool or Option fields and allowed.txt does not say why"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+syn = { version = "3.0.9", default-features = false, features = ["full", "parsing", "visit"] }
+
+[lints]
+workspace = true

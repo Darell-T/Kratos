@@ -1,9 +1,6 @@
 use serde::de::{Deserializer, Error};
 use serde::{Deserialize, Serialize};
 
-/// Text a client must supply: surrounding whitespace removed, and something left afterwards.
-///
-/// The engine stores the trimmed form: posting `"  hello  "` records `"hello"`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct RequiredText(String);
@@ -23,8 +20,6 @@ impl RequiredText {
     }
 }
 
-/// What JavaScript's `String.prototype.trim` removes, so both engines accept and store the same
-/// text. `char::is_whitespace` differs in two characters: it keeps U+FEFF and strips U+0085.
 pub fn is_javascript_whitespace(character: char) -> bool {
     character == '\u{feff}' || (character.is_whitespace() && character != '\u{85}')
 }

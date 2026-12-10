@@ -1,27 +1,3 @@
-//! Folds a recorded fact log and prints each view and the next step as JSON lines. It reads no
-//! database and starts no engine.
-//!
-//! ```text
-//! cargo run -p kratos-teams --example replay
-//! cargo run -p kratos-teams --example replay -- crates/kratos-teams/tests/fixtures/lanes/r6-stuck.jsonl
-//! cargo run -p kratos-teams --example replay -- --typescript crates/kratos-teams/tests/fixtures/reference/01-approves-in-one-round-and-lists-what.json
-//! ```
-//!
-//! With no argument it runs every two-member log in `tests/fixtures/reference/`. The TypeScript
-//! rules (`teams-core`, commit 6741f16) recorded those logs with their own view after every fact.
-//! Each fact prints the Rust view next to the TypeScript one. The known pending-security correction
-//! is reported separately, and the exit status is 1 for any unexpected difference.
-//!
-//! With a path it reads one `StoredFact` per line, the format the engine appends, and prints one
-//! line for each fact:
-//!
-//! - `observed`: the view in the TypeScript's words (phase, pause, rounds, findings, next step)
-//! - `next_step`: the step `next_step` names, and `message`, the text of the message when it is a
-//!   run
-//! - `allowed`: the decisions the user could make now
-//! - `outside_scope`: the changed files the agreed scope does not cover
-//! - `view`: the whole Rust view (left out with `--short`)
-
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -66,8 +42,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// What the rules ask for next, and the text of the message when it is a run. The message is
-/// written for a new session on Unix, which is the fullest text a member gets.
 fn next_and_message(view: &TaskView) -> (Value, Value) {
     let step = next_step(view);
     let text = match &step {
@@ -126,7 +100,6 @@ fn replay_facts(path: &Path, short: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The raw differences from TypeScript, and how many violate Rust's corrected expectations.
 fn differing_facts(log: &typescript::Reference) -> Result<(usize, usize), String> {
     let (folded, _) = typescript::fold_reference(log)?;
     let differing = log.differing_facts(&folded).len();
@@ -137,7 +110,6 @@ fn differing_facts(log: &typescript::Reference) -> Result<(usize, usize), String
     Ok((differing, unexpected))
 }
 
-/// Prints both recorded and corrected expectations, returning the unexpected differences.
 fn replay_typescript(path: &Path, short: bool) -> Result<usize, String> {
     let log = typescript::read_reference(path)?;
     let (folded, _) = typescript::fold_reference(&log)?;
@@ -169,7 +141,6 @@ fn replay_typescript(path: &Path, short: bool) -> Result<usize, String> {
     Ok(differing)
 }
 
-/// One line for each reference log, then a total. Exits 1 for an unexpected difference.
 fn replay_every_reference() -> Result<bool, String> {
     let logs = typescript::read_every_reference()?;
     let (mut facts, mut differing, mut unexpected) = (0, 0, 0);

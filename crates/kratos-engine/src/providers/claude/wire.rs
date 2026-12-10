@@ -1,6 +1,3 @@
-//! Claude's frames in Kratos's terms: the uuids a message and a first session go by, the content
-//! Claude is sent, the items its replies become, and the plan that pays for the session.
-
 use kratos_claude_client::{Assistant, Initialized, SessionId, StreamEvent};
 use kratos_protocol::{
     AgentItem, Message, MessageId, MessageInput, SlashCommand, ThreadId, TurnId,
@@ -8,15 +5,10 @@ use kratos_protocol::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// The namespace of the uuids Kratos derives for message ids that are not uuids themselves.
 const MESSAGE_NAMESPACE: Uuid = Uuid::from_u128(0x6b72_6174_6f73_4d73_6749_6400_0000_0001);
 
-/// The namespace of the session id each thread's first Claude session takes.
 const SESSION_NAMESPACE: Uuid = Uuid::from_u128(0x6b72_6174_6f73_5365_7373_696f_6e00_0001);
 
-/// The session a thread's first Claude process starts. It is derived from the thread id, so an
-/// engine that stopped after Claude took the first message, and before Kratos saw Claude take it,
-/// finds that session's transcript again instead of starting a conversation without it (L7).
 pub(super) fn first_session(thread_id: &ThreadId) -> SessionId {
     SessionId::from(Uuid::new_v5(
         &SESSION_NAMESPACE,
@@ -24,22 +16,15 @@ pub(super) fn first_session(thread_id: &ThreadId) -> SessionId {
     ))
 }
 
-/// The uuid Claude knows `message_id` by. Claude's transcript and replay echo hold only this uuid,
-/// so reconciling a crash (D11) recomputes it from the id. A client's id that is a uuid is used as
-/// it is; any other id maps to a fixed uuid derived from its text.
 pub fn native_id(message_id: &MessageId) -> Uuid {
     Uuid::parse_str(message_id.as_str())
         .unwrap_or_else(|_| Uuid::new_v5(&MESSAGE_NAMESPACE, message_id.as_str().as_bytes()))
 }
 
-/// The turn that starts with `message_id`: Claude's turns have no ids of their own, so the first
-/// message of a turn names it.
 pub(super) fn turn_of(message_id: &MessageId) -> TurnId {
     TurnId::new(message_id.as_str().to_owned())
 }
 
-/// The content blocks of a user message. A file or an image is named by its path in a text block,
-/// which Claude opens with its own tools (D86).
 pub(super) fn user_content(message: &Message) -> Value {
     let label = crate::providers::sender_label(&message.origin)
         .map(|text| json!({ "type": "text", "text": text }));
@@ -54,8 +39,6 @@ pub(super) fn user_content(message: &Message) -> Value {
     Value::Array(label.into_iter().chain(parts).collect())
 }
 
-/// The items a completed assistant message holds. Each text block is a reply, saved whole (D88);
-/// a tool call is kept by its tool's name until Kratos describes it.
 pub(super) fn assistant_items(assistant: &Assistant) -> Vec<AgentItem> {
     let message = &assistant.message;
     let message_id = message["id"].as_str().unwrap_or(&assistant.uuid);
@@ -84,8 +67,6 @@ pub(super) fn assistant_items(assistant: &Assistant) -> Vec<AgentItem> {
     items
 }
 
-/// The id of the `nth` reply of a Claude API message. The first is the message's own id, which is
-/// also the id its live deltas carry, so a client replaces the streamed text with the saved one.
 fn reply_id(message_id: &str, nth: usize) -> String {
     if nth == 0 {
         message_id.to_owned()
@@ -94,7 +75,6 @@ fn reply_id(message_id: &str, nth: usize) -> String {
     }
 }
 
-/// The reply text a streaming event adds, with the id of the reply it belongs to.
 pub(super) fn reply_delta(stream: &StreamEvent) -> Option<(String, String)> {
     let event = &stream.event;
     if event["type"] != "content_block_delta" || event["delta"]["type"] != "text_delta" {
@@ -107,7 +87,6 @@ pub(super) fn reply_delta(stream: &StreamEvent) -> Option<(String, String)> {
     ))
 }
 
-/// The slash commands the session's `initialize` listed.
 pub(super) fn slash_commands(commands: &[kratos_claude_client::SlashCommand]) -> Vec<SlashCommand> {
     commands
         .iter()
@@ -121,7 +100,6 @@ pub(super) fn slash_commands(commands: &[kratos_claude_client::SlashCommand]) ->
         .collect()
 }
 
-/// The subscription that pays for the session, never the account behind it (D24).
 pub(super) fn plan(initialized: &Initialized) -> Option<String> {
     initialized
         .account
@@ -141,8 +119,6 @@ mod tests {
 
     #[test]
     fn a_message_id_maps_to_one_uuid_each_time_and_a_uuid_id_maps_to_itself() {
-        // Catches a reconcile that recomputes another uuid than the one Claude was sent, which
-        // would call a delivered message undelivered, and a client's own uuid being rewritten.
         let uuid = "00000000-0000-4000-8000-00000000000a";
         assert_eq!(native_id(&id(uuid)).to_string(), uuid);
         assert_eq!(native_id(&id("not a uuid")), native_id(&id("not a uuid")));
@@ -151,7 +127,6 @@ mod tests {
 
     #[test]
     fn attachments_reach_claude_as_text_naming_their_path() {
-        // Catches an attachment dropped on the way to Claude, which would answer without it.
         let text = |text: &str| RequiredText::new(text).unwrap();
         let message = Message {
             id: id("m-1"),

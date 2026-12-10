@@ -1,20 +1,15 @@
-//! Paths relative to the repository root, and the globs that match them. Reviewers, agents, and git
-//! each spell a path their own way, so every rule that compares paths reads them through here.
-
 use globset::{Glob, GlobBuilder};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// A checked path relative to the repository root, without parent traversal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "/// A checked path relative to the repository root, without parent traversal."
+)]
 #[serde(try_from = "String", into = "String")]
 pub struct RepoPath(String);
 
 impl RepoPath {
-    /// Normalizes separators and refuses rooted paths and parent traversal.
-    ///
-    /// # Errors
-    /// Returns an error for an empty, rooted, climbing, or unusable path.
     pub fn new(raw: &str) -> Result<Self, RepoPathError> {
         let path = repo_path(raw);
         let bytes = path.as_bytes();
@@ -65,7 +60,6 @@ impl From<RepoPath> for String {
     }
 }
 
-/// Reviewers write `src\a.rs` or `./src/a.rs`. Git names the same file `src/a.rs`.
 pub(crate) fn repo_path(raw: &str) -> String {
     let mut path = raw.replace('\\', "/");
     while let Some(rest) = path.strip_prefix("./") {
@@ -82,7 +76,6 @@ pub enum PatternError {
     InvalidPath(#[from] RepoPathError),
 }
 
-/// Compiles a glob with `*` kept inside one path component, as in `.gitignore`.
 pub(crate) fn compile(glob: &str) -> Result<Glob, PatternError> {
     GlobBuilder::new(glob)
         .literal_separator(true)

@@ -3,7 +3,6 @@ use std::time::Duration;
 use kratos_protocol::{CreateWorkspace, RequiredText};
 use serde::Serialize;
 
-/// Latency percentiles in milliseconds, printed as one JSON line.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchReport {
@@ -24,8 +23,6 @@ pub(crate) fn temp_workspace(name: &str) -> CreateWorkspace {
 }
 
 impl BenchReport {
-    /// Nearest-rank percentiles of a non-empty list of samples: the p-th percentile of n samples is
-    /// the sample at rank `ceil(p / 100 * n)`, counting from 1 in sorted order.
     pub fn from_latencies(mut latencies: Vec<Duration>) -> BenchReport {
         latencies.sort();
         let milliseconds = |percent: usize| {
