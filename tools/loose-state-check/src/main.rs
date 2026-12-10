@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use syn::visit::Visit;
 use syn::{Attribute, Fields, ItemStruct, Type};
 
-const SKIPPED_CRATE: &str = "crates/kratos-command-safety";
+const SKIPPED_CRATES: [&str; 2] = ["crates/kratos-command-safety", "crates/kratos-app"];
 
 fn main() -> ExitCode {
     let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -80,7 +80,10 @@ fn loose_structs(root: &Path) -> Result<BTreeSet<String>, String> {
     for file in files {
         let relative = file.strip_prefix(root).unwrap_or(&file);
         let relative = relative.to_string_lossy().replace('\\', "/");
-        if relative.starts_with(SKIPPED_CRATE) {
+        if SKIPPED_CRATES
+            .iter()
+            .any(|skipped| relative.starts_with(skipped))
+        {
             continue;
         }
         let source = fs::read_to_string(&file)

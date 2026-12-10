@@ -267,14 +267,14 @@ async fn run(
     })?;
     let stdout = child.take_stdout().expect("stdout was piped");
     let stderr = child.take_stderr().expect("stderr was piped");
-    let finished = async {
+    let finished = Box::pin(async {
         let (out, err, status) = tokio::join!(
             read_tail(stdout, MAX_OUTPUT_BYTES),
             read_tail(stderr, MAX_OUTPUT_BYTES),
             child.wait()
         );
         (status, out, err)
-    };
+    });
     let (status, out, err) =
         tokio::time::timeout(timeout, finished)
             .await

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "tools/*"]
+# Third-party code copied in; see each folder's README. Built as a dependency, not linted as Kratos code.
+exclude = ["third_party"]
 
 [workspace.package]
 edition = "2024"
@@ -22,6 +24,23 @@ kratos-store = { path = "crates/kratos-store" }
 
 # The client token's 256 random bits. The version uuid already uses.
 getrandom = "0.4.3"
+# GPUI from Darell-T/zui: Zeron's zui 15ee708 plus a device-loss recovery that retries for 30 s, hover fades,
+# fade-out on removal, and Tab focus rings.
+# gpui-base comes from the matching Darell-T/gpui-component, which pins the same zui rev, so both use one GPUI.
+gpui = { git = "https://github.com/Darell-T/zui", rev = "1249934e492214693109eb0226e6db3d68a2fc82" }
+gpui_platform = { git = "https://github.com/Darell-T/zui", rev = "1249934e492214693109eb0226e6db3d68a2fc82", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+gpui-base = { git = "https://github.com/Darell-T/gpui-component", rev = "f9f21d6ceea74ebbc03798b5a639cd51d66db146" }
+reqwest_client = { git = "https://github.com/Darell-T/zui", rev = "1249934e492214693109eb0226e6db3d68a2fc82" }
+# Decodes the wallpaper picture. The version and formats GPUI already builds, so the app adds no second copy.
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png"] }
+# The terminal panel's emulator: its grid, its escape-sequence parser, and the pseudo-terminal (ConPTY on Windows).
+alacritty_terminal = "0.26.0"
+# Carries the terminal's wakeups from its reader thread to the window. The version GPUI already builds.
+async-channel = "2.5.0"
+# Local dates for GitHub times, so a day heading matches the user's calendar.
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+# Reads Markdown in an agent's replies. No HTML output, so none of its default features.
+pulldown-cmark = { version = "0.13.6", default-features = false }
 # The HTTP and WebSocket server. Only the features the engine serves: HTTP/1.1, query strings, sockets.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "query", "tokio", "ws"] }
 # stream::unfold turns a follower into the stream a socket task waits on.
@@ -53,6 +72,16 @@ unsafe_code = "deny"
 # A struct or fn with two or more bools, or an `unreachable!`, often marks a state the types should
 # rule out. The limits are in clippy.toml. An allowed case says why in `#[expect(..., reason)]`.
 [workspace.lints.clippy]
+await_holding_lock = "warn"
+cloned_instead_of_copied = "warn"
+dbg_macro = "warn"
+explicit_iter_loop = "warn"
 fn_params_excessive_bools = "warn"
+implicit_clone = "warn"
+inefficient_to_string = "warn"
+large_futures = "warn"
+redundant_else = "warn"
 struct_excessive_bools = "warn"
+todo = "warn"
+unimplemented = "warn"
 unreachable = "warn"
