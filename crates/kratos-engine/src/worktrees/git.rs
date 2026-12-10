@@ -358,4 +358,29 @@ mod tests {
 
         assert_eq!((read.0.len(), read.1), (1000, false));
     }
+
+    #[tokio::test]
+    async fn input_larger_than_a_pipe_reaches_a_git_that_answers_while_it_reads() {
+        let repository = tempfile::TempDir::new().unwrap();
+        let folder = repository.path();
+        let mut init = std::process::Command::new("git");
+        init.arg("-C").arg(folder).args(["init", "--quiet"]);
+        assert!(init.status().unwrap().success());
+        let lines = 100_000;
+        let input = "0000000000000000000000000000000000000000\n".repeat(lines);
+        let git = Git::new(folder.join("no-hooks"));
+
+        let answered = git
+            .run_in_index_with_input(
+                folder,
+                &["cat-file", "--batch-check"],
+                input.into_bytes(),
+                Duration::from_secs(20),
+                &folder.join("private-index"),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(answered.lines().count(), lines);
+    }
 }

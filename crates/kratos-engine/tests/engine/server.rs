@@ -340,6 +340,27 @@ fn rejects_a_workspace_path_that_is_a_file() {
     assert!(error_text(&reply).starts_with("Path is not an existing absolute directory: "));
 }
 
+#[cfg(windows)]
+#[test]
+fn a_folder_named_without_its_drive_is_refused_because_it_depends_on_the_current_drive() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = RunningEngine::start(home.path());
+    let full = home.path().to_str().unwrap();
+    let without_drive = &full[full.find('\\').unwrap()..];
+    assert!(
+        std::path::Path::new(without_drive).is_dir(),
+        "{without_drive}"
+    );
+
+    for path in [without_drive.to_owned(), without_drive.replace('\\', "/")] {
+        let reply = engine
+            .client()
+            .post("/api/workspaces", &json!({ "name": "x", "path": path }))
+            .unwrap();
+        assert_eq!(reply.status, 400, "{path}");
+    }
+}
+
 #[test]
 fn rejects_malformed_and_blank_messages_without_storing_them() {
     let home = tempfile::tempdir().unwrap();

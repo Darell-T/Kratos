@@ -117,7 +117,7 @@ fn two_clients_changing_a_thread_50_times_each_see_100_contiguous_events() {
 fn a_stalled_subscriber_delays_neither_posts_nor_other_subscribers_and_catches_up() {
     const MESSAGES: u64 = 64;
     const FILLER_BYTES: usize = 512 * 1024;
-    const POSTING_LIMIT: Duration = Duration::from_secs(60);
+    const FAR_LONGER_THAN_32_MIB_TAKES_WITHOUT_A_STALL: Duration = Duration::from_secs(60);
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -131,7 +131,7 @@ fn a_stalled_subscriber_delays_neither_posts_nor_other_subscribers_and_catches_u
         change_model(&client, &thread, &format!("{number}:{filler}"));
     }
     assert!(
-        started.elapsed() < POSTING_LIMIT,
+        started.elapsed() < FAR_LONGER_THAN_32_MIB_TAKES_WITHOUT_A_STALL,
         "writing waited on the stalled subscriber"
     );
 

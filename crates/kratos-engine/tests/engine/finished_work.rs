@@ -106,6 +106,42 @@ fn a_diff_is_a_patch_git_can_apply() {
 }
 
 #[test]
+fn a_diff_runs_no_diff_or_text_conversion_program_the_repository_config_names() {
+    let root = TempDir::new().unwrap();
+    let repository = new_repository(&root);
+    let external_ran = root.path().join("external-ran");
+    let textconv_ran = root.path().join("textconv-ran");
+    let touch = |marker: &Path| {
+        format!(
+            "touch '{}' #",
+            marker.display().to_string().replace('\\', "/")
+        )
+    };
+    git(
+        &repository,
+        &["config", "diff.external", &touch(&external_ran)],
+    );
+    git(
+        &repository,
+        &["config", "diff.marker.textconv", &touch(&textconv_ran)],
+    );
+    std::fs::write(repository.join(".gitattributes"), "*.md diff=marker\n").unwrap();
+    git(&repository, &["add", ".gitattributes"]);
+    git(&repository, &["commit", "-qm", "attributes"]);
+    let engine = RunningEngine::start(&root.path().join("kratos"));
+    let workspace = workspace_at(&engine, &repository);
+    let client = engine.client();
+    let thread = create(&client, &workspace, "chat", PlaceRequest::default());
+    std::fs::write(repository.join("README.md"), "edited by an agent\n").unwrap();
+
+    let patch = diff(&client, &thread).patch;
+
+    assert!(patch.contains("+edited by an agent"), "{patch}");
+    assert!(!external_ran.exists(), "the configured external diff ran");
+    assert!(!textconv_ran.exists(), "the configured text conversion ran");
+}
+
+#[test]
 fn a_diff_past_the_limit_ends_at_a_whole_line_and_says_it_was_cut() {
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
