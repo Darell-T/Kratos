@@ -1,7 +1,3 @@
-//! A turn the engine runs, built up from what it reports: the reply as the agent writes it, each command and file
-//! change, and each request to approve something. Words arrive as pieces between the logged events; the finished
-//! item that follows replaces them, so a missed piece never leaves the reply garbled.
-
 use std::time::Instant;
 
 use gpui::SharedString;
@@ -11,7 +7,6 @@ use kratos_protocol::{
     ThreadEventBody, TurnOutcome,
 };
 
-/// One piece of a live turn, in the order it began.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Part {
     Reply {
@@ -24,34 +19,28 @@ pub(crate) enum Part {
         output: SharedString,
         done: bool,
     },
-    /// Files the agent changed, named by path.
     Changes {
         id: String,
         files: SharedString,
         done: bool,
     },
-    /// Something waiting on the user's decision, then the decision.
     Ask {
         approval: ApprovalId,
         command: SharedString,
         reason: SharedString,
         decided: Option<ApprovalDecision>,
     },
-    /// A tool the engine has no words for yet, named as the provider names it, such as `Bash` or `Read`.
     Used {
         id: String,
         tool: SharedString,
     },
-    /// Trouble the provider reported, which the turn may survive.
     Trouble(SharedString),
 }
 
-/// How a live turn ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum End {
     Done,
     Stopped,
-    /// The reason is the turn's last part.
     Failed,
 }
 
@@ -70,7 +59,6 @@ impl Live {
         }
     }
 
-    /// Takes in what the engine reported. Says whether anything shown changed.
     pub(crate) fn apply(&mut self, followed: Followed) -> bool {
         if self.end.is_some() {
             return false;
@@ -81,13 +69,11 @@ impl Live {
         }
     }
 
-    /// Ends the turn, saying why as its last part.
     pub(crate) fn fail(&mut self, reason: SharedString) {
         self.parts.push(Part::Trouble(reason));
         self.end = Some(End::Failed);
     }
 
-    /// Whether the turn waits on a request the user has not decided.
     pub(crate) fn waiting(&self) -> bool {
         self.parts
             .iter()
@@ -173,7 +159,6 @@ impl Live {
         });
     }
 
-    /// Replaces the part with the same id, or adds it at the end.
     fn put(&mut self, part: Part) {
         let id = part_id(&part).map(str::to_owned);
         let same = self
@@ -258,7 +243,6 @@ fn part_id(part: &Part) -> Option<&str> {
     }
 }
 
-/// What a request asks for, in a line, and the agent's reason.
 fn asked(request: ApprovalRequest) -> (SharedString, SharedString) {
     let (what, reason) = match request {
         ApprovalRequest::Command {
@@ -275,7 +259,6 @@ fn asked(request: ApprovalRequest) -> (SharedString, SharedString) {
     (what.into(), reason.unwrap_or_default().into())
 }
 
-/// Why the engine stopped the thread's queue, as the turn's last line says it.
 fn paused(reason: PauseReason) -> String {
     match reason {
         PauseReason::TurnFailed { error, .. }

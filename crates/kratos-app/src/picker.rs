@@ -26,11 +26,8 @@ const RAIL_TILE_SIZE: f32 = 30.;
 const RAIL_INSET: f32 = 7.;
 const ROW_HEIGHT: f32 = 32.;
 const MAX_VISIBLE_ROWS: f32 = 6.;
-/// How long the rail's marker takes to slide and a newly picked subscription's models take to come in.
 const SWITCH: Duration = Duration::from_millis(220);
-/// How far the models slide in from, toward the side the pick came from.
 const SWITCH_RISE: f32 = 8.;
-/// The rail's padding above its first tile, its gap between tiles, and the height of the line under Favorites.
 const RAIL_PADDING: f32 = 4.;
 const RAIL_GAP: f32 = 4.;
 const RAIL_SEPARATOR: f32 = 5.;
@@ -56,8 +53,6 @@ enum ModelTab {
     Subscription(Provider),
 }
 
-/// A move from one rail tile to another, by their places on the rail. `serial` tells each move's animation apart, so
-/// picking again before one ends starts it over.
 #[derive(Clone, Copy, Debug)]
 struct TabSwitch {
     from: usize,
@@ -127,7 +122,6 @@ impl ModelPicker {
             window,
             cx,
         );
-        // The menu opens on the current subscription; only a pick inside it moves the marker.
         self.switch = None;
         self.search.update(cx, |state, cx| state.focus(window, cx));
     }
@@ -353,8 +347,6 @@ impl ModelPicker {
         )
     }
 
-    /// The models and limits of a newly picked tab, fading in and sliding from the side of the rail the pick came
-    /// from.
     fn switched_in(&self, content: Div) -> AnyElement {
         let Some(switch) = self.switch else {
             return content.into_any_element();
@@ -374,7 +366,6 @@ impl ModelPicker {
             .into_any_element()
     }
 
-    /// The marker beside the open tab, which slides there from the last tab picked.
     fn rail_marker(&self, searching: bool) -> Option<AnyElement> {
         let at = rail_slot(self.tab).filter(|_| !searching)?;
         let marker = |top: f32| {
@@ -669,14 +660,12 @@ fn rail_button(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
         })
 }
 
-/// The subscriptions with a rail tile, in rail order.
 fn rail_providers() -> impl Iterator<Item = Provider> {
     Provider::ALL
         .into_iter()
         .filter(|provider| usage::subscription(*provider).is_some())
 }
 
-/// A tab's place on the rail: Favorites first, then each subscription with a tile.
 fn rail_slot(tab: ModelTab) -> Option<usize> {
     match tab {
         ModelTab::Favorites => Some(0),
@@ -686,8 +675,6 @@ fn rail_slot(tab: ModelTab) -> Option<usize> {
     }
 }
 
-/// How far down the rail the marker sits beside the tile in `slot`. Favorites has the line under it before the
-/// subscriptions start.
 fn marker_top(slot: usize) -> f32 {
     let tile_top = match slot {
         0 => RAIL_PADDING,

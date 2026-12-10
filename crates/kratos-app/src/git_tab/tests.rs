@@ -1,17 +1,15 @@
-//! The Changes tab against a real repository in GPUI's headless test window.
-
 use std::{cell::RefCell, fs, path::Path, rc::Rc};
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
-use super::{Doing, GitEvent, GitTab, Reading};
+use super::{Doing, GitEvent, GitTab, Reading, feature_branch};
 use crate::cli::run;
+use crate::git::{Branch, Head};
 
 fn git(folder: &Path, args: &[&str]) -> String {
     run("git", folder, args).expect("git runs")
 }
 
-/// A repository with two committed files, `a.txt` and `b.txt`.
 fn repo() -> tempfile::TempDir {
     let folder = tempfile::tempdir().expect("temp folder");
     let path = folder.path();
@@ -192,4 +190,24 @@ fn a_folder_outside_git_says_so(cx: &mut TestAppContext) {
         Reading::Loading | Reading::Read(_) => String::new(),
     });
     assert_eq!(said, "This folder isn't a git repository.");
+}
+
+#[test]
+fn only_a_branch_other_than_the_base_can_open_a_pull_request() {
+    let on = |head| Branch {
+        head,
+        upstream: None,
+        ahead: 0,
+        behind: 0,
+    };
+    assert!(feature_branch(
+        &on(Head::Branch("fix".into())),
+        Some("origin/main")
+    ));
+    assert!(!feature_branch(
+        &on(Head::Branch("main".into())),
+        Some("origin/main")
+    ));
+    assert!(!feature_branch(&on(Head::Branch("fix".into())), None));
+    assert!(!feature_branch(&on(Head::Detached), Some("origin/main")));
 }

@@ -1,5 +1,3 @@
-//! How the Pull requests page is drawn: the table, its rows and marks, and the times beside them.
-
 use super::*;
 
 impl Render for PullsPage {
@@ -56,7 +54,6 @@ pub(crate) fn button(id: &'static str, icon: Option<Icon>, label: &'static str) 
         .child(label)
 }
 
-/// The one-time code to type on GitHub, with buttons to copy it, open the page, and cancel.
 pub(super) fn code_card(code: SharedString, url: String, cx: &mut Context<PullsPage>) -> Div {
     let copied = code.clone();
     panel()
@@ -102,7 +99,6 @@ pub(super) fn code_card(code: SharedString, url: String, cx: &mut Context<PullsP
         )
 }
 
-/// A table line: the state column, the title, then the checks, size and update columns.
 fn columns(state: impl IntoElement, title: impl IntoElement, rest: [AnyElement; 3]) -> Div {
     let [checks, size, updated] = rest;
     div()
@@ -151,7 +147,6 @@ pub(super) fn group_heading(group: Group) -> Div {
         })
 }
 
-/// A pull request's mark: GitHub's symbol for its state.
 pub(crate) fn state_mark(pull: &PullRequest) -> (Icon, Rgba) {
     match pull.state {
         State::Merged => (Icon::PR_MERGED, merged_color()),
@@ -161,7 +156,6 @@ pub(crate) fn state_mark(pull: &PullRequest) -> (Icon, Rgba) {
     }
 }
 
-/// How its checks stand overall, as GitHub marks it, if it has any.
 pub(crate) fn checks_mark(pull: &PullRequest) -> Option<(Icon, Rgba)> {
     if pull.count(Outcome::Failed) > 0 {
         Some((Icon::CHECK_FAILED, theme::coral()))
@@ -174,8 +168,6 @@ pub(crate) fn checks_mark(pull: &PullRequest) -> Option<(Icon, Rgba)> {
     }
 }
 
-/// A pull request's row. One a tab shows already is dimmed. A click opens it here, Ctrl+click or a middle click opens
-/// it in a tab behind this one, a right click offers both, and it can be dragged onto the tab bar.
 pub(super) fn row(
     each: &Listed,
     now: i64,
@@ -263,7 +255,6 @@ pub(super) fn row(
     })
 }
 
-/// GitHub's mark for the checks overall, then a block per check in its outcome's color.
 fn checks(pull: &PullRequest) -> Div {
     let Some((icon, color)) = checks_mark(pull) else {
         return div().text_color(theme::text_faint()).child("No checks");
@@ -311,8 +302,6 @@ pub(crate) fn size(pull: &PullRequest) -> Div {
         )
 }
 
-/// The line under a pull request's title: what it is waiting on, in the color of how it stands.
-/// What an open pull request waits on. A merged or closed one waits on nothing, and its mark already says which.
 pub(super) fn note(each: &Listed) -> Option<(String, Rgba)> {
     let pull = &each.pull;
     match pull.state {
@@ -355,7 +344,6 @@ fn review_note(each: &Listed) -> (String, Rgba) {
     }
 }
 
-/// Names joined the way a sentence lists them: `Lint`, `Lint and macOS`, `Lint, macOS and 2 more`.
 pub(super) fn listing(names: &[&str]) -> String {
     match names {
         [] => String::new(),
@@ -365,8 +353,6 @@ pub(super) fn listing(names: &[&str]) -> String {
     }
 }
 
-/// How long ago `stamp`, a time as GitHub writes it such as `2026-11-28T16:17:30Z`, was before `now` in seconds since
-/// 1970, the way a table column says it: `now`, `5m`, `3h`, `2d`, `4mo`.
 pub(crate) fn ago(stamp: &str, now: i64) -> String {
     let Some(then) = seconds_since_1970(stamp) else {
         return String::new();
@@ -381,7 +367,6 @@ pub(crate) fn ago(stamp: &str, now: i64) -> String {
     }
 }
 
-/// Now, in seconds since 1970.
 pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -400,7 +385,6 @@ pub(crate) fn seconds_since_1970(stamp: &str) -> Option<i64> {
     Some(days_since_1970(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
-/// Days from 1970-01-01 to a date, by Howard Hinnant's `days_from_civil`.
 fn days_since_1970(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);

@@ -1,5 +1,3 @@
-//! The fonts and icons built into the app.
-
 use std::borrow::Cow;
 
 use gpui::{App, AssetSource, Result, Rgba, SharedString, Styled, Svg, px, svg};
@@ -13,7 +11,6 @@ const FONTS: [&[u8]; 4] = [
     include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"),
 ];
 
-/// Gives GPUI's text system the bundled fonts, so the window looks the same whether or not they are installed.
 pub(crate) fn load_fonts(cx: &App) {
     let fonts = FONTS.map(Cow::Borrowed).to_vec();
     cx.text_system()
@@ -21,7 +18,6 @@ pub(crate) fn load_fonts(cx: &App) {
         .expect("the bundled fonts are valid font files");
 }
 
-/// A line icon the window draws: the path GPUI asks for it by, and its SVG.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Icon {
     path: &'static str,
@@ -195,7 +191,6 @@ impl Icon {
         bytes: include_bytes!("../assets/icons/plan.svg"),
     };
 
-    // GitHub's own pull request and check marks, from Primer Octicons (see assets/icons/octicons/LICENSE).
     pub(crate) const PR_OPEN: Self = Self {
         path: "icons/octicons/git-pull-request.svg",
         bytes: include_bytes!("../assets/icons/octicons/git-pull-request.svg"),
@@ -229,7 +224,6 @@ impl Icon {
         bytes: include_bytes!("../assets/icons/octicons/dot-fill.svg"),
     };
 
-    // Provider marks, from Zeron (see assets/icons/providers/LICENSE). Codex uses OpenAI's.
     pub(crate) const CLAUDE: Self = Self {
         path: "icons/providers/claude.svg",
         bytes: include_bytes!("../assets/icons/providers/claude.svg"),
@@ -318,8 +312,6 @@ impl Icon {
         Self::CHECK_RUNNING,
     ];
 
-    /// The icon as an element `size` pixels square. GPUI paints an SVG in the SVG element's own text color, which it
-    /// does not take from its parent, so the color is set here.
     pub(crate) fn render(self, size: f32, color: Rgba) -> Svg {
         svg()
             .path(self.path)
@@ -329,7 +321,6 @@ impl Icon {
     }
 }
 
-/// Serves the icons to GPUI's `svg()` element by path.
 pub(crate) struct Assets;
 
 impl AssetSource for Assets {

@@ -237,7 +237,6 @@ impl SettingsFile {
             effort: effort.within(model),
             access: self
                 .access
-                // Full access was called Yolo for a while, and settings saved then still say so.
                 .map(|name| {
                     if name == "Yolo" {
                         Access::Full.name().to_owned()

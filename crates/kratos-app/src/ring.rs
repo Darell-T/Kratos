@@ -1,5 +1,3 @@
-//! The small ring in the model picker that shows how much of the model's context the thread has used.
-
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use gpui::{
@@ -15,7 +13,6 @@ fn track() -> Rgba {
     theme::ink(0.16)
 }
 
-/// A ring that fills clockwise from the top as `used` (0 to 1) grows, over a faint full track.
 pub(crate) fn context_ring(used: f32) -> impl IntoElement {
     let used = used.clamp(0., 1.);
     canvas(
@@ -35,8 +32,6 @@ fn paint(bounds: Bounds<Pixels>, used: f32, window: &mut Window) {
     }
 }
 
-/// Strokes the arc from `start` to `end`, clockwise. A whole circle is two half arcs, since one arc cannot end where
-/// it starts.
 fn stroke_arc(
     center: Point<Pixels>,
     radius: f32,
@@ -72,7 +67,6 @@ fn stroke_arc(
     }
 }
 
-/// The point `fraction` of the way around a circle, clockwise from the top (screen y grows downward).
 fn on_circle(center: Point<Pixels>, radius: f32, fraction: f32) -> Point<Pixels> {
     let angle = fraction * TAU - FRAC_PI_2;
     point(

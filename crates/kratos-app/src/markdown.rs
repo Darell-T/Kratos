@@ -1,6 +1,3 @@
-//! Markdown in an agent's replies: paragraphs, headings, lists, quotes, links, inline code, and code blocks with a
-//! copy button. A reply is parsed again each time more of it arrives, so an unfinished block draws as far as it got.
-
 use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
@@ -18,33 +15,24 @@ use crate::{
     theme,
 };
 
-/// The size of an agent reply's text.
 pub(crate) const TEXT_SIZE: f32 = 14.5;
 const LINE_HEIGHT: f32 = 23.;
 
-/// What a reply is drawn with, and what its buttons do.
 pub(crate) struct Scope<'a> {
     pub(crate) style: &'a CodeStyle,
     pub(crate) act: &'a OnAct,
-    /// The copy button that was just pressed, which shows a check for a moment.
     pub(crate) copied: Option<&'a SharedString>,
-    /// The agent's color, for its working ring: that of the company that made the thread's model.
     pub(crate) agent_color: Rgba,
     pub(crate) code: InlineCode,
-    /// The size of plain text. Headings are a step or two bigger.
     pub(crate) text_size: f32,
 }
 
-/// How code inside a line of text looks. Both use the code font on a faint chip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InlineCode {
-    /// Tinted toward the accent, so a name stands out in a chat reply.
     Tinted,
-    /// In the text's own color, as GitHub shows it, for text that holds code on almost every line.
     Plain,
 }
 
-/// A block of a reply.
 #[derive(Debug, PartialEq)]
 enum Block {
     Paragraph(Inline),
@@ -61,7 +49,6 @@ enum Block {
     Rule,
 }
 
-/// Running text, with the stretches that are marked up.
 #[derive(Debug, Default, PartialEq)]
 struct Inline {
     text: String,
@@ -78,7 +65,6 @@ enum Mark {
 }
 
 impl Mark {
-    /// The mark `tag` opens, if it marks up running text.
     fn opened(tag: Tag) -> Option<Self> {
         match tag {
             Tag::Strong => Some(Self::Strong),
@@ -90,7 +76,6 @@ impl Mark {
     }
 }
 
-/// The text an event adds to a run of text.
 fn plain<'a>(event: &'a Event) -> &'a str {
     match event {
         Event::Text(text) | Event::InlineHtml(text) | Event::InlineMath(text) => text,
@@ -107,11 +92,9 @@ fn parse(text: &str) -> Vec<Block> {
 
 type Events<'a> = std::iter::Peekable<Parser<'a>>;
 
-/// The blocks up to `until`, which is consumed, or to the end.
 fn blocks(events: &mut Events, until: Option<TagEnd>) -> Vec<Block> {
     let mut found = Vec::new();
     loop {
-        // A tight list's items hold their text without a paragraph around it.
         if events.peek().is_some_and(is_inline) {
             found.push(Block::Paragraph(inline(events, None)));
             continue;
@@ -127,8 +110,6 @@ fn blocks(events: &mut Events, until: Option<TagEnd>) -> Vec<Block> {
     found
 }
 
-/// The block `tag` starts, read to its end. A tag that starts no block Kratos draws leaves its contents to the
-/// blocks around it.
 fn block(events: &mut Events, tag: Tag) -> Option<Block> {
     Some(match tag {
         Tag::Paragraph => Block::Paragraph(inline(events, Some(TagEnd::Paragraph))),
@@ -193,11 +174,9 @@ fn is_inline(event: &Event) -> bool {
     }
 }
 
-/// Running text up to `until`, which is consumed; with no `until`, up to the next block.
 fn inline(events: &mut Events, until: Option<TagEnd>) -> Inline {
     let mut inline = Inline::default();
     let mut open: Vec<(usize, Mark)> = Vec::new();
-    // With no `until`, the text runs to the first event that starts a block.
     while let Some(event) = events.next_if(|event| until.is_some() || is_inline(event)) {
         let start = inline.text.len();
         match event {
@@ -217,7 +196,6 @@ fn inline(events: &mut Events, until: Option<TagEnd>) -> Inline {
             event => inline.text.push_str(plain(&event)),
         }
     }
-    // Marks a reply has opened but not yet closed run to the end of what has arrived.
     let end = inline.text.len();
     inline
         .marks
@@ -225,7 +203,6 @@ fn inline(events: &mut Events, until: Option<TagEnd>) -> Inline {
     inline
 }
 
-/// A reply's text, drawn. `at` (the entry and the step) keeps its buttons apart from other replies'.
 pub(crate) fn render(text: &str, at: (usize, usize), scope: &Scope) -> Div {
     let mut counter = 0;
     column(&parse(text), at, &mut counter, scope)
@@ -349,7 +326,6 @@ fn paragraph(
     .into_any_element()
 }
 
-/// The text runs of `inline`: the base font, with each stretch changed by the marks over it.
 fn runs(inline: &Inline, base: &gpui::Font, weight: FontWeight, code: InlineCode) -> Vec<TextRun> {
     let mut cuts: Vec<usize> = vec![0, inline.text.len()];
     for (range, _) in &inline.marks {
@@ -409,12 +385,10 @@ fn apply(run: &mut TextRun, mark: &Mark, code: InlineCode) {
     }
 }
 
-/// Languages the code colors fit; others show plain.
 const COLORED: [&str; 12] = [
     "rust", "rs", "ts", "tsx", "js", "jsx", "go", "c", "cpp", "java", "swift", "kotlin",
 ];
 
-/// A code block: its language and a copy button over the code, which scrolls sideways when it runs long.
 fn code(language: &str, text: &str, id: SharedString, scope: &Scope) -> impl IntoElement {
     let style = scope.style;
     let colored = COLORED.contains(&language.to_lowercase().as_str());

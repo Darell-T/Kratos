@@ -1,7 +1,3 @@
-//! The user's GitHub sign-in, through the `gh` program: who is signed in, and signing in by typing a one-time code on
-//! github.com. Once signed in, git pushes with the same sign-in. Every call blocks, so callers run them off the
-//! window's thread.
-
 use std::{
     io::{BufRead as _, BufReader, Read as _},
     path::Path,
@@ -25,11 +21,9 @@ const HOST: &str = "github.com";
 pub(crate) enum Account {
     SignedOut,
     SignedIn(String),
-    /// Signed in once, but GitHub no longer accepts the sign-in, so it has to be done again.
     Expired(String),
 }
 
-/// Who gh is signed in to GitHub as.
 pub(crate) fn account() -> Result<Account, CommandError> {
     let json = run(
         "gh",
@@ -39,7 +33,6 @@ pub(crate) fn account() -> Result<Account, CommandError> {
     Ok(parse_account(&json))
 }
 
-/// Reads `gh auth status --json hosts`, which lists every account on each host and marks the one in use.
 fn parse_account(json: &str) -> Account {
     let active = serde_json::from_str::<Value>(json).ok().and_then(|status| {
         status["hosts"][HOST]
@@ -58,7 +51,6 @@ fn parse_account(json: &str) -> Account {
     }
 }
 
-/// A sign-in waiting for the user to type `code` at `url`. Dropping it cancels the sign-in.
 pub(crate) struct SignIn {
     pub(crate) code: String,
     pub(crate) url: String,
@@ -66,19 +58,16 @@ pub(crate) struct SignIn {
     said: BufReader<ChildStderr>,
 }
 
-/// The gh process signing in, shared so the sign-in can be cancelled while another thread waits on it.
 #[derive(Clone)]
 pub(crate) struct Gh(Arc<Mutex<Child>>);
 
 impl Gh {
-    /// Ends the sign-in. Does nothing once gh has finished.
     pub(crate) fn cancel(&self) {
         self.0.lock().expect("lock poisoned").kill().ok();
     }
 }
 
 impl SignIn {
-    /// Asks GitHub for a one-time code, and returns once gh has it.
     pub(crate) fn start() -> Result<Self, CommandError> {
         let mut gh = command("gh")
             .args(["auth", "login", "--web", "--hostname", HOST])
@@ -111,15 +100,12 @@ impl SignIn {
         })
     }
 
-    /// A handle that cancels this sign-in from another thread while `finish` waits.
     pub(crate) fn gh(&self) -> Gh {
         self.gh.clone()
     }
 
-    /// Waits until the user has typed the code on GitHub, then sets git to push with the sign-in.
     pub(crate) fn finish(mut self) -> Result<(), CommandError> {
         let mut rest = String::new();
-        // Ends when gh does, so the wait below does not hold the lock that `Gh::cancel` needs.
         self.said.read_to_string(&mut rest).ok();
         let status = self
             .gh
@@ -146,14 +132,11 @@ impl Drop for SignIn {
     }
 }
 
-/// What follows `marker` in `line`, if it is there.
 fn after(line: &str, marker: &str) -> Option<String> {
     let (_, rest) = line.split_once(marker)?;
     Some(rest.trim().to_owned()).filter(|rest| !rest.is_empty())
 }
 
-/// A GitHub user's profile picture, round and `size` across. A name that is no login, such as a commit author with no
-/// GitHub account, shows its first letter instead, and so does a picture that fails to load.
 pub(crate) fn avatar(login: &str, size: f32) -> AnyElement {
     let initial: SharedString = login
         .chars()
@@ -178,8 +161,10 @@ pub(crate) fn avatar(login: &str, size: f32) -> AnyElement {
     if !is_login(login) {
         return letter();
     }
-    // Twice the size, so the picture stays sharp on a high-density screen.
-    let source = format!("https://github.com/{login}.png?size={}", (size * 2.).ceil());
+    let pixels_for_a_sharp_picture_on_a_high_density_screen = (size * 2.).ceil();
+    let source = format!(
+        "https://github.com/{login}.png?size={pixels_for_a_sharp_picture_on_a_high_density_screen}"
+    );
     img(source)
         .size(px(size))
         .flex_none()
@@ -189,7 +174,6 @@ pub(crate) fn avatar(login: &str, size: f32) -> AnyElement {
         .into_any_element()
 }
 
-/// Whether `name` can be a GitHub login: 1 to 39 letters, digits, and hyphens, with no hyphen at either end.
 fn is_login(name: &str) -> bool {
     (1..=39).contains(&name.len())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')

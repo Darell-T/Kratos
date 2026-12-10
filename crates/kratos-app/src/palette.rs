@@ -1,6 +1,3 @@
-//! The command palette (Ctrl+K): one box that finds threads, files and actions by name. The arrow keys pick, Enter
-//! runs, and Escape closes.
-
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -16,14 +13,11 @@ use crate::{
 };
 
 const WIDTH: f32 = 600.;
-/// The most rows found, and the most shown at once; the rest scroll.
 const MOST: usize = 50;
 const SHOWN: usize = 10;
 const ROW: f32 = 36.;
-/// The space around the rows.
 const INSET: f32 = 6.;
 
-/// What a row of the palette does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Run {
     NewThread,
@@ -38,7 +32,6 @@ pub(crate) enum Run {
     File(SharedString),
 }
 
-/// What a row shows at its start.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Mark {
     Icon(Icon),
@@ -46,17 +39,14 @@ pub(crate) enum Mark {
     File,
 }
 
-/// A row of the palette.
 #[derive(Clone, Debug)]
 pub(crate) struct Command {
     pub(crate) mark: Mark,
     pub(crate) label: SharedString,
-    /// A quiet note at the end: a shortcut, or where a file sits.
     pub(crate) note: SharedString,
     pub(crate) run: Run,
 }
 
-/// The palette while it is open.
 pub(crate) struct Palette {
     pub(crate) input: Entity<TextareaState>,
     selected: usize,
@@ -76,7 +66,6 @@ impl Palette {
         self.selected
     }
 
-    /// Picks row `index` and glides the list to show it.
     pub(crate) fn select(&mut self, index: usize) {
         self.selected = index;
         let top = INSET + ROW * index as f32;
@@ -84,8 +73,6 @@ impl Palette {
     }
 }
 
-/// How well `label` matches `query`, or `None` if it does not. Higher is better: the query as a run of the label beats
-/// its letters spread out, and an earlier run beats a later one.
 pub(crate) fn score(label: &str, query: &str) -> Option<i32> {
     let label = label.to_lowercase();
     let query = query.trim().to_lowercase();
@@ -103,7 +90,6 @@ pub(crate) fn score(label: &str, query: &str) -> Option<i32> {
         .then_some(10)
 }
 
-/// The commands that match `query`, best first, each kind keeping its own order among equals.
 pub(crate) fn filter(commands: Vec<Command>, query: &str) -> Vec<Command> {
     let mut found: Vec<(i32, Command)> = commands
         .into_iter()
@@ -117,7 +103,6 @@ pub(crate) fn filter(commands: Vec<Command>, query: &str) -> Vec<Command> {
         .collect()
 }
 
-/// What a click or Enter on a row does.
 pub(crate) type OnRun = Rc<dyn Fn(Run, &mut Window, &mut App)>;
 
 pub(crate) fn render(
@@ -160,7 +145,6 @@ pub(crate) fn render(
                 .into_any_element()
         })
         .collect();
-    // A full-window layer: the palette near the top, and a click anywhere else closes it.
     div()
         .id("palette-layer")
         .occlude()

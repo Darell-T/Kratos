@@ -1,7 +1,3 @@
-//! Code as text: a small Rust highlighter, and the colors and font code is drawn in. The colors come from the user's
-//! Zed theme when it is for the window's appearance (see `zed`), and from Kratos's own palette for that appearance
-//! otherwise.
-
 use std::ops::Range;
 
 use gpui::{
@@ -11,7 +7,6 @@ use gpui::{
 
 use crate::theme::{self, Appearance};
 
-/// What a stretch of Rust is, for coloring. The kinds are the ones Zed themes color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Token {
     Keyword,
@@ -23,14 +18,12 @@ pub(crate) enum Token {
     Operator,
     Punctuation,
     Property,
-    /// `self`, which Zed themes draw apart from other variables.
     SelfValue,
     Constant,
     Boolean,
 }
 
 impl Token {
-    /// Every token, with its name in a Zed theme's `syntax` table.
     pub(crate) const ALL: [(Self, &'static str); 12] = [
         (Self::Keyword, "keyword"),
         (Self::Type, "type"),
@@ -47,34 +40,25 @@ impl Token {
     ];
 }
 
-/// How one kind of token is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Paint {
     pub(crate) color: Hsla,
     pub(crate) italic: bool,
 }
 
-/// The font and colors code is drawn in.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CodeStyle {
     pub(crate) font: SharedString,
     pub(crate) size: f32,
-    /// Line height as a multiple of the font size.
     pub(crate) spacing: f32,
     pub(crate) plain: Hsla,
     pub(crate) line_number: Hsla,
-    /// What code sits on, if the theme says; the panel's own glass otherwise.
     pub(crate) surface: Option<Hsla>,
-    /// One paint per token, in the order of `Token::ALL`.
     pub(crate) tokens: [Paint; 12],
-    /// The terminal's font, and its sixteen colors: black, red, green, yellow, blue, magenta, cyan and white, then
-    /// the bright eight in the same order.
     pub(crate) terminal_font: SharedString,
     pub(crate) ansi: [Hsla; 16],
 }
 
-/// Kratos's own colors for code on one appearance: the plain text, each token's color and whether it is italic in the
-/// order of `Token::ALL`, and the terminal's sixteen.
 struct Colors {
     plain: u32,
     tokens: [(u32, bool); 12],
@@ -126,7 +110,6 @@ const LIGHT: Colors = Colors {
 };
 
 impl CodeStyle {
-    /// Kratos's own look for code on `appearance`: warm and quiet, to sit on the glass.
     pub(crate) fn kratos(appearance: Appearance) -> Self {
         let colors = match appearance {
             Appearance::Dark => &DARK,
@@ -161,7 +144,6 @@ impl CodeStyle {
         (self.size * self.spacing).round()
     }
 
-    /// One line of code, colored, with `mark` (a range and a background) laid over it if given.
     pub(crate) fn line(&self, text: &str, mark: Option<(Range<usize>, Hsla)>) -> StyledText {
         let mut highlights: Vec<(Range<usize>, HighlightStyle)> = highlight(text)
             .into_iter()
@@ -182,8 +164,6 @@ impl CodeStyle {
     }
 }
 
-/// Code in two columns that line up row for row: the gutter (line numbers and marks), which stays put, and the code,
-/// which scrolls sideways under long lines.
 pub(crate) struct Columns {
     pub(crate) gutter: Div,
     pub(crate) code: Div,
@@ -204,7 +184,6 @@ impl Columns {
         }
     }
 
-    /// Adds one row: its gutter part and its code part, which must be the same height.
     pub(crate) fn row(self, gutter: Div, code: Div) -> Self {
         Self {
             gutter: self.gutter.child(gutter),
@@ -212,15 +191,11 @@ impl Columns {
         }
     }
 
-    /// The columns in a scrolling area: the gutter stays put while the code scrolls sideways under long lines, and
-    /// both scroll up and down together.
     pub(crate) fn scrolling(self, scroll: &ScrollHandle) -> Stateful<Div> {
-        // Each scroll area moves only along its own axis, so a sideways flick never scrolls the page and the reverse.
         let mut code = div()
             .id("code-columns")
             .flex_1()
             .min_w_0()
-            // A row, so the code column takes the width of its longest line.
             .flex()
             .overflow_x_scroll()
             .child(self.code.flex_none().min_w_full());
@@ -251,7 +226,6 @@ const KEYWORDS: &[&str] = &[
 const OPERATORS: &str = "=+-*/<>!&|%^?";
 const PUNCTUATION: &str = "()[]{},;.:";
 
-/// The colored stretches of one line of Rust. Anything not listed keeps the plain code color.
 pub(crate) fn highlight(line: &str) -> Vec<(Range<usize>, Token)> {
     let mut tokens = Vec::new();
     let mut chars = line.char_indices().peekable();
@@ -287,7 +261,6 @@ pub(crate) fn highlight(line: &str) -> Vec<(Range<usize>, Token)> {
     tokens
 }
 
-/// What the word at `range` of `line` is, from the word itself and what is around it.
 fn word_token(line: &str, range: Range<usize>) -> Option<Token> {
     let word = &line[range.clone()];
     let before = &line[..range.start];
@@ -315,14 +288,12 @@ fn word_token(line: &str, range: Range<usize>) -> Option<Token> {
     }
 }
 
-/// Where the word (letters, digits, underscores, and dots if `dots`, as in a number) starting at `start` ends.
 fn word_end(line: &str, start: usize, dots: bool) -> usize {
     line[start..]
         .find(|c: char| !(c.is_alphanumeric() || c == '_' || (dots && c == '.')))
         .map_or(line.len(), |end| start + end)
 }
 
-/// Lays `background` over `range`, splitting the colored stretches it crosses so each keeps its own color.
 fn with_background(
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     range: Range<usize>,

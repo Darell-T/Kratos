@@ -1,7 +1,3 @@
-//! What goes along with a message: files picked from disk, named by their full path, and lines added from the code
-//! sheet, named as `path:first-last`. A chip shows only the last part. The agent gets every reference whole, after the
-//! message, so it reads the files itself instead of Kratos pasting them in.
-
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
@@ -12,8 +8,6 @@ use kratos_protocol::{HOME_VAR, engine_home};
 
 use crate::file_icon::FileIcon;
 
-/// What a paste attaches: files copied in the system's file manager, or a picture. A clipboard that also holds text
-/// pastes the text instead, since programs such as Office put a picture of copied text beside it.
 pub(crate) enum Pasted {
     Files(Vec<PathBuf>),
     Picture(Image),
@@ -36,12 +30,10 @@ impl Pasted {
     }
 }
 
-/// Where pasted pictures are kept: `pastes` in Kratos's data folder.
 pub(crate) fn pastes() -> Option<PathBuf> {
     engine_home(env::var_os(HOME_VAR), env::home_dir().as_deref()).map(|home| home.join("pastes"))
 }
 
-/// Writes a pasted picture into `folder`, named by its content so pasting it twice keeps one copy.
 pub(crate) fn save(image: &Image, folder: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
     let path = folder.join(format!(
@@ -53,12 +45,10 @@ pub(crate) fn save(image: &Image, folder: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// A file on disk as a reference.
 pub(crate) fn file(path: &Path) -> SharedString {
     path.to_string_lossy().into_owned().into()
 }
 
-/// What a chip says for `reference`: the file's name, and its lines if it has some.
 pub(crate) fn label(reference: &str) -> SharedString {
     reference
         .rsplit(['/', '\\'])
@@ -68,12 +58,10 @@ pub(crate) fn label(reference: &str) -> SharedString {
         .into()
 }
 
-/// The icon of the file a chip names, whatever lines follow its name.
 pub(crate) fn icon(label: &str) -> FileIcon {
     FileIcon::file(label.split(':').next().unwrap_or(label))
 }
 
-/// A reference to lines `first` to `last` of the project file at `path`.
 pub(crate) fn lines(path: &str, first: u32, last: u32) -> SharedString {
     if first == last {
         format!("{path}:{first}").into()
@@ -82,7 +70,6 @@ pub(crate) fn lines(path: &str, first: u32, last: u32) -> SharedString {
     }
 }
 
-/// The message as the agent gets it: what the user wrote, then what they attached.
 pub(crate) fn prompt(text: &str, references: &[SharedString]) -> String {
     if references.is_empty() {
         return text.to_owned();

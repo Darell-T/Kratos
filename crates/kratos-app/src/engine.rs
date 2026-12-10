@@ -1,7 +1,3 @@
-//! The Kratos engine on this machine, which runs real agents. A thread whose agent the engine drives (Claude or
-//! Codex) is sent there and followed live; any other runs the sample turn. Every call here blocks on the network, so
-//! callers run them off the window's thread.
-
 use std::{env, path::Path, thread, time::Duration};
 
 use kratos_api_client::{Client, ClientError, Followed};
@@ -13,7 +9,6 @@ use kratos_protocol::{
 
 use crate::{access::Access, provider::Provider, threads::Thread};
 
-/// How long the follower waits on a quiet socket before checking whether the window still listens.
 const QUIET: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
@@ -21,14 +16,12 @@ pub(crate) struct Engine {
     client: Client,
 }
 
-/// What a thread asks the engine to run.
 pub(crate) struct Order {
     pub(crate) provider: EngineProvider,
     pub(crate) settings: ThreadSettings,
 }
 
 impl Engine {
-    /// The engine at its usual address, if it answers.
     pub(crate) fn local() -> Option<Self> {
         let home = engine_home(env::var_os(HOME_VAR), env::home_dir().as_deref())?;
         let client = Client::new(&format!("http://127.0.0.1:{DEFAULT_PORT}"))
@@ -40,7 +33,6 @@ impl Engine {
         alive.then_some(Self { client })
     }
 
-    /// Starts a thread for `folder` and sends it the first message.
     pub(crate) fn start(
         &self,
         folder: &Path,
@@ -60,7 +52,6 @@ impl Engine {
         Ok(thread.id)
     }
 
-    /// Sends another message to a thread the engine runs.
     pub(crate) fn send(&self, thread: &ThreadId, text: &str) -> Result<(), ClientError> {
         let message = SendMessage {
             message_id: None,
@@ -90,8 +81,6 @@ impl Engine {
             .map(drop)
     }
 
-    /// Everything the engine reports for `thread` from its start, on a background thread, until the receiver is
-    /// dropped.
     pub(crate) fn follow(&self, thread: ThreadId) -> async_channel::Receiver<Followed> {
         let (sender, receiver) = async_channel::unbounded();
         let mut follower = self.client.follow(thread, Seq::BEFORE_FIRST);
@@ -111,7 +100,6 @@ impl Engine {
         receiver
     }
 
-    /// The engine's workspace for `folder`, registering it the first time.
     fn workspace(&self, folder: &Path) -> Result<Workspace, ClientError> {
         let path = folder.to_string_lossy().into_owned();
         let known: Vec<Workspace> = self.client.get(routes::WORKSPACES)?.parse()?;
@@ -128,7 +116,6 @@ impl Engine {
     }
 }
 
-/// What the engine needs to run `thread`, if it drives the thread's agent.
 pub(crate) fn order(thread: &Thread) -> Option<Order> {
     let provider = match thread.model.subscription {
         Provider::Claude => EngineProvider::Claude,
@@ -152,7 +139,6 @@ pub(crate) fn order(thread: &Thread) -> Option<Order> {
     })
 }
 
-/// The name the agent's CLI takes for a model the picker names, or none to run the CLI's default.
 fn model_alias(provider: EngineProvider, name: &str) -> Option<&'static str> {
     let name = name.to_lowercase();
     match provider {

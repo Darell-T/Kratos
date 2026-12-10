@@ -1,13 +1,9 @@
-//! The Open in button: opens the code sheet's file in an editor installed here.
-
 use super::*;
 
-/// The button that opens the panel's file in an editor, with a list of the editors installed here to pick from.
 pub(crate) struct OpenIn {
     editors: Vec<Editor>,
     chosen: usize,
     open: bool,
-    /// The file and line to open, from the panel.
     target: Option<(PathBuf, u32)>,
 }
 
@@ -77,7 +73,6 @@ impl Render for OpenIn {
                     .child(open)
                     .when(self.editors.len() > 1, |button| button.child(pick)),
             )
-            // The menu hangs from the button's right end, outside its clipped corners.
             .when(self.open, |button| {
                 button.child(div().absolute().top_0().right_0().child(self.menu(cx)))
             })
@@ -85,7 +80,6 @@ impl Render for OpenIn {
 }
 
 impl OpenIn {
-    /// The editors installed here; picking one opens the file in it and makes it the button's editor.
     fn menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.editors.iter().enumerate().map(|(index, &editor)| {
             div()

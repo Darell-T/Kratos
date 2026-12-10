@@ -1,23 +1,16 @@
-//! The project's files as a tree: folders first, then files, each sorted by name, with build output, dependencies and
-//! hidden files left out. Only open folders are read, so a large project costs no more than what is shown.
-
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
 use gpui::SharedString;
 
-/// Folders that hold what tools make, not what people write.
 const SKIPPED: &[&str] = &["target", "node_modules"];
 
 pub(crate) struct FileTree {
     root: PathBuf,
-    /// The open folders, as paths from the root with `/` between parts.
     open: BTreeSet<String>,
 }
 
-/// One line of the tree as it shows.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Row {
-    /// The path from the root, with `/` between parts.
     pub(crate) path: SharedString,
     pub(crate) name: SharedString,
     pub(crate) depth: usize,
@@ -33,14 +26,12 @@ impl FileTree {
         }
     }
 
-    /// Opens a closed folder and closes an open one.
     pub(crate) fn toggle(&mut self, folder: &str) {
         if !self.open.remove(folder) {
             self.open.insert(folder.to_owned());
         }
     }
 
-    /// Opens every folder above `file`, so it shows.
     pub(crate) fn reveal(&mut self, file: &str) {
         let mut parts: Vec<&str> = file.split('/').collect();
         parts.pop();
@@ -77,7 +68,6 @@ impl FileTree {
     }
 }
 
-/// A folder's entries worth showing, folders first, each group sorted by name without regard to case.
 pub(crate) fn entries(dir: &std::path::Path) -> Vec<(String, bool)> {
     let mut entries: Vec<(String, bool)> = fs::read_dir(dir)
         .into_iter()
@@ -98,7 +88,6 @@ pub(crate) fn entries(dir: &std::path::Path) -> Vec<(String, bool)> {
 mod tests {
     use super::*;
 
-    /// A small project in a fresh temporary folder.
     fn project(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("kratos-tree-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);

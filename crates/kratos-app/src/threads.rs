@@ -1,6 +1,3 @@
-//! The threads the window knows, and the tabs that show them. Each tab keeps its own history of places, so back and
-//! forward work the way they do in a browser.
-
 use gpui::SharedString;
 
 use crate::{
@@ -13,11 +10,9 @@ use crate::{
 
 pub(crate) type ThreadId = u32;
 
-/// One entry of a thread's transcript.
 pub(crate) enum Entry {
     You {
         text: SharedString,
-        /// The files sent with the message, by name.
         files: Vec<SharedString>,
     },
     Agent(Turn),
@@ -27,22 +22,15 @@ pub(crate) struct Thread {
     pub(crate) id: ThreadId,
     pub(crate) title: SharedString,
     pub(crate) entries: Vec<Entry>,
-    /// The model it runs on, and through it the subscription that pays.
     pub(crate) model: Model,
     pub(crate) effort: Effort,
     pub(crate) access: Access,
-    /// Whether the agent plans first and waits for a go-ahead before changing anything.
     pub(crate) plan: bool,
     pub(crate) pinned: bool,
-    /// How long ago it was last active, until the engine reports real times.
     pub(crate) when: &'static str,
-    /// Messages sent while the agent worked, with their files, which go once its turn ends.
     pub(crate) queued: Vec<(SharedString, Vec<SharedString>)>,
-    /// The message being edited, which sending replaces along with everything after it.
     pub(crate) editing: Option<usize>,
-    /// Commands always allowed in this thread.
     pub(crate) allowed: Vec<SharedString>,
-    /// The engine's thread, once the engine runs this one.
     pub(crate) engine: Option<kratos_protocol::ThreadId>,
 }
 
@@ -72,7 +60,6 @@ impl Thread {
         })
     }
 
-    /// The newest turn, if the agent has answered at all.
     pub(crate) fn last_turn(&mut self) -> Option<&mut Turn> {
         self.entries.iter_mut().rev().find_map(|entry| match entry {
             Entry::Agent(turn) => Some(turn),
@@ -88,17 +75,14 @@ impl Thread {
         self.status() == Status::Working
     }
 
-    /// Whether the thread waits on you to answer a command.
     pub(crate) fn needs_you(&self) -> bool {
         self.status() == Status::Waiting
     }
 
-    /// Whether the agent is busy: working, or waiting on you mid-turn. A message sent now is queued.
     pub(crate) fn is_busy(&self) -> bool {
         matches!(self.status(), Status::Working | Status::Waiting)
     }
 
-    /// A new turn for this thread, which asks to run commands as its access says.
     pub(crate) fn turn(&self, steps: &'static [agent::Step]) -> Turn {
         let mut turn = Turn::new(steps);
         turn.allow_all = self.access == Access::Full;
@@ -106,7 +90,6 @@ impl Thread {
         turn
     }
 
-    /// Moves every working turn on one tick. Says whether any is still working.
     pub(crate) fn advance(&mut self) -> bool {
         self.entries
             .iter_mut()
@@ -116,7 +99,6 @@ impl Thread {
             })
     }
 
-    /// The files the thread changed, each with its latest diff, in the order they were first changed.
     pub(crate) fn changes(&self) -> Vec<&'static Diff> {
         let mut changes: Vec<&'static Diff> = Vec::new();
         for diff in self.turns().flat_map(Turn::edits) {
@@ -129,7 +111,6 @@ impl Thread {
     }
 }
 
-/// The sample threads in the sidebar until the engine lists real ones: what each was asked, and how its turn stands.
 pub(crate) fn samples() -> Vec<Thread> {
     let sample = |id, title: &'static str, ask: &'static str, steps, when| {
         let mut thread = Thread::new(id, title.into(), Model::default());
@@ -178,7 +159,6 @@ pub(crate) fn samples() -> Vec<Thread> {
             "3d",
         ),
     ];
-    // One thread is still working, and one waits on you to allow a push.
     threads[1].entries[1] = Entry::Agent(threads[1].turn(agent::LONG));
     let mut asking = threads[2].turn(agent::ASKING);
     while asking.advance() {}
@@ -187,19 +167,15 @@ pub(crate) fn samples() -> Vec<Thread> {
     threads
 }
 
-/// What a tab shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
-    /// The composer that starts a new thread.
     Home,
     Thread(ThreadId),
     Settings,
     PullRequests,
-    /// One pull request, by its number.
     PullRequest(u32),
 }
 
-/// A tab and the places it has been.
 #[derive(Debug)]
 pub(crate) struct Tab {
     history: Vec<Place>,
@@ -218,7 +194,6 @@ impl Tab {
         self.history[self.at]
     }
 
-    /// Goes to `place`, dropping the places ahead of this one. Going where the tab already is changes nothing.
     pub(crate) fn go(&mut self, place: Place) {
         if self.place() == place {
             return;
@@ -228,7 +203,6 @@ impl Tab {
         self.at += 1;
     }
 
-    /// Shows the place this one replaced in the tab, such as a thread started from home.
     pub(crate) fn replace(&mut self, place: Place) {
         self.history[self.at] = place;
     }
@@ -253,12 +227,10 @@ impl Tab {
         }
     }
 
-    /// Forgets a thread that was deleted: its places leave the history, and a tab with nothing left goes home.
     pub(crate) fn forget(&mut self, id: ThreadId) {
         let mut kept: Vec<Place> = Vec::new();
         let mut at = 0;
         for (index, &place) in self.history.iter().enumerate() {
-            // Places on either side of a removed one may now sit next to each other twice over.
             let repeated = kept.last() == Some(&place);
             if place != Place::Thread(id) && !repeated {
                 kept.push(place);

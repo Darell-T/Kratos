@@ -1,6 +1,3 @@
-//! The themes the user can pick from: Kratos's own, a few popular ones, and every theme installed for VS Code (and the
-//! editors built on it) or for Zed. Only the theme files are read; nothing from those editors runs.
-
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -40,7 +37,6 @@ pub(crate) struct Theme {
     pub(crate) palette: Palette,
 }
 
-/// Whether the window follows the system's light or dark setting or keeps one of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
     System,
@@ -61,7 +57,6 @@ impl Mode {
     }
 }
 
-/// The user's theme for each appearance, which appearance is in use, and whether the window is see-through.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ThemeChoice {
     pub(crate) mode: Mode,
@@ -97,7 +92,6 @@ impl ThemeChoice {
         }
     }
 
-    /// Makes `theme` the one for its appearance.
     pub(crate) fn choose(&mut self, theme: &Theme) {
         match theme.palette.appearance {
             Appearance::Light => self.light = theme.name.clone(),
@@ -109,8 +103,6 @@ impl ThemeChoice {
 const KRATOS_DARK: &str = "Kratos Dark";
 const KRATOS_LIGHT: &str = "Kratos Light";
 
-/// Every theme, Kratos's first, then the popular ones, then the installed ones by editor, each group by name. An
-/// installed theme replaces a popular one of the same name.
 pub(crate) fn all() -> Vec<Theme> {
     let mut themes = built_in();
     for theme in vs_code().into_iter().chain(zed_themes()) {
@@ -124,7 +116,6 @@ pub(crate) fn all() -> Vec<Theme> {
     themes
 }
 
-/// The theme called `name` for `appearance`, or Kratos's own when it is gone or is for the other appearance.
 pub(crate) fn find<'a>(themes: &'a [Theme], name: &str, appearance: Appearance) -> &'a Theme {
     let fallback = match appearance {
         Appearance::Light => KRATOS_LIGHT,
@@ -203,7 +194,6 @@ fn built_in() -> Vec<Theme> {
     ]
 }
 
-/// The extension folders of VS Code and the editors built on it.
 fn vs_code_extension_folders() -> Vec<PathBuf> {
     let Some(home) = env::home_dir() else {
         return Vec::new();
@@ -224,7 +214,6 @@ fn vs_code() -> Vec<Theme> {
         .collect()
 }
 
-/// The themes one VS Code extension lists in its `package.json`.
 fn extension_themes(extension: &Path) -> Vec<Theme> {
     let Some(manifest) = fs::read_to_string(extension.join("package.json"))
         .ok()
@@ -267,7 +256,6 @@ fn vs_code_theme(extension: &Path, entry: &Value) -> Option<Theme> {
     })
 }
 
-/// A VS Code theme file's `colors`, with those of the files it includes underneath.
 fn vs_code_colors(path: &Path, depth: usize) -> Option<Map<String, Value>> {
     const MOST_INCLUDES: usize = 4;
     let file = zed::parse_jsonc(&fs::read_to_string(path).ok()?)?;
@@ -314,7 +302,6 @@ fn zed_theme(entry: &Value) -> Option<Theme> {
     })
 }
 
-/// Where an editor's theme keeps the window's background, a panel, the text and the accent, best key first.
 struct Keys {
     background: &'static [&'static str],
     panel: &'static [&'static str],
@@ -357,7 +344,6 @@ fn palette_from(
     ))
 }
 
-/// A theme color that is mostly opaque. A faint one, such as a 10% white border, would not stand for the theme's own.
 fn solid(value: &Value) -> Option<Rgba> {
     const LEAST_ALPHA: f32 = 0.5;
     let color = zed::rgba(value)?;

@@ -1,7 +1,3 @@
-//! The terminal's text input. Plain typing and every input method reach the shell through here: the window hands
-//! over each committed piece of text, and while an input method composes, the panel shows the unfinished text at
-//! the cursor. A shell has no notion of a half-typed character, so nothing reaches it until the input method commits.
-
 use std::ops::Range;
 
 use alacritty_terminal::grid::Scroll;
@@ -12,7 +8,6 @@ use gpui::{
 use super::{LINE_HEIGHT, TerminalPanel};
 
 impl TerminalPanel {
-    /// Sends committed text to the shell and brings its prompt back into view.
     fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.composing = None;
         if self.search.is_some() {
@@ -100,7 +95,6 @@ impl EntityInputHandler for TerminalPanel {
         cx.notify();
     }
 
-    /// Where the input method puts its list of candidates: just under the cursor.
     fn bounds_for_range(
         &mut self,
         _range: Range<usize>,

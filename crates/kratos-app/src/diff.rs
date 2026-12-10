@@ -1,7 +1,3 @@
-//! An edit's diff: each changed stretch of the file with a few lines around it, the old and new line numbers, removed
-//! lines over a red wash and added ones over a green wash, and, where a line was changed rather than replaced, the
-//! changed part picked out more strongly.
-
 use std::{borrow::Cow, ops::Range, rc::Rc};
 
 use gpui::prelude::FluentBuilder as _;
@@ -18,17 +14,14 @@ use crate::{
 
 const NUMBER_WIDTH: f32 = 38.;
 const SIGN_WIDTH: f32 = 18.;
-/// The gutter: the edge bar, two columns of numbers and the sign.
 const GUTTER: f32 = 2. + NUMBER_WIDTH * 2. + SIGN_WIDTH;
 
-/// The edit to one file. Borrowed for the sample built into the app, owned for one read from git.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Diff {
     pub(crate) path: Cow<'static, str>,
     pub(crate) hunks: Cow<'static, [Hunk]>,
 }
 
-/// One changed stretch of the file, starting at these line numbers in the old file and the new one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Hunk {
     pub(crate) old_start: u32,
@@ -44,7 +37,6 @@ pub(crate) enum Line {
 }
 
 impl Diff {
-    /// Lines added and lines removed.
     pub(crate) fn counts(&self) -> (usize, usize) {
         let lines = || self.hunks.iter().flat_map(|hunk| hunk.lines.iter());
         (
@@ -57,7 +49,6 @@ impl Diff {
         )
     }
 
-    /// The line of the new file where the first change is, to open an editor at.
     pub(crate) fn first_change(&self) -> u32 {
         let Some(hunk) = self.hunks.first() else {
             return 1;
@@ -72,7 +63,6 @@ impl Diff {
 }
 
 impl Hunk {
-    /// How many lines of the old file the hunk covers.
     fn old_length(&self) -> u32 {
         self.lines
             .iter()
@@ -87,7 +77,6 @@ impl Hunk {
             .count() as u32
     }
 
-    /// The hunk as a patch of the file at `path` that `git apply` reads.
     pub(crate) fn patch(&self, path: &str) -> String {
         let mut patch = format!(
             "--- a/{path}\n+++ b/{path}\n@@ -{},{} +{},{} @@\n",
@@ -111,7 +100,6 @@ impl Hunk {
 }
 
 impl Diff {
-    /// A new file, every line of `text` added.
     pub(crate) fn added_file(path: &str, text: &str) -> Self {
         let lines: Vec<Line> = text
             .lines()
@@ -133,8 +121,6 @@ impl Diff {
     }
 }
 
-/// The part of `old` that became a different part of `new`: what is left once the start and end they share are taken
-/// off. Ranges are byte offsets on character boundaries.
 fn changed(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
     let start: usize = old
         .chars()
@@ -152,8 +138,6 @@ fn changed(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
     (start..old.len() - end, start..new.len() - end)
 }
 
-/// For each line of a hunk, the part to pick out: a removed line followed by as many added ones is a change, and the
-/// lines pair up in order.
 fn emphasis(lines: &[Line]) -> Vec<Option<Range<usize>>> {
     let mut marks = vec![None; lines.len()];
     let mut index = 0;
@@ -177,12 +161,10 @@ fn emphasis(lines: &[Line]) -> Vec<Option<Range<usize>>> {
     marks
 }
 
-/// How many lines at the start of `lines` match.
 fn run(lines: &[Line], matches: impl Fn(&Line) -> bool) -> usize {
     lines.iter().take_while(|line| matches(line)).count()
 }
 
-/// How a changed line is drawn: its wash, its strong wash for the changed part, its edge bar and its sign.
 struct Look {
     wash: Rgba,
     strong: Rgba,
@@ -208,19 +190,14 @@ fn look(line: &Line) -> Option<Look> {
     }
 }
 
-/// Putting back the hunk at an index.
 pub(crate) type UndoHunk = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-/// What a diff the user can act on does: a click on a new line's number picks it for the chat, and each hunk can be
-/// undone when `undo` is given.
 pub(crate) struct Hooks {
     pub(crate) picked: Option<(u32, u32)>,
     pub(crate) pick: PickLine,
     pub(crate) undo: Option<UndoHunk>,
 }
 
-/// Every hunk, with a note of how many lines are skipped between them. With `hooks` lines can be picked, and a band
-/// over each hunk offers to undo it.
 pub(crate) fn body(diff: &Diff, style: &CodeStyle, hooks: Option<&Hooks>) -> Columns {
     let mut columns = Columns::new(style);
     let mut next_old = None;
@@ -247,7 +224,6 @@ pub(crate) fn body(diff: &Diff, style: &CodeStyle, hooks: Option<&Hooks>) -> Col
     columns
 }
 
-/// The band between hunks, faint across the whole line.
 fn band(style: &CodeStyle) -> Div {
     div()
         .h(px(30.))
@@ -260,7 +236,6 @@ fn band(style: &CodeStyle) -> Div {
         .text_color(style.line_number)
 }
 
-/// How many unchanged lines lie before a hunk, if any.
 fn note(skipped: Option<u32>, style: &CodeStyle) -> Div {
     band(style)
         .pl(px(4.))
@@ -269,7 +244,6 @@ fn note(skipped: Option<u32>, style: &CodeStyle) -> Div {
         .children(skipped.map(|lines| format!("{lines} unchanged lines")))
 }
 
-/// The gutter's part of the band over hunk `index`, with the button that puts it back.
 fn undo_band(index: usize, undo: &UndoHunk, style: &CodeStyle) -> Div {
     let undo = undo.clone();
     band(style).w(px(GUTTER)).pl(px(8.)).child(
@@ -309,7 +283,6 @@ fn rows(mut columns: Columns, hunk: &Hunk, style: &CodeStyle, hooks: Option<&Hoo
     columns
 }
 
-/// A line of the new file the user can pick for the chat, washed while it is picked.
 fn pickable(gutter: Div, code: Div, number: u32, hooks: &Hooks) -> (Div, Div) {
     let pick = hooks.pick.clone();
     let wash = hooks
@@ -327,8 +300,6 @@ fn pickable(gutter: Div, code: Div, number: u32, hooks: &Hooks) -> (Div, Div) {
     )
 }
 
-/// One line of the diff: its gutter part (edge bar, old and new numbers, sign) and its code part, both over the line's
-/// wash.
 fn row(
     line: &Line,
     numbers: (Option<u32>, Option<u32>),
@@ -389,7 +360,6 @@ pub(crate) fn line_number(number: Option<u32>, style: &CodeStyle) -> Div {
         .children(number.map(|number| number.to_string()))
 }
 
-/// The counts as the panel and the edit's row show them: added in green, removed in red.
 pub(crate) fn counts(diff: &Diff) -> Div {
     let (added, removed) = diff.counts();
     div()
@@ -405,8 +375,6 @@ pub(crate) fn counts(diff: &Diff) -> Div {
         )
 }
 
-/// Reads a unified diff of any number of files, as `git diff` and `gh pr diff` write it. A file git calls binary has
-/// no hunks.
 pub(crate) fn parse(text: &str) -> Vec<Diff> {
     let mut reading = Reading::default();
     for line in text.lines() {
@@ -421,7 +389,6 @@ pub(crate) fn parse(text: &str) -> Vec<Diff> {
     reading.finish()
 }
 
-/// A diff part way through being read: the files done, and the file and hunk under way.
 #[derive(Default)]
 struct Reading {
     done: Vec<Diff>,
@@ -431,7 +398,6 @@ struct Reading {
 }
 
 impl Reading {
-    /// Starts the file a `diff --git a/old b/new` line names, under its new name.
     fn file(&mut self, names: &str) {
         self.end_file();
         self.path = names.rsplit_once(" b/").map(|(_, new)| new.to_owned());
@@ -442,7 +408,6 @@ impl Reading {
         self.hunk = starts(header).map(|(old, new)| (old, new, Vec::new()));
     }
 
-    /// A line of the hunk under way. Before the first hunk the lines are the file's header, and they are skipped.
     fn line(&mut self, line: &str) {
         let Some((_, _, lines)) = &mut self.hunk else {
             return;
@@ -484,7 +449,6 @@ impl Reading {
     }
 }
 
-/// The first old and new line numbers of a hunk, from its `@@ -old[,count] +new[,count] @@` header.
 fn starts(header: &str) -> Option<(u32, u32)> {
     let mut specs = header.split(' ').skip(1);
     let first = |spec: &str| spec.split(',').next()?.parse().ok();
@@ -505,7 +469,6 @@ const fn added(text: &'static str) -> Line {
     Line::Added(Cow::Borrowed(text))
 }
 
-/// The sample edit until the engine reports real ones.
 pub(crate) const SAMPLE: Diff = Diff {
     path: Cow::Borrowed("crates/kratos-app/src/sidebar.rs"),
     hunks: Cow::Borrowed(&[

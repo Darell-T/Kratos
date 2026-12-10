@@ -1,5 +1,3 @@
-//! A thread: your messages and the agent's turns so far, and the reply capsule at the bottom.
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -20,10 +18,8 @@ use crate::{
 const WIDTH: f32 = 720.;
 const BUBBLE_WIDTH: f32 = 520.;
 const BUBBLE_RADIUS: f32 = 16.;
-/// The longest a thread's title gets before it is cut short.
 const TITLE_LENGTH: usize = 40;
 
-/// A thread's title, from its first message: the first line, cut short at a word if it runs long.
 pub(crate) fn title_from(message: &str) -> SharedString {
     let line = message.lines().next().unwrap_or_default().trim();
     if line.chars().count() <= TITLE_LENGTH {
@@ -94,8 +90,6 @@ pub(crate) fn thread(
         )
 }
 
-/// One of your messages, in a glass bubble on the right, with the files sent along with it above it, and copy and
-/// edit under it while the pointer is over it.
 fn bubble(
     text: SharedString,
     files: &[SharedString],

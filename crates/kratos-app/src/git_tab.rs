@@ -1,7 +1,3 @@
-//! The code sheet's Changes tab: the branch, the changed files with their counts, a message box that commits the
-//! files ticked, pushing and opening a pull request, and the latest commits. It reads git again every few seconds
-//! while it shows, and a file picked opens its diff in the sheet.
-
 use std::{collections::HashSet, path::PathBuf, time::Duration};
 
 use gpui::prelude::FluentBuilder as _;
@@ -28,17 +24,13 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
-/// How often git is read again while the tab shows.
 const WATCH_EVERY: Duration = Duration::from_secs(3);
 
 pub(crate) struct GitTab {
     project: PathBuf,
     scope: Scope,
     read: Reading,
-    /// The files the user ticked or unticked. Files git tracks start ticked and new ones start unticked, so a commit
-    /// never sweeps up a stray file the user didn't mean to add.
     flipped: HashSet<String>,
-    /// The file whose diff the sheet shows.
     selected: Option<String>,
     message: Entity<TextareaState>,
     doing: Option<Doing>,
@@ -62,16 +54,12 @@ enum Doing {
     CreatePr,
 }
 
-/// How the last thing the user asked for went.
 enum Said {
     Done(SharedString),
     Failed(SharedString),
-    /// A pull request opened, at this address.
     Opened(SharedString),
 }
 
-/// A diff for the sheet to show: the one the user `Open`ed, or the one it shows `Changed` on disk, or `Gone` once the
-/// file has no changes left. `undoable` says each stretch of it can be put back.
 pub(crate) enum GitEvent {
     Open { diff: Diff, undoable: bool },
     Changed { diff: Diff, undoable: bool },
@@ -104,7 +92,6 @@ impl GitTab {
         }
     }
 
-    /// How many files differ from the last commit, once git has answered.
     pub(crate) fn count(&self) -> Option<usize> {
         match &self.read {
             Reading::Read(snapshot) => Some(snapshot.status.files.len()),
@@ -112,7 +99,6 @@ impl GitTab {
         }
     }
 
-    /// Reads git now and every few seconds while `wanted`, and stops when it is not.
     pub(crate) fn watch(&mut self, wanted: bool, cx: &mut Context<Self>) {
         if !wanted {
             self.watching = None;
@@ -124,7 +110,6 @@ impl GitTab {
         self.watching = Some(cx.spawn(async move |tab, cx| {
             loop {
                 let read = tab.update(cx, |tab, cx| {
-                    // A slow repository is still being read; asking again would only start over.
                     if tab.reading.is_none() {
                         tab.refresh(cx);
                     }
@@ -180,8 +165,6 @@ impl GitTab {
         cx.notify();
     }
 
-    /// The diff of `path` in the scope shown, and whether its stretches can be undone one at a time: only changes not
-    /// yet committed to a file the last commit has.
     fn diff_of(&self, path: &str) -> Option<(Diff, bool)> {
         let Reading::Read(snapshot) = &self.read else {
             return None;
@@ -221,7 +204,6 @@ impl GitTab {
         (file.change != Change::Untracked) != self.flipped.contains(&file.path)
     }
 
-    /// The files a commit takes: every changed file ticked, and where a renamed one came from.
     fn chosen(&self, snapshot: &Snapshot) -> Vec<String> {
         snapshot
             .status
@@ -276,7 +258,6 @@ impl GitTab {
         .detach();
     }
 
-    /// Puts stretch `hunk` of `diff` back the way the last commit has it.
     pub(crate) fn undo(&mut self, diff: Diff, hunk: usize, cx: &mut Context<Self>) {
         if self.doing.is_some() || self.undoing {
             return;
@@ -298,7 +279,6 @@ impl GitTab {
     }
 }
 
-/// What the user asked git or gh to do, with what it needs, sent off the window's thread.
 struct Job {
     doing: Doing,
     folder: PathBuf,
@@ -324,7 +304,6 @@ impl Job {
         done.unwrap_or_else(|error| Said::Failed(why(&error).into()))
     }
 
-    /// Pushes what GitHub doesn't have yet, then opens the pull request.
     fn open_pull(&self) -> Result<Said, CommandError> {
         if self.branch.upstream.is_none() || self.branch.ahead > 0 {
             git::push(&self.folder, &self.branch)?;
@@ -333,7 +312,6 @@ impl Job {
     }
 }
 
-/// A git or gh refusal as one plain sentence.
 fn why(error: &CommandError) -> String {
     if error
         .to_string()
@@ -370,7 +348,6 @@ impl Render for GitTab {
 }
 
 impl GitTab {
-    /// The branch, how far it is from its upstream, the button that reads git again, and the scope switch.
     fn top(&self, cx: &mut Context<Self>) -> Div {
         let branch = match &self.read {
             Reading::Read(snapshot) => Some(&snapshot.status.branch),
@@ -451,7 +428,6 @@ impl GitTab {
             .child(option(Scope::Branch, "Branch"))
     }
 
-    /// The changed files.
     fn rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let snapshot = match &self.read {
             Reading::Loading => return vec![note("Reading git…").into_any_element()],
@@ -471,7 +447,6 @@ impl GitTab {
         rows
     }
 
-    /// What the files are: changes not committed yet, or the branch's since it left its base.
     fn heading(&self, snapshot: &Snapshot) -> Div {
         let count = snapshot.diffs.len();
         let text: SharedString = match (self.scope, &snapshot.base) {
@@ -524,7 +499,6 @@ impl GitTab {
             .into_any_element()
     }
 
-    /// The message box and Commit, Push and Create PR, as far as each makes sense, and how the last one went.
     fn actions(&self, cx: &mut Context<Self>) -> Option<Div> {
         let Reading::Read(snapshot) = &self.read else {
             return None;
@@ -588,7 +562,6 @@ impl GitTab {
     }
 }
 
-/// Whether `branch` is one a pull request could come from: a branch other than the one changes are compared with.
 fn feature_branch(branch: &Branch, base: Option<&str>) -> bool {
     match (&branch.head, base) {
         (Head::Branch(name), Some(base)) => base.rsplit('/').next() != Some(name.as_str()),

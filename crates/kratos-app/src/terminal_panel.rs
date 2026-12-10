@@ -1,6 +1,3 @@
-//! The terminal panel: a pane of glass at the right of the window with a tab per shell, a menu of the shells
-//! installed here, and the shell's grid drawn cell by cell in the user's terminal font and colors.
-
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -45,27 +42,20 @@ const HEADER: f32 = 40.;
 const RADIUS: f32 = 14.;
 const FONT_SIZE: f32 = 13.;
 const LINE_HEIGHT: f32 = 18.;
-/// Room between the panel's edge and the grid.
 const INSET: f32 = 12.;
-/// The panel's height at first when it shares the column with the code sheet, and the least it can be dragged to.
 pub(crate) const HEIGHT: f32 = 300.;
 pub(crate) const LOWEST: f32 = 140.;
-/// The terminal's width when it opens on its own, without the code sheet above it, and the narrowest it goes.
 pub(crate) const WIDTH: f32 = 560.;
 pub(crate) const NARROWEST: f32 = 360.;
 
-/// What the panel asks of the window.
 pub(crate) enum TerminalEvent {
-    /// The last shell exited or was closed, so the panel has nothing to show.
     Empty,
-    /// Ctrl+click on a project file's path, which opens in the code sheet.
     Open {
         path: SharedString,
         line: Option<u32>,
     },
 }
 
-/// One tab: its shell, the running session, and the task that hears the session's events.
 struct Tab {
     id: u32,
     shell: &'static str,
@@ -75,7 +65,6 @@ struct Tab {
 
 pub(crate) struct TerminalPanel {
     shells: Vec<ShellKind>,
-    /// The shell the panel starts when it opens with none running.
     default: usize,
     tabs: Vec<Tab>,
     active: usize,
@@ -84,17 +73,12 @@ pub(crate) struct TerminalPanel {
     font: Font,
     ansi: [Hsla; 16],
     focus: FocusHandle,
-    /// Whether the menu of shells is open, and why the last shell could not start, if it could not.
     menu: bool,
     failed: Option<SharedString>,
-    /// Where the grid sat and how big a cell was when last drawn, to turn the pointer's place into a cell.
     grid: Rc<Cell<Bounds<Pixels>>>,
     cell: Rc<Cell<f32>>,
-    /// Scrolling that has not yet added up to a whole line.
     scrolled: f32,
-    /// What an input method is composing, drawn at the cursor until it is committed to the shell.
     composing: Option<SharedString>,
-    /// The link under the pointer while Ctrl is held, underlined so the user sees Ctrl+click will open it.
     link: Option<Match>,
     search: Option<Search>,
 }
@@ -130,7 +114,6 @@ impl TerminalPanel {
         }
     }
 
-    /// Opens the panel: starts the first shell if none is running, and puts the keyboard in the grid.
     pub(crate) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.is_empty()
             && let Some(shell) = self.shells.get(self.default).cloned()
@@ -140,7 +123,6 @@ impl TerminalPanel {
         self.focus.focus(window, cx);
     }
 
-    /// The names of the shells found on this machine, in the order the menu lists them.
     pub(crate) fn shell_names(&self) -> Vec<&'static str> {
         self.shells.iter().map(|shell| shell.name).collect()
     }
@@ -149,7 +131,6 @@ impl TerminalPanel {
         self.default
     }
 
-    /// Draws the shells in `style`'s terminal font and colors from the next frame.
     pub(crate) fn set_style(&mut self, style: &CodeStyle) {
         self.font = font(style.terminal_font.clone());
         self.ansi = style.ansi;
@@ -161,7 +142,6 @@ impl TerminalPanel {
         }
     }
 
-    /// Sets the folder new shells start in. Shells already running stay where they are.
     pub(crate) fn set_folder(&mut self, folder: PathBuf) {
         self.folder = folder;
     }
@@ -185,7 +165,6 @@ impl TerminalPanel {
         self.next_id += 1;
         let listen = cx.spawn(async move |panel, cx| {
             while let Ok(first) = events.recv().await {
-                // Output arrives in bursts; handling a burst at once draws it once.
                 let mut burst = vec![first];
                 while let Ok(more) = events.try_recv() {
                     burst.push(more);
@@ -295,7 +274,6 @@ impl TerminalPanel {
         cx.notify();
     }
 
-    /// The cell under `position`, and which half of it.
     fn cell_at(&self, position: Point<Pixels>, display_offset: usize) -> (GridPoint, Side) {
         let grid = self.grid.get();
         let width = self.cell.get();
@@ -358,7 +336,6 @@ impl TerminalPanel {
         }
     }
 
-    /// A right click copies what is selected, or pastes when nothing is, as Windows Terminal does.
     fn right_click(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.session() else {
             return;
@@ -391,7 +368,6 @@ impl TerminalPanel {
         self.scrolled -= lines as f32;
         let session = session.borrow();
         let mode = *session.term.lock().mode();
-        // A full-screen program such as less or vim scrolls by the arrow keys instead of the history.
         if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
             let arrow: &[u8] = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
                 (true, true) => b"\x1bOA",
@@ -508,7 +484,6 @@ impl TerminalPanel {
             .child(self.new_tab(cx))
     }
 
-    /// The + button, which opens the menu of shells.
     fn new_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let default = self.default;
         let items = self.shells.iter().enumerate().map(|(index, shell)| {
@@ -563,7 +538,6 @@ impl TerminalPanel {
             })
     }
 
-    /// No shell running: the shells to start, and why the last one failed if it did.
     fn empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex_1()
@@ -609,7 +583,6 @@ impl TerminalPanel {
             )
     }
 
-    /// The shell's grid, which takes the keyboard when clicked.
     fn grid(
         &self,
         session: Rc<RefCell<Session>>,
@@ -666,7 +639,6 @@ impl TerminalPanel {
     }
 }
 
-/// Draws a session's grid into the bounds the layout gave it.
 #[derive(Clone)]
 struct Painter {
     session: Rc<RefCell<Session>>,
@@ -677,11 +649,9 @@ struct Painter {
     cell: Rc<Cell<f32>>,
     composing: Option<SharedString>,
     link: Option<Match>,
-    /// The search's matches in view, the one it stopped on first.
     found: Vec<Match>,
 }
 
-/// A stretch of one row whose cells look alike, drawn as one piece of text.
 struct Stretch {
     column: usize,
     text: String,
@@ -689,12 +659,10 @@ struct Stretch {
     fg: Hsla,
     bg: Option<Hsla>,
     flags: Flags,
-    /// A wide character fills two cells, so nothing joins its stretch.
     wide: bool,
 }
 
 impl Painter {
-    /// Fits the shell to the bounds: as many whole cells as fit. Gives back a cell's width.
     fn fit(&self, bounds: Bounds<Pixels>, window: &mut Window) -> Pixels {
         let text = window.text_system();
         let id = text.resolve_font(&self.font);
@@ -856,7 +824,6 @@ impl Painter {
         }
     }
 
-    /// Draws `text` in its color and look, one cell per character from `at`.
     fn text(
         &self,
         text: &str,
@@ -898,13 +865,11 @@ impl Painter {
             &[run],
             Some(width),
         );
-        // Painting fails only if the glyph atlas is lost, and the next frame paints again.
         shaped
             .paint(at, px(LINE_HEIGHT), TextAlign::Left, None, window, cx)
             .ok();
     }
 
-    /// The color a cell takes when it is selected or the search found it, if it is either.
     fn lit(&self, point: GridPoint, selection: Option<SelectionRange>) -> Option<Hsla> {
         if selection.is_some_and(|range| range.contains(point)) {
             return Some(theme::with_alpha(theme::text(), 0.25).into());
@@ -914,8 +879,6 @@ impl Painter {
         Some(theme::with_alpha(theme::accent(), alpha).into())
     }
 
-    /// Draws what an input method is composing over the cursor, underlined, at its natural width, since its
-    /// characters may be wide.
     fn compose(&self, text: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
         let color: Hsla = theme::text().into();
         let run = TextRun {

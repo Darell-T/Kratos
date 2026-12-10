@@ -1,9 +1,3 @@
-//! One pull request in its own tab, laid out like GitHub's: its title, state and whether it can merge (checks, review,
-//! conflicts), then four tabbed sections straight on the panel: the conversation, the commits by
-//! day, the checks, and the changed files beside the picked file's diff, for the whole pull request or one commit. It
-//! reads the pull request through gh off the window's thread, and reads a diff only once it is shown. Under the
-//! conversation the user can comment, approve, or ask for changes, and an open pull request has a merge button.
-
 mod act;
 mod chat;
 mod files;
@@ -39,10 +33,8 @@ use crate::{
     theme,
 };
 
-/// The height of the sheet's tab bar, and of the bars under it in Files changed.
 const BAR: f32 = 46.;
 
-/// Something read through gh: under way, failed with gh's reason, or read.
 enum Reading<T> {
     Loading,
     Failed(SharedString),
@@ -81,32 +73,23 @@ impl Section {
 
 pub(crate) struct PullPage {
     folder: PathBuf,
-    /// As the list read it until the page's own read lands, so the header shows at once.
     pull: PullRequest,
     details: Reading<Details>,
-    /// Who gh is signed in as, whose messages sit on the right of the conversation.
     viewer: Option<String>,
-    /// The diffs read so far: the whole pull request's under no commit, and each commit's under its hash.
     diffs: HashMap<Option<String>, Reading<Vec<Diff>>>,
     section: Section,
-    /// The commit whose own changes Files changed shows, by its place among the commits; none shows them all.
     commit: Option<usize>,
-    /// The file in Files changed whose diff shows, by its place in the diff shown.
     picked: usize,
     style: CodeStyle,
     scroll: ScrollHandle,
     diff_scroll: motion::Glide,
-    /// What a code block's copy button does in the conversation.
     copy: OnAct,
-    /// The reply being written under the conversation.
     reply: Entity<TextareaState>,
     _reply_changed: Subscription,
     sending: act::Sending,
     merge_menu: bool,
-    /// The comment whose bin was clicked once, which a second click deletes.
     confirm_delete: Option<String>,
     send_work: Option<Task<()>>,
-    /// The reads under way. A newer one replaces each, so a stale answer never lands.
     work: Option<Task<()>>,
     diff_work: HashMap<Option<String>, Task<()>>,
 }
@@ -126,8 +109,6 @@ impl PullPage {
             state.set_editor_style(composer::editor_style());
             state
         });
-        // The buttons under the box wake once there is something to send, and the box swaps between its stand-in and
-        // the real field as focus comes and goes.
         let reply_changed = cx.subscribe(&reply, |_, _, event: &InputEvent, cx| {
             if matches!(
                 event,
@@ -179,8 +160,6 @@ impl PullPage {
         self.style = style.clone();
     }
 
-    /// Reads the pull request again, and the diff on screen; the other diffs are read again when next shown. What is on
-    /// screen stays until the answer lands.
     fn load(&mut self, cx: &mut Context<Self>) {
         if let Reading::Failed(_) = self.details {
             self.details = Reading::Loading;
@@ -212,7 +191,6 @@ impl PullPage {
         cx.notify();
     }
 
-    /// The hash of the commit Files changed shows alone, if it shows one.
     fn shown_sha(&self) -> Option<String> {
         let Reading::Read(details) = &self.details else {
             return None;
@@ -249,7 +227,6 @@ impl PullPage {
         self.diff_work.insert(entry, task);
     }
 
-    /// Reads the diff Files changed shows unless it was read or is being read.
     fn need_diff(&mut self, cx: &mut Context<Self>) {
         let sha = self.shown_sha();
         if !self.diffs.contains_key(&sha) {
@@ -265,7 +242,6 @@ impl PullPage {
         cx.notify();
     }
 
-    /// Shows the changes of the commit at `commit` among the commits in Files changed, or every change for none.
     fn inspect(&mut self, commit: Option<usize>, cx: &mut Context<Self>) {
         self.commit = commit;
         self.section = Section::Files;
@@ -344,8 +320,6 @@ impl PullPage {
             .children(self.standing(cx))
     }
 
-    /// Whether an open pull request can merge: its checks, its review, and whether it conflicts with its base, with
-    /// the merge button at the end.
     fn standing(&self, cx: &mut Context<Self>) -> Option<Div> {
         let pull = &self.pull;
         if pull.state != State::Open {
@@ -427,7 +401,6 @@ impl PullPage {
             .child(size(&self.pull))
     }
 
-    /// The tabs and the section chosen, straight on the main panel.
     fn sheet(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex_1()
@@ -518,7 +491,6 @@ impl Render for PullPage {
     }
 }
 
-/// The title with its number after it in a lighter color, as one text so a long title wraps under itself.
 fn title(pull: &PullRequest) -> StyledText {
     let text = format!("{} #{}", pull.title, pull.number);
     let number = pull.title.len() + 1..text.len();
@@ -532,7 +504,6 @@ fn title(pull: &PullRequest) -> StyledText {
     )])
 }
 
-/// The pull request's state as GitHub shows it beside the title: its mark and name on a wash of its color.
 fn state_chip(pull: &PullRequest) -> Div {
     let (icon, color) = state_mark(pull);
     let name = match pull.state {
@@ -567,7 +538,6 @@ fn branch(name: &str) -> Div {
         .child(name.to_owned())
 }
 
-/// How long ago `stamp` was, as a sentence ends: `just now`, `5m ago`.
 pub(crate) fn since(stamp: &str, now: i64) -> String {
     match ago(stamp, now).as_str() {
         "" => String::new(),
@@ -628,7 +598,6 @@ fn conflicts_fact(conflicts: Conflicts, base: &str) -> Div {
     }
 }
 
-/// The commits under a heading for each day they were made, oldest first as GitHub lists them.
 fn commits(commits: &[Commit], now: i64, cx: &mut Context<PullPage>) -> Div {
     let date = |commit: &Commit| local_day(&commit.when, &Local);
     let mut first = 0;
@@ -663,7 +632,6 @@ fn commits(commits: &[Commit], now: i64, cx: &mut Context<PullPage>) -> Div {
         .children(days)
 }
 
-/// A commit, which shows its own changes in Files changed when clicked. Its short hash copies the whole one.
 fn commit_row(
     commit: &Commit,
     index: usize,
@@ -730,7 +698,6 @@ fn commit_row(
         )
 }
 
-/// A block inside the sheet: a faint fill and rim, not another pane of glass.
 fn card() -> Div {
     div()
         .flex()
@@ -742,15 +709,12 @@ fn card() -> Div {
         .overflow_hidden()
 }
 
-/// The day a GitHub time falls on in `zone`. GitHub writes UTC, so an evening commit west of Greenwich would otherwise
-/// land under the next day.
 fn local_day<Zone: TimeZone>(stamp: &str, zone: &Zone) -> Option<NaiveDate> {
     DateTime::parse_from_rfc3339(stamp)
         .ok()
         .map(|time| time.with_timezone(zone).date_naive())
 }
 
-/// A GitHub time's day in `zone` the way a heading says it, such as `Nov 28, 2026`.
 fn day_name<Zone: TimeZone>(stamp: &str, zone: &Zone) -> String {
     local_day(stamp, zone).map_or_else(
         || stamp.to_owned(),
@@ -758,7 +722,6 @@ fn day_name<Zone: TimeZone>(stamp: &str, zone: &Zone) -> String {
     )
 }
 
-/// The checks, the failed ones first, then the running ones.
 fn checks(checks: &[Check]) -> Div {
     if checks.is_empty() {
         return notice("No checks ran on this pull request.");

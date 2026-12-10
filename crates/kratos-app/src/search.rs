@@ -1,41 +1,29 @@
-//! Searching the project: files whose path holds the query, and lines of code that hold it, without regard to case.
-//! The walk skips what the file tree skips, and stops at fixed limits so a large project answers quickly.
-
 use std::{fs, ops::Range, path::Path};
 
 use gpui::SharedString;
 
 use crate::tree;
 
-/// The most files looked at, matching names shown, and matching lines shown.
 const MOST_FILES: usize = 20_000;
 const MOST_NAMES: usize = 50;
 const MOST_LINES: usize = 200;
-/// Files larger than this are not searched for code.
 const LARGEST_FILE: u64 = 1024 * 1024;
-/// How much of a long line is kept around a match.
 const LONGEST_LINE: usize = 200;
 
-/// What a search found.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Results {
-    /// Paths from the project's root, with `/` between parts.
     pub(crate) files: Vec<SharedString>,
     pub(crate) lines: Vec<Hit>,
 }
 
-/// One line of code that holds the query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Hit {
     pub(crate) path: SharedString,
-    /// Counted from one.
     pub(crate) line: u32,
     pub(crate) text: SharedString,
-    /// Where the query is in `text`.
     pub(crate) range: Range<usize>,
 }
 
-/// Searches the project at `root` for `query`. An empty query finds nothing.
 pub(crate) fn search(root: &Path, query: &str) -> Results {
     let query = query.trim();
     if query.is_empty() {
@@ -54,8 +42,6 @@ pub(crate) fn search(root: &Path, query: &str) -> Results {
     results
 }
 
-/// Every file under `root` the tree would show, as paths from the root: each folder's files by name, then its
-/// folders' files.
 pub(crate) fn walk(root: &Path) -> Vec<String> {
     let mut files = Vec::new();
     let mut folders = vec![String::new()];
@@ -73,7 +59,6 @@ pub(crate) fn walk(root: &Path) -> Vec<String> {
                 files.push(path);
             }
         }
-        // Reversed onto the stack, so the first folder comes off it first.
         folders.extend(inner.into_iter().rev());
         if files.len() >= MOST_FILES {
             break;
@@ -82,7 +67,6 @@ pub(crate) fn walk(root: &Path) -> Vec<String> {
     files
 }
 
-/// Adds the lines of `path` that hold `needle` to `hits`, up to the limit. Files too large or not text are skipped.
 fn search_file(root: &Path, path: &str, needle: &str, hits: &mut Vec<Hit>) {
     let full = root.join(path);
     if fs::metadata(&full).map_or(true, |meta| meta.len() > LARGEST_FILE) {
@@ -107,13 +91,11 @@ fn search_file(root: &Path, path: &str, needle: &str, hits: &mut Vec<Hit>) {
     }
 }
 
-/// Where `needle` (already lowercase) first appears in `line` without regard to case, as byte offsets into `line`.
 fn find(line: &str, needle: &str) -> Option<Range<usize>> {
     line.char_indices()
         .find_map(|(start, _)| match_at(line, start, needle).map(|end| start..end))
 }
 
-/// Where a match of `needle` starting at `start` in `line` ends, if there is one.
 fn match_at(line: &str, start: usize, needle: &str) -> Option<usize> {
     let mut wanted = needle.chars().peekable();
     for (offset, char) in line[start..].char_indices() {
@@ -129,7 +111,6 @@ fn match_at(line: &str, start: usize, needle: &str) -> Option<usize> {
     None
 }
 
-/// The line without its leading space, cut to `LONGEST_LINE` around the match, and where the match is in it.
 fn around(line: &str, found: Range<usize>) -> (String, Range<usize>) {
     let trimmed = line.trim_start();
     let cut = line.len() - trimmed.len();
@@ -142,7 +123,6 @@ fn around(line: &str, found: Range<usize>) -> (String, Range<usize>) {
     (text, range)
 }
 
-/// The nearest character boundary at or before `index`.
 fn floor(text: &str, index: usize) -> usize {
     (0..=index.min(text.len()))
         .rev()
@@ -173,6 +153,23 @@ mod tests {
             fs::write(path, text).unwrap();
         }
         root
+    }
+
+    #[test]
+    fn the_walk_lists_a_folders_files_before_the_files_in_its_folders() {
+        let root = project("walk");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/guide.md"), "Read me.\n").unwrap();
+        assert_eq!(
+            walk(&root),
+            [
+                "README.md",
+                "docs/guide.md",
+                "src/shell.rs",
+                "src/sidebar.rs"
+            ]
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

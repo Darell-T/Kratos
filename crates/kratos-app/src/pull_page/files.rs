@@ -1,6 +1,3 @@
-//! Files changed, laid out like the code sheet: the changed files as a tree on the left and the picked file's diff on
-//! the right, for the whole pull request or for one commit. A bar over them steps through the commits one at a time.
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -20,7 +17,6 @@ use crate::{
 const TREE_WIDTH: f32 = 300.;
 const ROW: f32 = 26.;
 
-/// A line of the file tree: a folder, or a file by its place among the diffs.
 #[derive(Debug, PartialEq, Eq)]
 enum TreeRow<'a> {
     Folder(&'a str),
@@ -31,12 +27,10 @@ fn folder_and_name(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 
-/// Puts the diffs in the order the tree lists them: by folder, then by name, files outside any folder first.
 pub(super) fn in_tree_order(diffs: &mut [Diff]) {
     diffs.sort_by(|one, other| folder_and_name(&one.path).cmp(&folder_and_name(&other.path)));
 }
 
-/// The files under a line for each folder, for diffs already in tree order.
 fn tree(diffs: &[Diff]) -> Vec<TreeRow<'_>> {
     let mut rows = Vec::new();
     let mut last = None;
@@ -51,8 +45,6 @@ fn tree(diffs: &[Diff]) -> Vec<TreeRow<'_>> {
     rows
 }
 
-/// Where stepping back and forward from `commit` goes among `commits` commits: none means every change, and a step
-/// past the ends goes nowhere.
 fn steps(commit: Option<usize>, commits: usize) -> (Option<Option<usize>>, Option<Option<usize>>) {
     match commit {
         None => (None, (commits > 0).then_some(Some(0))),
@@ -76,7 +68,6 @@ impl PullPage {
             .into_any_element()
     }
 
-    /// Which changes show, with buttons to step to the commit before or after, and back to every change.
     fn scope_bar(&self, details: &Details, cx: &mut Context<Self>) -> Div {
         let commits = details.commits.len();
         let (back, forward) = steps(self.commit, commits);
@@ -156,7 +147,6 @@ impl PullPage {
         shown.p(px(20.)).into_any_element()
     }
 
-    /// The picked file's name and counts over its diff, on the code's own background as in the code sheet.
     fn diff(&self, diff: &Diff) -> Div {
         let (folder, name) = folder_and_name(&diff.path);
         let body = if diff.hunks.is_empty() {
@@ -210,7 +200,6 @@ impl PullPage {
     }
 }
 
-/// A button that steps to another commit, or to every change, faint when there is nowhere to go.
 fn step(
     id: &'static str,
     icon: Icon,
@@ -295,7 +284,6 @@ fn line(color: gpui::Rgba) -> Div {
         .text_color(color)
 }
 
-/// A name that ends short of the row's end rather than running past it.
 fn name(text: &str) -> Div {
     div()
         .flex_1()

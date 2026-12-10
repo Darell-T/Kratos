@@ -1,8 +1,3 @@
-//! How hard a model thinks, and the meter that picks it: a track of dithered dots that thicken and change color as
-//! the effort rises, with a pixel brain for a thumb. Max lights the brain's lobes each in its own color. The two
-//! ultra levels past Max, offered only on Claude and OpenAI models, fire sparks through the brain and the track, and
-//! Ultracode fans out a hand of three brains that take turns.
-
 use std::time::Instant;
 
 use gpui::{Bounds, Hsla, Pixels, Point, Rgba, Window, fill, point, px, rgb, size};
@@ -12,24 +7,16 @@ use crate::{
     theme,
 };
 
-/// The meter's height, which the brain thumb fills.
 pub(crate) const METER_HEIGHT: f32 = 28.;
-/// The track's ink is laid in dots this many pixels square, as fine as the wallpaper's dither.
 const DOT: f32 = 2.;
 const TRACK: f32 = 14.;
-/// One cell of the brain's bitmap, in pixels.
 const CELL: f32 = 1.4;
-/// How far the track's ends sit in from the meter's, so the thumb stays on the meter at Low and at the last level.
 const PAD: f32 = 16.;
-/// The space on the meter between Max and the ultra levels, which are not more of the same.
 const ULTRA_GAP: f32 = 0.4;
-/// How long the thumb takes to glide to a level, in seconds.
 const GLIDE: f32 = 0.22;
-/// The order a 4×4 ordered dither inks its dots in: a dot is inked once the density passes its rank out of 16.
 const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 const BACKING: u32 = 0x161614;
 
-/// The brain in side view, facing left, with its stem at the bottom: `X` is a dot.
 const BRAIN: [&str; 16] = [
     "......XXXXX.XXX.....",
     "....XX....XX...XX...",
@@ -85,7 +72,6 @@ impl Effort {
         }
     }
 
-    /// The levels a model offers. The ultra levels are only on Claude's and OpenAI's models.
     pub(crate) fn offered(model: Model) -> &'static [Self] {
         match model.maker {
             Provider::Claude | Provider::OpenAi => &Self::ALL,
@@ -93,7 +79,6 @@ impl Effort {
         }
     }
 
-    /// This level, or the highest the model offers when it does not offer this one.
     pub(crate) fn within(self, model: Model) -> Self {
         let offered = Self::offered(model);
         if offered.contains(&self) {
@@ -103,7 +88,6 @@ impl Effort {
         }
     }
 
-    /// Where the level sits along the meter: Low at 1 up to Max at 5, then a gap before the ultra levels.
     pub(crate) fn stop(self) -> f32 {
         let place = self as usize as f32 + 1.;
         if matches!(self, Self::Ultrathink | Self::Ultracode) {
@@ -114,7 +98,6 @@ impl Effort {
     }
 }
 
-/// The level of `levels` whose stop is closest to `at`.
 pub(crate) fn nearest(levels: &[Effort], at: f32) -> Effort {
     levels
         .iter()
@@ -127,14 +110,12 @@ fn span(levels: &[Effort]) -> f32 {
     levels.last().map_or(1., |last| last.stop())
 }
 
-/// Where on the meter, as a stop, the pointer at `x` is.
 pub(crate) fn at_x(meter: Bounds<Pixels>, x: Pixels, levels: &[Effort]) -> f32 {
     let run = f32::from(meter.size.width) - PAD * 2.;
     let span = span(levels);
     ((f32::from(x - meter.origin.x) - PAD) / run * span).clamp(1., span)
 }
 
-/// A part of the brain, lit in its own color at Max.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lobe {
     Frontal,
@@ -166,7 +147,6 @@ impl Lobe {
         }
     }
 
-    /// The lobe the brain's dot at `column` and `row` belongs to.
     fn of(column: usize, row: usize) -> Self {
         match (column, row) {
             (_, 13..) => Self::Stem,
@@ -179,8 +159,6 @@ impl Lobe {
     }
 }
 
-/// The meter's colors: one for each level up to Extra high, one for each lobe at Max, and the sparks of the ultra
-/// levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Colors {
     pub(crate) levels: [u32; 4],
@@ -194,7 +172,6 @@ impl Default for Colors {
     }
 }
 
-/// One color of the meter's that can be changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Slot {
     Level(usize),
@@ -243,7 +220,6 @@ impl Colors {
         }
     }
 
-    /// The name of the preset these colors are, if they are one.
     pub(crate) fn preset(&self) -> Option<&'static str> {
         PRESETS
             .iter()
@@ -251,8 +227,6 @@ impl Colors {
             .map(|preset| preset.name)
     }
 
-    /// The color at `level`, from 0 at Low to 4 at Max: the levels' colors blend into each other, and from Extra
-    /// high to Max into the color of `lobe`.
     fn tone(&self, level: f32, lobe: Lobe) -> Rgba {
         let level = level.clamp(0., 4.);
         if level >= 3. {
@@ -279,8 +253,6 @@ const fn preset(name: &'static str, levels: [u32; 4], lobes: [u32; 6], spark: u3
     }
 }
 
-/// The palettes on offer, the default first. Editor accents are the colors of the editor themes developers use most;
-/// Survey favorites lean on the colors people name as their favorites, blue and teal, and leave out orange and brown.
 pub(crate) const PRESETS: [Preset; 9] = [
     preset(
         "Editor accents",
@@ -338,7 +310,6 @@ pub(crate) const PRESETS: [Preset; 9] = [
     ),
 ];
 
-/// Parses a color typed as six hex digits, with or without a leading `#`.
 pub(crate) fn parse_hex(text: &str) -> Option<u32> {
     let digits = text.trim().trim_start_matches('#');
     (digits.len() == 6 && digits.chars().all(|c| c.is_ascii_hexdigit()))
@@ -357,7 +328,6 @@ fn faded(color: Rgba, alpha: f32) -> Hsla {
     })
 }
 
-/// A steady pseudo-random number from 0 to 1 for three whole numbers, so a spark stays put until its moment passes.
 fn noise(a: usize, b: usize, c: usize) -> f32 {
     let mut hash = (a as u32).wrapping_mul(0x9E37_79B1)
         ^ (b as u32).wrapping_mul(0x85EB_CA77)
@@ -368,12 +338,10 @@ fn noise(a: usize, b: usize, c: usize) -> f32 {
     hash as f32 / u32::MAX as f32
 }
 
-/// Whether the dot at `column` and `row` is inked at `density` (0 to 1).
 fn inked(column: usize, row: usize, density: f32) -> bool {
     (f32::from(BAYER[row % 4][column % 4]) + 0.5) / 16. < density
 }
 
-/// Where the thumb is: still on a level, gliding to one, or held under the pointer.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Thumb {
     from: f32,
@@ -392,7 +360,6 @@ impl Thumb {
         }
     }
 
-    /// The thumb's stop at `now`, easing out as it nears the level it glides to.
     fn at(self, now: Instant) -> f32 {
         if let Some(at) = self.held {
             return at;
@@ -402,7 +369,6 @@ impl Thumb {
         self.from + (self.to - self.from) * eased
     }
 
-    /// Glides from wherever the thumb is to `effort`, unless it is already headed there.
     pub(crate) fn glide_to(&mut self, effort: Effort) {
         if self.held.is_none() && self.to == effort.stop() {
             return;
@@ -417,7 +383,6 @@ impl Thumb {
     }
 }
 
-/// What the meter draws: the thumb, the levels it can stop on, and the colors.
 #[derive(Clone, Copy)]
 pub(crate) struct Meter {
     pub(crate) thumb: Thumb,
@@ -425,8 +390,6 @@ pub(crate) struct Meter {
     pub(crate) colors: Colors,
 }
 
-/// How far into each stage of the meter a stop is: `level` from 0 at Low to 4 at Max, then `ultra` from 0 at Max to 1
-/// at Ultrathink, and `code` from 0 at Ultrathink to 1 at Ultracode.
 #[derive(Clone, Copy)]
 struct Stage {
     level: f32,
@@ -446,7 +409,6 @@ impl Stage {
     }
 }
 
-/// Paints the meter in `bounds` as of `time`, the seconds the motion clock has run.
 pub(crate) fn paint_meter(bounds: Bounds<Pixels>, meter: &Meter, time: f32, window: &mut Window) {
     let at = meter.thumb.at(Instant::now());
     let stage = Stage::at(at);
@@ -487,19 +449,14 @@ pub(crate) fn paint_meter(bounds: Bounds<Pixels>, meter: &Meter, time: f32, wind
     paint_thumb(point(px(thumb), bounds.center().y), &ink, window);
 }
 
-/// How the dots are inked at the thumb's stop.
 struct Ink {
     colors: Colors,
     stage: Stage,
     time: f32,
-    /// How far in from the track's start the dots grow solid, which is where Max sits.
     full: f32,
 }
 
 impl Ink {
-    /// The color of the track's dot `x` pixels along, in `row`, when the fill runs `filled` pixels: the level's
-    /// color, bands of the lobes' colors drifting along it from Extra high up, and sparks and running packets past
-    /// Max.
     fn fill_dot(&self, x: f32, column: usize, row: usize, filled: f32) -> Rgba {
         let Stage { level, ultra, code } = self.stage;
         let drift = self.time * (12. + 30. * ultra);
@@ -518,8 +475,6 @@ impl Ink {
         color
     }
 
-    /// How thick the track's ink is `x` pixels along: sparse at the start, solid by Max, with a ripple running through
-    /// it that grows with the effort.
     fn density(&self, x: f32) -> f32 {
         let ripple = (0.05 + 0.08 * self.stage.level / 4.) * (x / 9. - self.time * 3.2).sin();
         0.15 + 0.85 * (x / self.full).min(1.) + ripple
@@ -552,12 +507,10 @@ fn paint_fill(track: Bounds<Pixels>, thumb: f32, ink: &Ink, window: &mut Window)
     }
 }
 
-/// The brain thumb centered on `center`. At Ultracode it fans out into three brains that take turns.
 fn paint_thumb(center: Point<Pixels>, ink: &Ink, window: &mut Window) {
     let fan = if ink.stage.code > 0. { 3 } else { 1 };
     let turn = (ink.time * 2.6) as usize % fan;
     let spread = 6. * CELL * ink.stage.code;
-    // The brains waiting their turn first, so the one thinking is on top.
     let order = (0..fan).filter(|&each| each != turn).chain([turn]);
     for each in order {
         let at = center - point(px(spread * each as f32), px(0.));
@@ -566,8 +519,6 @@ fn paint_thumb(center: Point<Pixels>, ink: &Ink, window: &mut Window) {
     }
 }
 
-/// The brain's dots and their colors at `stage`. Every dot of the outline is drawn at every level, so the brain reads
-/// as one at Low; the effort shows in its color and brightness.
 fn brain_dots(
     colors: &Colors,
     stage: Stage,
@@ -595,7 +546,6 @@ fn brain_dots(
     })
 }
 
-/// One brain centered on `center` over a dark tile, `dim` from 0 to 1 dimming it.
 fn paint_brain(
     center: Point<Pixels>,
     colors: &Colors,
@@ -623,7 +573,6 @@ fn paint_brain(
     }
 }
 
-/// A still brain at each level from Low to Max, for the settings page's preview.
 pub(crate) fn paint_levels(bounds: Bounds<Pixels>, colors: &Colors, window: &mut Window) {
     let levels = &Effort::ALL[..5];
     let step = bounds.size.width / levels.len() as f32;

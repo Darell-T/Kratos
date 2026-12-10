@@ -1,6 +1,3 @@
-//! The window's popup menus: one look for every menu, from the model picker to a thread's actions. A menu hangs from
-//! the control that opened it and closes when a click lands outside it.
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, Anchored, AnchoredPositionMode, Animation, AnimationExt as _, AnyElement, App, Div,
@@ -25,9 +22,6 @@ fn surface() -> Rgba {
     theme::surface(1.)
 }
 
-/// A menu `width` wide, whose `anchor` corner sits `offset` from its parent's top left. Its parent should be
-/// `relative`. It fades in moving away from the control, up when it opens above and down when it opens below, and its
-/// rows follow one after another. It fades out when it closes. A click anywhere outside it calls `dismiss`.
 pub(crate) fn popover(
     id: impl Into<ElementId>,
     anchor: Anchor,
@@ -53,7 +47,6 @@ pub(crate) fn popover(
     )
 }
 
-/// A right-click menu `width` wide whose top left corner sits at `at` in the window, where the pointer was.
 pub(crate) fn at_pointer(
     id: impl Into<ElementId>,
     at: Point<Pixels>,
@@ -121,7 +114,6 @@ fn placed(
     .with_priority(1)
 }
 
-/// Row `index` of a menu, fading in a moment after the one above it, from a little nearer the control.
 fn cascade(index: usize, row: AnyElement, from: f32) -> AnyElement {
     let delay = ROW_STAGGER * index as f32;
     let total = delay + ROW_IN;
@@ -141,7 +133,6 @@ fn cascade(index: usize, row: AnyElement, from: f32) -> AnyElement {
         .into_any_element()
 }
 
-/// A menu row: the pointer lights it, and a click runs it.
 pub(crate) fn item(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
@@ -155,7 +146,6 @@ pub(crate) fn item(id: impl Into<ElementId>) -> Stateful<Div> {
         .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
 }
 
-/// A row with an icon, a name, and a check after it when it is the current choice.
 pub(crate) fn choice(
     id: impl Into<ElementId>,
     icon: Option<(Icon, Rgba)>,
@@ -171,7 +161,6 @@ pub(crate) fn choice(
         })
 }
 
-/// A row with a name and, under it, a line saying what picking it means.
 pub(crate) fn described(
     id: impl Into<ElementId>,
     icon: (Icon, Rgba),
@@ -187,7 +176,6 @@ pub(crate) fn described(
         .child(
             div()
                 .flex_1()
-                // Lets the detail wrap inside the menu instead of pushing the row wider.
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -210,7 +198,6 @@ pub(crate) fn described(
         })
 }
 
-/// A quiet heading over a group of rows.
 pub(crate) fn heading(text: &'static str) -> Div {
     div()
         .h(px(26.))
@@ -222,12 +209,10 @@ pub(crate) fn heading(text: &'static str) -> Div {
         .child(text)
 }
 
-/// A hairline between groups of rows.
 pub(crate) fn separator() -> Div {
     div().h(px(1.)).my(px(4.)).mx(px(4.)).bg(theme::divider())
 }
 
-/// A shortcut shown at the end of a row.
 pub(crate) fn shortcut(keys: impl Into<SharedString>) -> Div {
     div()
         .flex_none()

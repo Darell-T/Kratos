@@ -1,8 +1,3 @@
-//! A project folder's git state, read and changed through the `git` program: the branch and how far it is from its
-//! upstream, the changed files with their line counts and diffs, and committing chosen files,
-//! pushing, and undoing one changed stretch of a file. Every call blocks until git finishes, so callers run them off
-//! the window's thread.
-
 use std::{env, fs, path::Path, process};
 
 use crate::{
@@ -10,7 +5,6 @@ use crate::{
     diff::{self, Diff},
 };
 
-/// The tree of an empty commit, to diff against in a repository with no commits yet.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 fn git(folder: &Path, args: &[&str]) -> Result<String, CommandError> {
@@ -20,7 +14,6 @@ fn git(folder: &Path, args: &[&str]) -> Result<String, CommandError> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Head {
     Branch(String),
-    /// A commit checked out with no branch.
     Detached,
 }
 
@@ -28,7 +21,6 @@ pub(crate) enum Head {
 pub(crate) struct Branch {
     pub(crate) head: Head,
     pub(crate) upstream: Option<String>,
-    /// Commits on the branch that its upstream lacks, and the reverse.
     pub(crate) ahead: u32,
     pub(crate) behind: u32,
 }
@@ -36,18 +28,13 @@ pub(crate) struct Branch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Change {
     Added,
-    /// New, and not yet added to git.
     Untracked,
     Modified,
     Deleted,
-    Renamed {
-        from: String,
-    },
-    /// Both sides of a merge changed it, and git is waiting for the user to choose.
+    Renamed { from: String },
     Conflicted,
 }
 
-/// A file that differs from the last commit, counting what is staged and what is not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChangedFile {
     pub(crate) path: String,
@@ -62,7 +49,6 @@ pub(crate) struct Status {
     pub(crate) files: Vec<ChangedFile>,
 }
 
-/// The branch and every changed file in `folder`'s repository.
 pub(crate) fn status(folder: &Path) -> Result<Status, CommandError> {
     let porcelain = git(
         folder,
@@ -96,12 +82,10 @@ fn has_commits(folder: &Path) -> bool {
     git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok()
 }
 
-/// An untracked file's lines, all of them new. A file that isn't text counts as none.
 fn lines_in(path: &Path) -> u32 {
     fs::read_to_string(path).map_or(0, |text| text.lines().count() as u32)
 }
 
-/// Reads `git status --porcelain=v2 --branch -z`. Line counts are left at zero.
 fn parse_status(porcelain: &str) -> (Branch, Vec<ChangedFile>) {
     let mut branch = Branch {
         head: Head::Detached,
@@ -170,7 +154,6 @@ fn read_header(branch: &mut Branch, header: &str) {
     }
 }
 
-/// The change an `XY` pair stands for: the unstaged side when it changed, the staged side otherwise.
 fn change_of(xy: &str) -> Change {
     let mut sides = xy.chars();
     let staged = sides.next().unwrap_or('.');
@@ -182,8 +165,6 @@ fn change_of(xy: &str) -> Change {
     }
 }
 
-/// Reads `git diff --numstat -z`: each file's added and removed lines, with a renamed file under its new path. A
-/// binary file counts as no lines.
 fn parse_numstat(numstat: &str) -> Vec<(&str, u32, u32)> {
     let mut counts = Vec::new();
     let mut entries = numstat.split('\0');
@@ -209,7 +190,6 @@ fn parse_numstat(numstat: &str) -> Vec<(&str, u32, u32)> {
     counts
 }
 
-/// Which changes to show: the ones not yet committed, or everything the branch changed since it left its base.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Scope {
     #[default]
@@ -217,15 +197,11 @@ pub(crate) enum Scope {
     Branch,
 }
 
-/// Everything the Changes tab shows, read together so the files and their diffs agree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Snapshot {
     pub(crate) status: Status,
-    /// The branch the Branch scope compares with, such as `origin/main`, if the repository has one.
     pub(crate) base: Option<String>,
-    /// The diffs `scope` asks for, one per file.
     pub(crate) diffs: Vec<Diff>,
-    /// The repository has at least one commit, so there is something to push.
     pub(crate) committed: bool,
 }
 
@@ -264,7 +240,6 @@ fn diff_against(folder: &Path, commit: &str) -> Result<Vec<Diff>, CommandError> 
     Ok(diff::parse(&text))
 }
 
-/// The diffs of every changed file against the last commit, with each new file git doesn't track yet read whole.
 fn uncommitted(folder: &Path, files: &[ChangedFile]) -> Result<Vec<Diff>, CommandError> {
     let against = if has_commits(folder) {
         "HEAD"
@@ -282,7 +257,6 @@ fn uncommitted(folder: &Path, files: &[ChangedFile]) -> Result<Vec<Diff>, Comman
     Ok(diffs)
 }
 
-/// The branch new work is compared with: the remote's default branch, or else a local `main` or `master`.
 fn base(folder: &Path) -> Option<String> {
     if let Ok(remote) = git(
         folder,
@@ -301,7 +275,6 @@ fn base(folder: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Puts the hunk at `index` of `diff` back the way the last commit has it, leaving the file's other changes alone.
 pub(crate) fn undo(folder: &Path, diff: &Diff, index: usize) -> Result<(), CommandError> {
     let Some(hunk) = diff.hunks.get(index) else {
         return Err(CommandError::Failed(
@@ -316,7 +289,6 @@ pub(crate) fn undo(folder: &Path, diff: &Diff, index: usize) -> Result<(), Comma
     undone.map(drop)
 }
 
-/// Commits exactly `paths`, as they are on disk, with `message`. Other staged files stay staged and uncommitted.
 pub(crate) fn commit(folder: &Path, paths: &[&str], message: &str) -> Result<(), CommandError> {
     if paths.is_empty() {
         return Err(CommandError::Failed(
@@ -331,7 +303,6 @@ pub(crate) fn commit(folder: &Path, paths: &[&str], message: &str) -> Result<(),
     Ok(())
 }
 
-/// Pushes the branch, setting `origin` as its upstream the first time.
 pub(crate) fn push(folder: &Path, branch: &Branch) -> Result<(), CommandError> {
     match branch.upstream {
         Some(_) => git(folder, &["push"]),
@@ -459,6 +430,43 @@ mod tests {
                 file("kept.txt", Change::Modified, 2, 1),
                 file("new.txt", Change::Untracked, 3, 0),
             ]
+        );
+    }
+
+    #[test]
+    fn a_new_file_that_is_not_text_counts_no_lines() {
+        let folder = repo();
+        let path = folder.path();
+        fs::write(
+            path.join("logo.png"),
+            [0x89, b'P', b'N', b'G', 0xff, 0xfe, 0x00],
+        )
+        .unwrap();
+        assert_eq!(
+            status(path).expect("status").files,
+            [file("logo.png", Change::Untracked, 0, 0)]
+        );
+    }
+
+    #[test]
+    fn a_commit_leaves_other_staged_files_staged_and_uncommitted() {
+        let folder = repo();
+        let path = folder.path();
+        fs::write(path.join("staged.txt"), "staged\n").unwrap();
+        git(path, &["add", "staged.txt"]).unwrap();
+        fs::write(path.join("chosen.txt"), "chosen\n").unwrap();
+        commit(path, &["chosen.txt"], "Add chosen").expect("commit");
+        assert_eq!(
+            git(path, &["show", "--name-only", "--format=", "HEAD"])
+                .unwrap()
+                .trim(),
+            "chosen.txt"
+        );
+        assert_eq!(
+            git(path, &["diff", "--cached", "--name-only"])
+                .unwrap()
+                .trim(),
+            "staged.txt"
         );
     }
 

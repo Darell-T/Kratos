@@ -1,23 +1,14 @@
-//! How an agent's turn is drawn: its steps, tool calls, requests, reply, and the actions under it.
-
 use super::*;
 
-/// What clicking a file in a turn does: the shell opens it in the side panel.
 pub(crate) type OpenFile = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
-/// What you can do to an entry of a thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Act {
-    /// Open a file in the code sheet.
     Open(SharedString),
-    /// Open or close a tool call's output.
     Toggle(usize),
-    /// Fold or unfold a run of steps, named by the place of its first step.
     Fold(usize),
     Answer(Answer),
-    /// Copy an entry's text.
     Copy,
-    /// Copy some text, such as a code block's, under `key`, which shows a check for a moment.
     CopyText {
         key: SharedString,
         text: SharedString,
@@ -26,20 +17,14 @@ pub(crate) enum Act {
     Edit,
 }
 
-/// The key a copied entry shows its check under.
 pub(crate) fn copy_key(entry: usize) -> SharedString {
     format!("entry-{entry}").into()
 }
 
-/// The shell's handler for an act on the entry at an index.
 pub(crate) type OnAct = Rc<dyn Fn(usize, Act, &mut Window, &mut App)>;
 
-/// The turn as it stands: thinking, tool calls, requests and text in order, then what can be done with it once it is
-/// over. `entry` is the turn's place in the thread; `last` says whether it is the newest turn, whose actions always
-/// show.
 pub(crate) fn turn(turn: &Turn, entry: usize, last: bool, scope: &Scope) -> impl IntoElement {
     let (shown, status) = turn.progress();
-    // A stopped turn's unfinished step stays where it stopped, its icon still.
     let moving = status == Status::Working;
     let group: SharedString = format!("turn-{entry}").into();
     let parts: Vec<AnyElement> = runs(shown)
@@ -81,7 +66,6 @@ pub(crate) fn turn(turn: &Turn, entry: usize, last: bool, scope: &Scope) -> impl
         })
 }
 
-/// One step of a turn as it shows. `index` is its place among the shown steps.
 fn part(
     shown: Shown,
     index: usize,
@@ -126,8 +110,6 @@ fn part(
     }
 }
 
-/// A run of thinking and tool calls: a line saying how many steps it took, which folds the run away when clicked, and
-/// the steps under it, their icons strung on a thin line like beads.
 fn steps(
     start: usize,
     run: Vec<Shown>,
@@ -169,7 +151,6 @@ fn steps(
         .into_any_element()
 }
 
-/// What a run's summary line says.
 fn steps_summary(count: usize) -> String {
     match count {
         1 => "1 step".to_owned(),
@@ -177,16 +158,12 @@ fn steps_summary(count: usize) -> String {
     }
 }
 
-/// The line that strings a run's icons together.
 fn bead_line() -> Rgba {
     theme::rule()
 }
 
-/// How far the line reaches into a row, above and below its icon: it stops short of the icon by a small gap.
 const BEAD_REACH: f32 = (ROW_HEIGHT - ICON_SIDE) / 2. - 3.;
 
-/// A row of a run with its piece of the line: up from its icon unless it is `first`, and down from it unless it is
-/// `last`.
 fn bead(row: AnyElement, (first, last): (bool, bool)) -> Div {
     let line = || {
         div()
@@ -204,8 +181,6 @@ fn bead(row: AnyElement, (first, last): (bool, bool)) -> Div {
         .child(row)
 }
 
-/// A row of small buttons under an entry: always shown when `pinned`, and otherwise while the pointer is over
-/// `group`. A copy button shows a check for a moment after it is pressed.
 pub(crate) fn actions(
     entry: usize,
     buttons: &[(Icon, Act)],
@@ -247,7 +222,6 @@ pub(crate) fn actions(
         )
 }
 
-/// A row of the turn's quieter parts: an icon or the working ring, then words.
 fn status_row(icon: impl IntoElement) -> Div {
     div()
         .h(px(ROW_HEIGHT))
@@ -265,11 +239,8 @@ fn status_row(icon: impl IntoElement) -> Div {
         )
 }
 
-/// A row's height, the column its icon or ring sits in, and the icon's size.
 const ROW_HEIGHT: f32 = 26.;
 const ICON_COLUMN: f32 = 24.;
-/// The working mark's square. It is wider than the icon column and spills evenly past both sides, so the words
-/// beside it stay lined up with the other rows.
 const MARK_SIDE: f32 = 30.;
 const ICON_SIDE: f32 = 13.;
 
@@ -283,21 +254,16 @@ fn thinking(seconds: u32, done: bool, color: Rgba, key: (usize, usize)) -> impl 
     }
 }
 
-/// A tool call as it shows.
 struct Call {
     tool: Tool,
     target: SharedString,
     done: bool,
-    /// Whether the turn is still working, so an unfinished call is running rather than stopped.
     moving: bool,
     output: SharedString,
     open: bool,
-    /// The agent's color, for the working star.
     color: Rgba,
 }
 
-/// A tool call: what it does to what. A file it read or edited opens in the side panel when clicked, as its diff if the
-/// thread changed it, and a finished edit shows its counts. A finished call with output opens to show it.
 fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElement {
     let Call {
         tool,
@@ -369,7 +335,6 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
         })
 }
 
-/// What a tool gave back, in a quiet scrolling block under its row.
 fn output_block(output: SharedString, (entry, step): (usize, usize)) -> impl IntoElement {
     div().pl(px(ICON_COLUMN + 4.)).child(
         div()
@@ -394,8 +359,6 @@ fn output_block(output: SharedString, (entry, step): (usize, usize)) -> impl Int
     )
 }
 
-/// A command the agent asks to run: a card with the command and the choices while it waits, then a quiet row saying
-/// what you chose.
 fn ask(
     command: SharedString,
     reason: SharedString,
@@ -510,7 +473,6 @@ mod tests {
         assert_eq!(steps_summary(4), "4 steps");
     }
 
-    /// A finished command in a column narrower than the command.
     struct NarrowCall;
 
     impl Render for NarrowCall {

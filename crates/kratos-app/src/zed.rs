@@ -1,8 +1,3 @@
-//! The user's Zed look for code: the theme and buffer font chosen in Zed's settings, read from Zed's own files so
-//! code in Kratos looks the way it does in their editor. Only the files are read; no Zed code is used. Zed's built-in
-//! themes live inside Zed itself, so for those, for a Zed theme of the other appearance, and when Zed is not installed,
-//! code keeps Kratos's palette.
-
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -16,8 +11,6 @@ use crate::{
     theme::Appearance,
 };
 
-/// The code style for `appearance`: the user's Zed theme for it where one can be found, in their Zed buffer font, and
-/// Kratos's own otherwise.
 pub(crate) fn code_style(appearance: Appearance) -> CodeStyle {
     let kratos = CodeStyle::kratos(appearance);
     let Some((dirs, settings)) = Dirs::find().and_then(|dirs| {
@@ -38,7 +31,6 @@ pub(crate) fn code_style(appearance: Appearance) -> CodeStyle {
     }
 }
 
-/// Where Zed keeps its settings and its installed extensions on this system.
 pub(crate) struct Dirs {
     config: PathBuf,
     extensions: PathBuf,
@@ -75,7 +67,6 @@ impl Dirs {
     }
 }
 
-/// Every theme file: the user's own, then each installed extension's.
 pub(crate) fn theme_files(dirs: &Dirs) -> impl Iterator<Item = PathBuf> {
     let own = json_files(&dirs.config.join("themes"));
     let extensions = fs::read_dir(&dirs.extensions)
@@ -98,7 +89,6 @@ fn json_files(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
         })
 }
 
-/// The theme the user picked for `appearance`. Zed takes either one name, or a choice for dark and light.
 fn theme_name(settings: &Value, appearance: Appearance) -> Option<String> {
     let theme = settings.get("theme")?;
     let key = match appearance {
@@ -111,7 +101,6 @@ fn theme_name(settings: &Value, appearance: Appearance) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whether a Zed theme is light or dark.
 pub(crate) fn theme_appearance(theme: &Value) -> Option<Appearance> {
     match theme.get("appearance")?.as_str()? {
         "light" => Some(Appearance::Light),
@@ -119,7 +108,6 @@ pub(crate) fn theme_appearance(theme: &Value) -> Option<Appearance> {
     }
 }
 
-/// The `style` table of the theme called `name` in one theme file, if it is for `appearance`.
 fn find_theme(file: &Value, name: &str, appearance: Appearance) -> Option<Value> {
     let theme = file
         .get("themes")?
@@ -132,8 +120,6 @@ fn find_theme(file: &Value, name: &str, appearance: Appearance) -> Option<Value>
     theme.get("style").cloned()
 }
 
-/// `base` in a theme's colors from its `style` table, with the user's overrides for that theme laid over it, and in
-/// their buffer font.
 fn style_from(base: CodeStyle, theme: &Value, settings: &Value, name: &str) -> CodeStyle {
     let overrides = settings
         .get("theme_overrides")
@@ -176,7 +162,6 @@ fn style_from(base: CodeStyle, theme: &Value, settings: &Value, name: &str) -> C
     with_buffer_font(style, settings)
 }
 
-/// The names Zed's themes give the terminal's sixteen colors, in the order `CodeStyle::ansi` keeps them.
 const ANSI: [&str; 16] = [
     "black",
     "red",
@@ -196,7 +181,6 @@ const ANSI: [&str; 16] = [
     "bright_white",
 ];
 
-/// `style` in the user's buffer font, size and line height, where their settings name them.
 fn with_buffer_font(mut style: CodeStyle, settings: &Value) -> CodeStyle {
     if let Some(font) = settings.get("buffer_font_family").and_then(Value::as_str) {
         style.font = font.to_owned().into();
@@ -215,7 +199,6 @@ fn with_buffer_font(mut style: CodeStyle, settings: &Value) -> CodeStyle {
     style
 }
 
-/// Zed's `buffer_line_height`: `"comfortable"`, `"standard"`, or `{ "custom": 1.5 }`.
 fn spacing(value: &Value) -> Option<f32> {
     match value.as_str() {
         Some("comfortable") => Some(1.618),
@@ -224,12 +207,10 @@ fn spacing(value: &Value) -> Option<f32> {
     }
 }
 
-/// A theme color, `#rrggbb` or `#rrggbbaa`.
 pub(crate) fn color(value: &Value) -> Option<Hsla> {
     rgba(value).map(Into::into)
 }
 
-/// A theme color, `#rrggbb` or `#rrggbbaa`, kept exact.
 pub(crate) fn rgba(value: &Value) -> Option<Rgba> {
     let hex = value.as_str()?.strip_prefix('#')?;
     let channel = |index: usize| {
@@ -249,12 +230,10 @@ pub(crate) fn rgba(value: &Value) -> Option<Rgba> {
     })
 }
 
-/// Parses Zed's settings format: JSON that may hold comments and trailing commas.
 pub(crate) fn parse_jsonc(text: &str) -> Option<Value> {
     serde_json::from_str(&strip_jsonc(text)).ok()
 }
 
-/// `text` with its comments and its trailing commas taken out, leaving strings as they are.
 fn strip_jsonc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -281,7 +260,6 @@ fn strip_jsonc(text: &str) -> String {
     out
 }
 
-/// Copies the rest of a string, through its closing quote, keeping escaped quotes inside it.
 fn copy_string(chars: &mut impl Iterator<Item = char>, out: &mut String) {
     while let Some(char) = chars.next() {
         out.push(char);
@@ -293,7 +271,6 @@ fn copy_string(chars: &mut impl Iterator<Item = char>, out: &mut String) {
     }
 }
 
-/// Whether the next thing after a comma, past spaces and comments, closes an object or a list.
 fn closes_next(rest: impl Iterator<Item = char>) -> bool {
     let rest: String = rest.collect();
     let after = strip_leading_comments(&rest);

@@ -1,6 +1,3 @@
-//! The theme dropdown in the Appearance settings: the themes for the light or dark appearance in use, grouped by
-//! where they come from, each with dots in its background, text and accent colors.
-
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -17,11 +14,9 @@ use crate::{
     themes::{self, Source, Theme, ThemeChoice},
 };
 
-/// What the theme dropdown shows.
 pub(crate) struct ThemeSettings {
     pub(crate) themes: Rc<Vec<Theme>>,
     pub(crate) choice: ThemeChoice,
-    /// The appearance whose themes are listed: the mode's, or the system's in System mode.
     pub(crate) showing: Appearance,
     pub(crate) open: bool,
     pub(crate) scroll: ScrollHandle,
@@ -35,7 +30,6 @@ enum Line<'a> {
     Theme(usize, &'a Theme),
 }
 
-/// The dropdown's lines: each group's heading, then its themes for `showing`, with each theme's place in `themes`.
 fn lines(themes: &[Theme], showing: Appearance) -> Vec<Line<'_>> {
     let mut lines = Vec::new();
     let mut group = None;
@@ -52,7 +46,6 @@ fn lines(themes: &[Theme], showing: Appearance) -> Vec<Line<'_>> {
     lines
 }
 
-/// Which line of the dropdown holds the chosen theme, so it can open scrolled to it.
 pub(crate) fn chosen_line(themes: &[Theme], choice: &ThemeChoice, showing: Appearance) -> usize {
     let chosen = themes::find(themes, choice.name(showing), showing);
     lines(themes, showing)
@@ -61,8 +54,6 @@ pub(crate) fn chosen_line(themes: &[Theme], choice: &ThemeChoice, showing: Appea
         .unwrap_or(0)
 }
 
-/// A button naming the chosen theme, and under it, while open, the menu of themes. It opens on the press, so a press
-/// on the button while the menu is open closes it instead of closing and reopening it.
 pub(crate) fn theme_dropdown(settings: &ThemeSettings, change: &OnChange) -> Div {
     let chosen = themes::find(
         &settings.themes,
@@ -153,7 +144,6 @@ fn theme_row(index: usize, theme: &Theme, chosen: bool, change: &OnChange) -> An
         .into_any_element()
 }
 
-/// The theme's background, text and accent colors, as three small dots.
 fn dots(palette: &Palette) -> Div {
     div().flex_none().flex().gap(px(3.)).children(
         [palette.background, palette.text, palette.accent].map(|color| {

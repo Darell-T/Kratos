@@ -1,6 +1,3 @@
-//! What a pane says when it has nothing to show or something went wrong: a short title, a sentence on what to do, and
-//! sometimes a button that does it, in the middle of the space the content would fill.
-
 use gpui::{
     Div, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, div, px,
@@ -37,7 +34,6 @@ pub(crate) fn notice(title: impl Into<SharedString>, detail: impl Into<SharedStr
         )
 }
 
-/// The button under a notice that fixes what it says.
 pub(crate) fn notice_button(
     id: impl Into<ElementId>,
     label: &'static str,

@@ -1,6 +1,3 @@
-//! The column beside a pull request's conversation, commits and checks, as GitHub has: who reviewed it, how its checks
-//! stand, how big it is, who made its commits, its branches, and when it was opened and last changed.
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{Div, FontWeight, ParentElement, Rgba, SharedString, Styled, div, px, relative};
 
@@ -15,7 +12,6 @@ use crate::{
 
 pub(crate) const WIDTH: f32 = 260.;
 
-/// Where a reviewer stands: their latest verdict, or none yet when they were only asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Reviewer {
     name: String,
@@ -80,7 +76,6 @@ fn faint(text: &'static str) -> Div {
     div().text_color(theme::text_faint()).child(text)
 }
 
-/// Everyone who reviewed, with their latest verdict, then everyone asked who has not yet.
 fn reviewers(pull: &PullRequest, details: &Details) -> Vec<Reviewer> {
     let mut reviewers: Vec<Reviewer> = Vec::new();
     for said in &details.said {
@@ -183,7 +178,6 @@ fn checks_part(pull: &PullRequest) -> Div {
         ))
 }
 
-/// The size in lines and files, over a bar split between what was added and what was removed.
 fn changes_part(pull: &PullRequest, files: usize) -> Div {
     let total = pull.added + pull.removed;
     let added = if total == 0 {
@@ -230,7 +224,6 @@ fn changes_part(pull: &PullRequest, files: usize) -> Div {
         )
 }
 
-/// Who made the commits, in the order they first committed, with how many each made.
 fn commits_part(details: &Details) -> Div {
     let mut authors: Vec<(&str, usize)> = Vec::new();
     for commit in &details.commits {

@@ -1,7 +1,3 @@
-//! What the user can do on a pull request's page besides reading it: reply under the conversation with a comment, an
-//! approval, or a request for changes, and merge an open pull request. Each runs through gh as the signed-in user off
-//! the window's thread, and the page reads the pull request again once it lands.
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, Context, Div, Focusable as _, InteractiveElement as _, IntoElement, ParentElement,
@@ -23,20 +19,16 @@ use crate::{
     ui::WindowAction,
 };
 
-/// The reply pill's height at one line, and its send button's.
 const PILL: f32 = 48.;
 const SEND: f32 = 32.;
 
-/// Something the page sends through gh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Send {
     Reply(Reply),
     Merge(MergeMethod),
-    /// Deletes the comment the page asked to confirm deleting.
     Delete,
 }
 
-/// Where the last thing sent stands. A failure stays until the next send, beside the control that sent it.
 pub(super) enum Sending {
     Idle,
     Busy,
@@ -90,7 +82,6 @@ impl PullPage {
         cx.notify();
     }
 
-    /// Why `failed` went wrong, if it was the last thing sent.
     fn failure(&self, failed: impl Fn(Send) -> bool) -> Option<Div> {
         match &self.sending {
             Sending::Failed(send, why) if failed(*send) => Some(
@@ -103,9 +94,6 @@ impl PullPage {
         }
     }
 
-    /// The box pinned under the conversation, as wide as it: a pill like the thread's reply, whose round button
-    /// comments. An open pull request someone else opened can also be approved or have changes requested, under the
-    /// pill, which GitHub refuses on your own; a finished one only takes comments.
     pub(super) fn reply_box(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let busy = matches!(self.sending, Sending::Busy);
         let typed = !self.reply.read(cx).value().trim().is_empty();
@@ -168,7 +156,6 @@ impl PullPage {
             })
     }
 
-    /// The pill the reply is written in, with the button that sends it as a comment.
     fn reply_pill(&self, ready: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.reply.focus_handle(cx).is_focused(window);
         let page = cx.weak_entity();
@@ -219,9 +206,6 @@ impl PullPage {
         )
     }
 
-    /// The field the reply is written in. Until it is focused or holds words, a stand-in that looks the same takes its
-    /// place: gpui-base's field marks itself changed every time it paints, which would draw the whole page again on
-    /// every frame any other part of the window animates.
     fn reply_field(&self, focused: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let field = div().id("reply-field");
         if focused || !self.reply.read(cx).value().is_empty() {
@@ -237,8 +221,6 @@ impl PullPage {
             }))
     }
 
-    /// The merge button for an open pull request that is not a draft, which offers GitHub's three ways to merge.
-    /// Picking one merges at once, so it takes two clicks.
     pub(super) fn merge_control(&self, cx: &mut Context<Self>) -> Option<Div> {
         if self.pull.state != State::Open || self.pull.draft {
             return None;

@@ -1,10 +1,5 @@
-//! Speaking a message instead of typing it, through the operating system's own voice typing.
-
-/// Whether Kratos can start this operating system's voice typing. Only Windows for now: its voice typing opens with
-/// a key press, where macOS and Linux need more than that.
 pub(crate) const AVAILABLE: bool = cfg!(windows);
 
-/// Opens voice typing for the text box that has focus, by pressing Win+H: the same as the user pressing it.
 #[cfg(windows)]
 pub(crate) fn start() {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -30,7 +25,6 @@ pub(crate) fn start() {
         key(VK_LWIN, true),
     ];
     #[allow(unsafe_code, reason = "SendInput has no safe wrapper")]
-    // SAFETY: the pointer and count describe `presses`, which outlives the call, and the size is that of one INPUT.
     unsafe {
         SendInput(
             presses.len() as u32,

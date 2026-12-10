@@ -1,7 +1,3 @@
-//! The home wallpaper moving like a sheet of paper while agents run. While an agent works, gusts of wind cross the
-//! picture from its bottom left corner to its top right, lifting and shivering the picture's own dots as they pass.
-//! While no agent works nothing is drawn, so the window does not redraw.
-
 use std::sync::Arc;
 
 use gpui::{
@@ -11,27 +7,20 @@ use gpui::{
 
 use crate::{motion, threads::Thread};
 
-/// Seconds from one gust to the next: the sweep across, then a rest.
 const GUST_SECONDS: f32 = 3.4;
 const SWEEP_SECONDS: f32 = 2.;
-/// Half the width of a gust, as a share of the corner to corner distance.
 const GUST_WIDTH: f32 = 0.09;
-/// How far the paper lifts toward the top and shivers sideways at the middle of a gust, in window pixels.
 const LIFT: f32 = 5.;
 const SHIVER: f32 = 6.;
-/// Side of the square pieces the paper moves in, in window pixels.
 const TILE: f32 = 16.;
-/// How much a shiver lightens or darkens the paper where it tilts toward or away from the light.
 const SHADE: f32 = 0.12;
 
-/// What the agents are doing, as the wallpaper shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stir {
     Still,
     Working,
 }
 
-/// How far a spot of the picture moves and how its light changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Ruffle {
     across: f32,
@@ -48,8 +37,6 @@ impl Stir {
         }
     }
 
-    /// How strongly the wind holds a spot at `seconds`, from 0 to 1. `along` is how far the spot is from the bottom
-    /// left corner toward the top right one, from 0 to 1.
     fn hold(self, along: f32, seconds: f32) -> f32 {
         let held = match self {
             Self::Still => 0.,
@@ -63,7 +50,6 @@ impl Stir {
         held * held * (3. - 2. * held)
     }
 
-    /// Where the gust leaves the spot at `x`, `y` of the panel, measured in window pixels.
     fn ruffle(self, (x, y): (f32, f32), along: f32, seconds: f32) -> Ruffle {
         let held = self.hold(along, seconds);
         let flutter =
@@ -75,8 +61,6 @@ impl Stir {
         }
     }
 
-    /// The moving paper over the panel, or nothing while it is still. `image` is the picture as drawn at `picture`,
-    /// measured from the panel's top left.
     pub(crate) fn element(
         self,
         image: Arc<RenderImage>,
@@ -94,9 +78,6 @@ impl Stir {
         })
     }
 
-    /// Draws each tile of the picture that the wind holds again, shifted to where the wind carries it and shaded as it
-    /// tilts. The graphics card places each tile between pixels, so it drifts smoothly. Tiles the wind leaves alone are
-    /// the picture underneath.
     fn paint(
         self,
         image: &Arc<RenderImage>,
@@ -132,7 +113,6 @@ impl Stir {
     }
 }
 
-/// White over paper tilted toward the light and black over paper tilted away, as strong as the tilt.
 fn shade(light: f32) -> Rgba {
     let level = if light > 1. { 1. } else { 0. };
     Rgba {

@@ -1,8 +1,3 @@
-//! The conversation laid out like a chat: what people wrote sits in bubbles, yours on the right and everyone else's on
-//! the left, with a run of messages from one person chained under one header of their picture, name and time. What happened without words between them
-//! (a commit, a bare approval, the merge) is a small line across the middle, as a group chat notes that someone left
-//! or renamed it.
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, Div, FontWeight, InteractiveElement, ParentElement, Rgba, SharedString, Stateful,
@@ -19,16 +14,12 @@ use crate::{
     theme,
 };
 
-/// More commits in a row than this fold behind one line that opens Commits.
 const COMMITS_SHOWN: usize = 3;
 const AVATAR: f32 = 24.;
-/// The size of what people wrote, a step under an agent reply's, as a review reads denser than a chat.
 const TEXT_SIZE: f32 = 13.;
 const BUBBLE_RADIUS: f32 = 16.;
-/// The corner a bubble turns toward the next one in its run, as iMessage does.
 const TUCKED_RADIUS: f32 = 5.;
 
-/// Something someone wrote: the description, a comment, or a review with words in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Message<'a> {
     author: &'a str,
@@ -38,12 +29,9 @@ struct Message<'a> {
     delete_id: Option<&'a str>,
 }
 
-/// Something that happened without words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event<'a> {
-    /// A commit, by its place among the pull request's commits.
     Pushed(usize, &'a Commit),
-    /// Commits folded away, which Commits lists.
     Earlier(usize),
     Reviewed {
         author: &'a str,
@@ -58,12 +46,10 @@ enum Event<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Entry<'a> {
-    /// Messages in a row from one person. A review starts a new run, so its verdict heads it.
     Run(Vec<Message<'a>>),
     Notices(Vec<Event<'a>>),
 }
 
-/// The conversation in time order, the description first, as runs of messages and groups of notices.
 fn entries<'a>(pull: &'a PullRequest, details: &'a Details) -> Vec<Entry<'a>> {
     let opening = Message {
         author: &pull.author,
@@ -128,7 +114,6 @@ fn entries<'a>(pull: &'a PullRequest, details: &'a Details) -> Vec<Entry<'a>> {
     entries
 }
 
-/// Keeps the last few of each long row of pushed commits, behind one row that counts the rest.
 fn fold_commits(events: &mut Vec<Event>) {
     let mut folded = Vec::with_capacity(events.len());
     for group in events.chunk_by(|one, other| {
@@ -146,7 +131,6 @@ fn fold_commits(events: &mut Vec<Event>) {
 }
 
 impl PullPage {
-    /// The description, the comments and reviews, and what happened between them, in the order it happened.
     pub(super) fn conversation(
         &self,
         details: &Details,
@@ -189,7 +173,6 @@ impl PullPage {
 }
 
 impl PullPage {
-    /// A run of messages from one person, numbered from `first` so each keeps its own text selection.
     fn messages(
         &self,
         run: &[Message],
@@ -259,8 +242,6 @@ impl PullPage {
             .children(bubbles)
     }
 
-    /// Beside a comment the user wrote: a bin that shows under the pointer, then asks once more before deleting, since
-    /// GitHub keeps no copy.
     fn delete_control(&self, id: &str, number: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let armed = self.confirm_delete.as_deref() == Some(id);
         let id = id.to_owned();
@@ -304,7 +285,6 @@ impl PullPage {
     }
 }
 
-/// One message's bubble. Inside a run, the corners facing its neighbors tuck in, on the speaker's side.
 fn bubble(words: Div, mine: bool, after: bool, before: bool) -> Div {
     let corner = |tucked: bool| px(if tucked { TUCKED_RADIUS } else { BUBBLE_RADIUS });
     let bubble = div()
@@ -338,8 +318,6 @@ fn verdict_words(verdict: Verdict) -> (Icon, Rgba, &'static str) {
     }
 }
 
-/// Lines across the middle of the chat for what happened without words, as a group chat says someone left or renamed
-/// it, the `number`th group on the page. A commit's headline opens its changes; the folded line opens Commits.
 fn notices(
     events: &[Event],
     number: usize,
@@ -421,7 +399,6 @@ fn when(stamp: &str, now: i64) -> Div {
         .child(since(stamp, now))
 }
 
-/// Words in a notice that open something, which brighten under the pointer.
 fn link(id: SharedString, words: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id)
@@ -495,7 +472,6 @@ mod tests {
         }
     }
 
-    /// Each entry as its kind and what it holds: a run's bodies, or a group's notices in short.
     fn shape(entries: &[Entry]) -> Vec<String> {
         entries
             .iter()

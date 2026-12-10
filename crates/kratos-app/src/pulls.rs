@@ -1,7 +1,3 @@
-//! The project's pull requests, read through GitHub's `gh` program with the user's own sign-in: each one's state,
-//! branch, size, review and checks, and which of them need the user. Every call blocks until gh finishes, so callers
-//! run them off the window's thread.
-
 use std::{path::Path, sync::OnceLock};
 
 use serde::Deserialize;
@@ -15,7 +11,6 @@ use crate::{
 pub(crate) enum Review {
     Approved,
     ChangesRequested,
-    /// The repository needs a review before merging, and none has decided yet.
     Required,
     None,
 }
@@ -24,7 +19,6 @@ pub(crate) enum Review {
 pub(crate) enum State {
     Open,
     Merged,
-    /// Closed without merging.
     Closed,
 }
 
@@ -35,7 +29,6 @@ pub(crate) enum Outcome {
     Running,
 }
 
-/// One CI check on a pull request's latest commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Check {
     pub(crate) name: String,
@@ -55,14 +48,11 @@ pub(crate) struct PullRequest {
     pub(crate) checks: Vec<Check>,
     pub(crate) added: u32,
     pub(crate) removed: u32,
-    /// When it last changed, as GitHub writes it, such as `2026-11-28T16:17:30Z`.
     pub(crate) updated: String,
     pub(crate) url: String,
-    /// The people asked to review it.
     pub(crate) reviewers: Vec<String>,
 }
 
-/// Where a pull request belongs on the page, the ones that need the user first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Group {
     NeedsYou,
@@ -72,7 +62,6 @@ pub(crate) enum Group {
 }
 
 impl PullRequest {
-    /// How many of its checks came out as `outcome`.
     pub(crate) fn count(&self, outcome: Outcome) -> usize {
         self.checks
             .iter()
@@ -80,8 +69,6 @@ impl PullRequest {
             .count()
     }
 
-    /// Its group for the user signed in as `me`. A pull request needs them when they are asked to review it, or when
-    /// it is theirs and a check failed or a reviewer asked for changes.
     pub(crate) fn group(&self, me: &str) -> Group {
         let theirs = self.author == me;
         let stuck = self.count(Outcome::Failed) > 0 || self.review == Review::ChangesRequested;
@@ -100,10 +87,8 @@ impl PullRequest {
 const FIELDS: &str = "number,title,author,headRefName,baseRefName,state,isDraft,reviewDecision,\
                       statusCheckRollup,additions,deletions,updatedAt,url,reviewRequests";
 
-/// How many of the latest merged and closed pull requests are read beside every open one.
 const FINISHED_SHOWN: &str = "50";
 
-/// The pull requests of the GitHub repository `folder` is in: every open one, and the latest merged and closed ones.
 pub(crate) fn all(folder: &Path) -> Result<Vec<PullRequest>, CommandError> {
     let list = |state, limit| {
         let json = run(
@@ -115,7 +100,6 @@ pub(crate) fn all(folder: &Path) -> Result<Vec<PullRequest>, CommandError> {
         )?;
         parse(&json)
     };
-    // gh counts merged pull requests as closed, so these two cover every state.
     let (open, finished) = std::thread::scope(|scope| {
         let open = scope.spawn(|| list("open", "500"));
         let finished = list("closed", FINISHED_SHOWN);
@@ -127,7 +111,6 @@ pub(crate) fn all(folder: &Path) -> Result<Vec<PullRequest>, CommandError> {
     Ok([open?, finished?].concat())
 }
 
-/// Everything one pull request's page shows besides its diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Details {
     pub(crate) pull: PullRequest,
@@ -136,9 +119,7 @@ pub(crate) struct Details {
     pub(crate) conflicts: Conflicts,
     pub(crate) commits: Vec<Commit>,
     pub(crate) files: Vec<ChangedFile>,
-    /// Comments and reviews, oldest first.
     pub(crate) said: Vec<Said>,
-    /// When it was merged or closed, if it was.
     pub(crate) finished: Option<String>,
 }
 
@@ -146,7 +127,6 @@ pub(crate) struct Details {
 pub(crate) enum Conflicts {
     None,
     Some,
-    /// GitHub has not worked it out yet.
     Unknown,
 }
 
@@ -155,13 +135,10 @@ pub(crate) struct Commit {
     pub(crate) sha: String,
     pub(crate) headline: String,
     pub(crate) author: String,
-    /// The agents that signed it, from GitHub's list of its authors, which takes in `Co-authored-by` lines.
     pub(crate) agents: Vec<Provider>,
     pub(crate) when: String,
 }
 
-/// The agent whose commits carry `email`, for the agents whose address is known: Claude Code signs as
-/// `noreply@anthropic.com` and Cursor's agent as `cursoragent@cursor.com`.
 fn agent_of(email: &str) -> Option<Provider> {
     match email.rsplit_once('@')?.1.to_lowercase().as_str() {
         "anthropic.com" => Some(Provider::Claude),
@@ -177,14 +154,12 @@ pub(crate) struct ChangedFile {
     pub(crate) removed: u32,
 }
 
-/// A comment on the pull request, or a review of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Said {
     pub(crate) author: String,
     pub(crate) body: String,
     pub(crate) when: String,
     pub(crate) verdict: Option<Verdict>,
-    /// What deletes it, for a comment the user wrote. GitHub doesn't let a sent review be deleted, so reviews have none.
     pub(crate) delete_id: Option<String>,
 }
 
@@ -196,7 +171,6 @@ pub(crate) enum Verdict {
     Dismissed,
 }
 
-/// The login gh is signed in as, read once: the same account answers for every repository.
 pub(crate) fn viewer(folder: &Path) -> Option<String> {
     static VIEWER: OnceLock<String> = OnceLock::new();
     if let Some(login) = VIEWER.get() {
@@ -207,7 +181,6 @@ pub(crate) fn viewer(folder: &Path) -> Option<String> {
     (!login.is_empty()).then(|| VIEWER.get_or_init(|| login.to_owned()).clone())
 }
 
-/// Pull request `number` of the GitHub repository `folder` is in.
 pub(crate) fn details(folder: &Path, number: u32) -> Result<Details, CommandError> {
     let fields = format!(
         "{FIELDS},body,createdAt,mergeable,commits,files,comments,reviews,mergedAt,closedAt"
@@ -220,7 +193,6 @@ pub(crate) fn details(folder: &Path, number: u32) -> Result<Details, CommandErro
     parse_details(&json)
 }
 
-/// The unified diff of pull request `number`, or of only its commit `sha`.
 pub(crate) fn diff(folder: &Path, number: u32, sha: Option<&str>) -> Result<String, CommandError> {
     match sha {
         None => run("gh", folder, &["pr", "diff", &number.to_string()]),
@@ -237,7 +209,6 @@ pub(crate) fn diff(folder: &Path, number: u32, sha: Option<&str>) -> Result<Stri
     }
 }
 
-/// What the user sends from a pull request's page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reply {
     Comment,
@@ -245,7 +216,6 @@ pub(crate) enum Reply {
     RequestChanges,
 }
 
-/// How a merge puts the pull request's commits onto its base, as GitHub's merge button offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MergeMethod {
     Squash,
@@ -265,7 +235,6 @@ impl MergeMethod {
     }
 }
 
-/// gh's arguments to send `reply` with `body` on pull request `number`. Approving may say nothing; the rest say `body`.
 fn reply_args(number: u32, reply: Reply, body: &str) -> Vec<String> {
     let number = number.to_string();
     let mut args: Vec<String> = match reply {
@@ -293,7 +262,6 @@ fn merge_args(number: u32, method: MergeMethod) -> [String; 4] {
     ["pr".into(), "merge".into(), number.to_string(), flag.into()]
 }
 
-/// Sends `reply` on pull request `number` as the user gh is signed in as.
 pub(crate) fn reply(
     folder: &Path,
     number: u32,
@@ -305,15 +273,12 @@ pub(crate) fn reply(
     run("gh", folder, &args).map(drop)
 }
 
-/// Merges pull request `number` into its base the way `method` says.
 pub(crate) fn merge(folder: &Path, number: u32, method: MergeMethod) -> Result<(), CommandError> {
     let args = merge_args(number, method);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     run("gh", folder, &args).map(drop)
 }
 
-/// Opens a pull request for the pushed branch `folder` is on, titled and described from its commits, and returns its
-/// address.
 pub(crate) fn create(folder: &Path) -> Result<String, CommandError> {
     let said = run("gh", folder, &["pr", "create", "--fill"])?;
     let address = said
@@ -324,7 +289,6 @@ pub(crate) fn create(folder: &Path) -> Result<String, CommandError> {
     Ok(address.to_owned())
 }
 
-/// Deletes the comment `delete_id` names, which the user wrote.
 pub(crate) fn delete_comment(folder: &Path, delete_id: &str) -> Result<(), CommandError> {
     const DELETE: &str =
         "query=mutation($id: ID!) { deleteIssueComment(input: {id: $id}) { clientMutationId } }";
@@ -343,8 +307,6 @@ pub(crate) fn delete_comment(folder: &Path, delete_id: &str) -> Result<(), Comma
     .map(drop)
 }
 
-/// What went wrong, in a sentence the user can act on, for the refusals gh gives most. Anything else reads as gh's own
-/// first line, without the API's prefix.
 pub(crate) fn explain(error: &CommandError) -> String {
     const KNOWN: [(&str, &str); 10] = [
         (
@@ -415,7 +377,6 @@ fn parse(json: &str) -> Result<Vec<PullRequest>, CommandError> {
     Ok(listed.into_iter().map(PullRequest::from).collect())
 }
 
-/// One pull request as `gh pr list --json` writes it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Listed {
@@ -444,13 +405,11 @@ struct Login {
     login: String,
 }
 
-/// A person or a team asked to review. Teams have a name and no login.
 #[derive(Deserialize)]
 struct Requested {
     login: Option<String>,
 }
 
-/// A check run from GitHub Actions and similar, or an older commit status.
 #[derive(Deserialize)]
 #[serde(tag = "__typename")]
 enum ListedCheck {
@@ -530,7 +489,6 @@ impl From<Listed> for PullRequest {
     }
 }
 
-/// One pull request as `gh pr view --json` writes it: what the list reads, and the rest of the page.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Viewed {
@@ -607,8 +565,6 @@ struct ViewedReview {
 }
 
 impl ViewedReview {
-    /// A review the user has not sent yet is not shown, nor an empty comment-only one, which is just the wrapper GitHub
-    /// puts around line comments.
     fn said(self) -> Option<Said> {
         let verdict = match self.state.as_str() {
             "APPROVED" => Verdict::Approved,
@@ -865,6 +821,14 @@ mod tests {
         assert_eq!(finished("MERGED").as_deref(), Some("2026-11-29T08:00:00Z"));
         assert_eq!(finished("CLOSED").as_deref(), Some("2026-11-29T09:00:00Z"));
         assert_eq!(finished("OPEN"), None, "an open one has not finished");
+    }
+
+    #[test]
+    fn a_commit_email_names_the_agent_only_for_a_known_address() {
+        assert_eq!(agent_of("noreply@anthropic.com"), Some(Provider::Claude));
+        assert_eq!(agent_of("cursoragent@Cursor.com"), Some(Provider::Cursor));
+        assert_eq!(agent_of("someone@example.com"), None);
+        assert_eq!(agent_of("no address"), None);
     }
 
     #[test]

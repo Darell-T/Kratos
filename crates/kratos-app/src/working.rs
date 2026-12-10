@@ -1,7 +1,3 @@
-//! The marks of an agent at work and words with a band of the agent's color sweeping across them. Each mark is one
-//! or more comets, bright heads with tapering tails, tracing a shape: an atom, the app icon, a figure eight, a ring or
-//! three petals.
-
 use std::{
     f32::consts::{PI, TAU},
     hash::BuildHasher,
@@ -17,49 +13,32 @@ use gpui::{
 
 use crate::{motion, theme};
 
-/// The shape a working mark traces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mark {
-    /// Three comets on orbits tilted a third of a turn apart, round a pulsing nucleus.
     Atom,
-    /// Two comets running from the bottom of the app icon's bowl out into its curls and back.
     Mori,
-    /// The app icon drawing itself in one stroke, then erasing.
     MoriDrawn,
     Infinity,
-    /// Two comets chasing round a ring, the gap between them opening and closing.
     Ring,
-    /// Three petals.
     Trefoil,
 }
 
-/// Seconds from one sheen to the next, the share of that the sweep takes, and how dim the icon is outside the band.
 const SHEEN: f32 = 1.8;
 const SHEEN_SWEEP: f32 = 0.6;
 const SHEEN_DIM: f32 = 0.5;
-/// The band's layers, widest first: each window's half width as a share of the icon, and its copy's strength.
 const SHEEN_LAYERS: [(f32, f32); 4] = [(0.34, 0.2), (0.24, 0.35), (0.15, 0.6), (0.07, 1.)];
-/// Seconds for a breathing icon to fade and come back.
 const BREATH: f32 = 1.4;
-/// Seconds for a mark to come back to where it started.
 const CYCLE: f32 = 2.4;
-/// How far the shapes reach from the middle, as a share of the mark's side.
 const REACH: f32 = 0.4;
-/// A tail's width at its head, a head's radius, and its glow's radius, as shares of the mark's side.
 const TAIL_WIDTH: f32 = 0.072;
 const HEAD: f32 = 0.05;
 const GLOW: f32 = 0.085;
 const GLOW_ALPHA: f32 = 0.13;
-/// How strongly Mori's faint icon shows under its comets.
 const OUTLINE_ALPHA: f32 = 0.28;
-/// The fewest pixels a tail's width, a head's radius and a glow's radius take, so a small mark in the sidebar still
-/// shows its comets.
 const TAIL_FLOOR: f32 = 1.3;
 const HEAD_FLOOR: f32 = 1.3;
 const GLOW_FLOOR: f32 = 2.4;
-/// Pieces a tail is drawn in, each narrower and fainter than the one ahead.
 const TAIL_PIECES: usize = 18;
-/// How long the band takes to cross the words and leave, in seconds, and its half width in letters.
 const SWEEP: f32 = 2.;
 const BAND: f32 = 3.;
 
@@ -73,8 +52,6 @@ impl Mark {
         Self::Trefoil,
     ];
 
-    /// A mark chosen at random for `key`. The same key gets the same mark until Kratos restarts, so a working row keeps
-    /// its mark while it redraws.
     pub(crate) fn random(key: impl std::hash::Hash) -> Self {
         static SALT: OnceLock<std::collections::hash_map::RandomState> = OnceLock::new();
         let hash = SALT.get_or_init(Default::default).hash_one(key);
@@ -90,7 +67,6 @@ impl Mark {
         }
     }
 
-    /// How many seconds behind its head a comet's tail reaches.
     fn tail(self) -> f32 {
         match self {
             Self::Atom | Self::Mori => 0.32,
@@ -101,7 +77,6 @@ impl Mark {
         }
     }
 
-    /// Where the `index`th comet's head is `time` seconds in, from the middle, with the shape's reach as 1.
     fn head(self, index: usize, time: f32) -> (f32, f32) {
         match self {
             Self::Atom => orbit(index, surge(time / 1.2 + index as f32 / 6.)),
@@ -118,9 +93,6 @@ impl Mark {
     }
 }
 
-/// A `side` pixels square icon, dimmed, with a band of light sweeping across it and then resting, to show its thread
-/// is working. GPUI draws an icon in one color, so the band is full-color copies of the icon seen through narrow
-/// windows that slide across it, a wide faint one under a narrow bright one.
 pub(crate) fn sheen(
     icon: impl Fn() -> Svg + 'static,
     side: f32,
@@ -149,7 +121,6 @@ pub(crate) fn sheen(
     )
 }
 
-/// `icon` breathing, fading and shrinking a little then coming back, to show its thread needs you.
 pub(crate) fn breathing(icon: Svg, id: impl Into<ElementId>) -> impl IntoElement {
     icon.with_animation(
         id,
@@ -165,7 +136,6 @@ pub(crate) fn breathing(icon: Svg, id: impl Into<ElementId>) -> impl IntoElement
     )
 }
 
-/// A working mark `side` pixels square, in `color`.
 pub(crate) fn working(mark: Mark, color: Rgba, side: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -175,12 +145,10 @@ pub(crate) fn working(mark: Mark, color: Rgba, side: f32) -> impl IntoElement {
     .flex_none()
 }
 
-/// The share of a lap `share` is at, sped up through the middle of the lap and slowed at its ends.
 fn surge(share: f32) -> f32 {
     share + 0.07 * (TAU * share).sin()
 }
 
-/// From 0 to 1 and back over a cycle, easing in and out at each end.
 fn there_and_back(time: f32) -> f32 {
     let half = CYCLE / 2.;
     let at = time.rem_euclid(CYCLE);
@@ -191,7 +159,6 @@ fn ease(share: f32) -> f32 {
     0.5 - 0.5 * (PI * share.clamp(0., 1.)).cos()
 }
 
-/// A point `share` of the way round the `index`th atom orbit, tilted `index` sixths of a turn.
 fn orbit(index: usize, share: f32) -> (f32, f32) {
     let tilt = index as f32 * PI / 3.;
     let (along, across) = ((share * TAU).cos(), (share * TAU).sin() * 0.34);
@@ -225,7 +192,6 @@ fn mirrored((x, y): (f32, f32), flip: bool) -> (f32, f32) {
     (if flip { -x } else { x }, y)
 }
 
-/// The app icon traced in one stroke `share` of the way from the left curl's tip to the right one's.
 fn mori_whole(share: f32) -> (f32, f32) {
     if share < 0.5 {
         mirrored(mori_half(1. - share * 2.), true)
@@ -234,8 +200,6 @@ fn mori_whole(share: f32) -> (f32, f32) {
     }
 }
 
-/// The right half of the app icon (`assets/app/mori.svg`), `share` of the way along it by length: from the bottom of
-/// the bowl, up its right side, and round into the curl.
 fn mori_half(share: f32) -> (f32, f32) {
     static PATH: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
     let path = PATH.get_or_init(mori_path);
@@ -248,7 +212,6 @@ fn mori_half(share: f32) -> (f32, f32) {
     )
 }
 
-/// The icon's right half sampled evenly by length, centred and scaled so it reaches about 1 from the middle.
 fn mori_path() -> Vec<(f32, f32)> {
     let bowl = (0..=60).map(|step| {
         let angle = PI / 2. - PI / 2. * step as f32 / 60.;
@@ -276,7 +239,6 @@ fn curve(from: (f32, f32), bend: (f32, f32), to: (f32, f32), share: f32) -> (f32
     (mix(from.0, bend.0, to.0), mix(from.1, bend.1, to.1))
 }
 
-/// `points` resampled to `count` + 1 points spaced evenly along the line through them.
 fn evenly(points: &[(f32, f32)], count: usize) -> Vec<(f32, f32)> {
     let lengths: Vec<f32> = std::iter::once(0.)
         .chain(points.windows(2).scan(0., |total, pair| {
@@ -302,7 +264,6 @@ fn evenly(points: &[(f32, f32)], count: usize) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// Turns a mark's own coordinates into the window's.
 struct Canvas {
     middle: Point<Pixels>,
     side: f32,
@@ -321,7 +282,6 @@ impl Canvas {
         }
     }
 
-    /// `share` of the mark's side, and at least `floor` pixels.
     fn span(&self, share: f32, floor: f32) -> Pixels {
         px((share * self.side).max(floor))
     }
@@ -389,7 +349,6 @@ fn paint_mark(mark: Mark, color: Rgba, bounds: Bounds<Pixels>, window: &mut Wind
     }
 }
 
-/// A comet whose head is at `head(time)`, its tail where the head was over the last `tail` seconds.
 fn paint_comet(
     canvas: &Canvas,
     head: impl Fn(f32) -> (f32, f32),
@@ -411,7 +370,6 @@ fn paint_comet(
     canvas.head(head(time), window);
 }
 
-/// The app icon, faint, for Mori's comets to run along, so the shape reads even when the mark is small.
 fn paint_outline(canvas: &Canvas, window: &mut Window) {
     let pieces = 48;
     let width = canvas.span(TAIL_WIDTH * 0.8, TAIL_FLOOR * 0.8);
@@ -427,7 +385,6 @@ fn paint_outline(canvas: &Canvas, window: &mut Window) {
     }
 }
 
-/// The icon written from its left curl to its right one, then rubbed out from the left.
 fn paint_drawn(canvas: &Canvas, time: f32, window: &mut Window) {
     let at = time.rem_euclid(CYCLE);
     let written = ease(at / 1.4);
@@ -449,7 +406,6 @@ fn paint_drawn(canvas: &Canvas, time: f32, window: &mut Window) {
     }
 }
 
-/// `words` in the muted text color, with a band of `color` sweeping across them while the agent works.
 pub(crate) fn shimmer(words: impl Into<SharedString>, color: Rgba) -> Div {
     let words = words.into();
     let painted = words.clone();
@@ -504,8 +460,6 @@ fn paint_shimmer(
     .ok();
 }
 
-/// How much of the band's color the `index`th of `letters` letters takes `time` seconds in, from 0 to 1. The band
-/// starts before the first letter and leaves past the last.
 fn glow(index: usize, letters: usize, time: f32) -> f32 {
     let travel = letters as f32 + BAND * 2.;
     let middle = time.rem_euclid(SWEEP) / SWEEP * travel - BAND;

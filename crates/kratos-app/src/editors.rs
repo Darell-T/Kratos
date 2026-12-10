@@ -1,7 +1,3 @@
-//! The code editors installed on this machine, and how to open a file in one at a line. An editor counts as installed
-//! when its command is on the PATH or its app is where its installer puts it. Files open through the editor's own
-//! link scheme (`zed://file/...`), which the system hands to the editor, so nothing is run directly.
-
 use std::{
     env,
     ffi::OsString,
@@ -39,7 +35,6 @@ impl Editor {
         }
     }
 
-    /// The command its installer puts on the PATH.
     fn command(self) -> &'static str {
         match self {
             Self::Zed => "zed",
@@ -58,8 +53,6 @@ impl Editor {
         }
     }
 
-    /// Where its installer puts the app, relative to the per-user programs folder on Windows and to the
-    /// Applications folder on macOS.
     fn app(self) -> (&'static str, &'static str) {
         match self {
             Self::Zed => ("Zed/Zed.exe", "Zed.app"),
@@ -69,7 +62,6 @@ impl Editor {
         }
     }
 
-    /// The link that opens `path` at `line` in this editor.
     pub(crate) fn link(self, path: &Path, line: u32) -> String {
         let path = path.to_string_lossy().replace('\\', "/");
         let path = path.strip_prefix('/').unwrap_or(&path);
@@ -87,7 +79,6 @@ impl Editor {
     }
 }
 
-/// The editors installed here, in the order they are offered.
 pub(crate) fn installed() -> Vec<Editor> {
     let places = Places {
         path: env::var_os("PATH"),
@@ -103,7 +94,6 @@ pub(crate) fn installed() -> Vec<Editor> {
     places.installed(|path| path.exists())
 }
 
-/// Where to look for editors.
 struct Places {
     path: Option<OsString>,
     programs: Option<PathBuf>,
@@ -118,7 +108,6 @@ impl Places {
             .collect()
     }
 
-    /// Every file whose presence means `editor` is installed.
     fn candidates(&self, editor: Editor) -> Vec<PathBuf> {
         let (windows_app, mac_app) = editor.app();
         let commands = [

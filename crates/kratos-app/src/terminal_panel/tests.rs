@@ -1,6 +1,3 @@
-//! The panel against a real shell in GPUI's headless test window: keys go in the way a keyboard sends them, and
-//! the checks read what the shell printed back.
-
 use std::{
     thread,
     time::{Duration, Instant},
@@ -24,7 +21,6 @@ use crate::{
     theme::Appearance,
 };
 
-/// A shell that starts fast and echoes what it is given.
 fn shell() -> ShellKind {
     terminal::shells()
         .into_iter()
@@ -45,7 +41,6 @@ fn screen(panel: &Entity<TerminalPanel>, cx: &mut VisualTestContext) -> String {
     })
 }
 
-/// Lets the shell answer until `done` holds for what it printed, or fails after a while.
 fn wait_for(
     panel: &Entity<TerminalPanel>,
     cx: &mut VisualTestContext,
@@ -69,7 +64,6 @@ fn wait_for(
 
 fn open(cx: &mut TestAppContext) -> (Entity<TerminalPanel>, &mut VisualTestContext) {
     let folder = std::env::current_dir().expect("the tests run in a folder");
-    // The shell answers on its own reader thread, which the test scheduler would otherwise reject.
     cx.executor().allow_parking();
     let (panel, cx) = cx.add_window_view(|_, cx| {
         let mut panel = TerminalPanel::new(folder, &CodeStyle::kratos(Appearance::Dark), cx);

@@ -1,5 +1,3 @@
-//! Finding things in the terminal's text: the link under the pointer, and what the user searches the history for.
-
 use std::path::Path;
 
 use alacritty_terminal::{
@@ -23,21 +21,17 @@ use crate::{
 };
 use std::{cell::RefCell, rc::Rc};
 
-/// A run of text with no spaces or brackets, which is how a link or a path shows in a terminal.
 const WORD: &str = r#"[^\s"'`()\[\]{}<>|]+"#;
 
-/// What Ctrl+click on the terminal's text opens.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Link {
     Web(String),
-    /// A project file, by its path from the project's folder, at a line when the text named one.
     File {
         path: SharedString,
         line: Option<u32>,
     },
 }
 
-/// The link at `point` and the cells it covers, if the text there is a web address or a file in `folder`.
 pub(super) fn link_at<T>(term: &Term<T>, point: GridPoint, folder: &Path) -> Option<(Match, Link)> {
     let mut word = RegexSearch::new(WORD).ok()?;
     let start = GridPoint::new(point.line, Column(0));
@@ -62,7 +56,6 @@ fn link(text: &str, folder: &Path) -> Option<Link> {
     })
 }
 
-/// Splits `src/main.rs:12` or `src/main.rs:12:5` into the path and its line.
 fn with_line(text: &str) -> (&str, Option<u32>) {
     let mut path = text;
     let mut line = None;
@@ -78,7 +71,6 @@ fn with_line(text: &str) -> (&str, Option<u32>) {
     (path, line)
 }
 
-/// A search through the terminal's history, with what it last found.
 pub(super) struct Search {
     pub(super) query: String,
     pub(super) regex: Option<RegexSearch>,
@@ -94,7 +86,6 @@ impl Search {
         }
     }
 
-    /// Searches again for the query as it now reads, starting from the newest text.
     pub(super) fn retype<T>(&mut self, query: String, term: &Term<T>) {
         self.regex = RegexSearch::new(&literal(&query)).ok();
         self.query = query;
@@ -102,7 +93,6 @@ impl Search {
         self.step(Direction::Left, term);
     }
 
-    /// Moves to the next match: older text going `Left`, newer going `Right`, wrapping at either end.
     pub(super) fn step<T>(&mut self, direction: Direction, term: &Term<T>) {
         let Some(regex) = self.regex.as_mut().filter(|_| !self.query.is_empty()) else {
             self.found = None;
@@ -120,7 +110,6 @@ impl Search {
         self.found = term.search_next(regex, origin, direction, side, None);
     }
 
-    /// Every match on the lines in view, for the grid to light up.
     pub(super) fn in_view<T>(&self, term: &Term<T>) -> Vec<Match> {
         let Some(mut regex) = self.regex.clone().filter(|_| !self.query.is_empty()) else {
             return Vec::new();
@@ -148,8 +137,6 @@ impl TerminalPanel {
         cx.notify();
     }
 
-    /// While the search is open, keys edit and step through it instead of reaching the shell. Says whether the
-    /// search took the key. Typed characters still come through the text input, which hands them to the search.
     pub(super) fn search_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
         let Some(search) = &self.search else {
             return false;
@@ -177,7 +164,6 @@ impl TerminalPanel {
         true
     }
 
-    /// Adds `text` to what the search looks for.
     pub(super) fn search_for(&mut self, text: &str, cx: &mut Context<Self>) {
         if let Some(search) = &self.search {
             let query = format!("{}{}", search.query, text.replace(['\r', '\n'], " "));
@@ -193,7 +179,6 @@ impl TerminalPanel {
         self.with_search(cx, |search, term| search.step(direction, term));
     }
 
-    /// Changes the search against the shell's text, then scrolls the history to what it found.
     fn with_search(
         &mut self,
         cx: &mut Context<Self>,
@@ -211,7 +196,6 @@ impl TerminalPanel {
         cx.notify();
     }
 
-    /// The matches to light up: the one the search stopped on, then the rest in view.
     pub(super) fn found(&self, session: &Rc<RefCell<Session>>) -> Vec<Match> {
         let Some(search) = &self.search else {
             return Vec::new();
@@ -236,7 +220,6 @@ impl TerminalPanel {
         link_at(&term, cell, &self.folder)
     }
 
-    /// Underlines the link under the pointer while Ctrl is `held`.
     pub(super) fn hover(&mut self, position: Point<Pixels>, held: bool, cx: &mut Context<Self>) {
         let link = held
             .then(|| self.link_under(position))
@@ -248,7 +231,6 @@ impl TerminalPanel {
         }
     }
 
-    /// Opens the link at `position`, if there is one there. Says whether there was.
     pub(super) fn open_link(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         let Some((_, link)) = self.link_under(position) else {
             return false;
@@ -262,7 +244,6 @@ impl TerminalPanel {
         true
     }
 
-    /// The magnifier in the header, which opens and closes the search.
     pub(super) fn search_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("search-terminal")
@@ -284,7 +265,6 @@ impl TerminalPanel {
             .child(Icon::SEARCH.render(13., theme::text_muted()))
     }
 
-    /// The search's row under the header: what it looks for, whether it found it, and buttons to step and close.
     pub(super) fn search_bar(&self, search: &Search, cx: &mut Context<Self>) -> impl IntoElement {
         let missing = !search.query.is_empty() && search.found.is_none();
         let query = div().flex_1().min_w_0().truncate();
@@ -354,7 +334,6 @@ fn bar_button(
         .child(icon.render(12., theme::text_muted()))
 }
 
-/// `query` as a pattern that matches its exact text.
 fn literal(query: &str) -> String {
     let mut pattern = String::with_capacity(query.len());
     for c in query.chars() {

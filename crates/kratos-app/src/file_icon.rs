@@ -1,9 +1,5 @@
-//! Colored icons for files and folders in the file tree, picked by a file's extension, from the Material Icon Theme
-//! (see assets/icons/files/LICENSE). Unlike the line icons, they keep their own colors, so they draw as images.
-
 use gpui::{Img, Styled, img, px};
 
-/// A file or folder icon: the path GPUI asks for it by, and its SVG.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FileIcon {
     pub(crate) path: &'static str,
@@ -175,7 +171,6 @@ impl FileIcon {
         Self::FOLDER_SRC_OPEN,
     ];
 
-    /// The icon for a file called `name`: by its extension, or a plain page.
     pub(crate) fn file(name: &str) -> Self {
         let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
         EXTENSIONS
@@ -184,7 +179,6 @@ impl FileIcon {
             .map_or(Self::DOCUMENT, |&(_, icon)| icon)
     }
 
-    /// The icon for a folder called `name`, open or closed. Source folders get their own.
     pub(crate) fn folder(name: &str, open: bool) -> Self {
         match (name == "src", open) {
             (true, false) => Self::FOLDER_SRC,
@@ -199,7 +193,6 @@ impl FileIcon {
     }
 }
 
-/// Which extensions each icon is for.
 const EXTENSIONS: &[(&[&str], FileIcon)] = &[
     (&["rs"], FileIcon::RUST),
     (&["ts", "mts", "cts"], FileIcon::TYPESCRIPT),

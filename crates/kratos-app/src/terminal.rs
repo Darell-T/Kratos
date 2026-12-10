@@ -1,7 +1,3 @@
-//! A terminal: a shell running in a pseudo-terminal (ConPTY on Windows), whose output alacritty's emulator reads into
-//! a grid of cells. This module finds the shells installed here, starts one, turns keys into the bytes a shell
-//! expects, and says what color each cell is. The terminal panel draws the grid.
-
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -24,7 +20,6 @@ use alacritty_terminal::{
 };
 use gpui::{Hsla, Keystroke, Rgba};
 
-/// A shell the panel can start: its name in the panel, and the program and arguments that start it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ShellKind {
     pub(crate) name: &'static str,
@@ -32,7 +27,6 @@ pub(crate) struct ShellKind {
     args: Vec<&'static str>,
 }
 
-/// Where to look for shells, so the search can be tested with made-up places.
 struct Places {
     path: Option<OsString>,
     system_root: Option<PathBuf>,
@@ -40,7 +34,6 @@ struct Places {
     login_shell: Option<PathBuf>,
 }
 
-/// The shells installed here, the one a new terminal starts first.
 pub(crate) fn shells() -> Vec<ShellKind> {
     let places = Places {
         path: env::var_os("PATH"),
@@ -89,7 +82,6 @@ impl Places {
             .as_ref()
             .map(|dir| dir.join(r"WindowsPowerShell\v1.0\powershell.exe"))
             .filter(|path| exists(path));
-        // Git for Windows puts git.exe in its cmd folder and Bash in its bin folder.
         let git_bash = in_programs(r"Git\bin\bash.exe").or_else(|| {
             let git = self.on_path("git.exe", &exists)?;
             let bash = git.parent()?.parent()?.join(r"bin\bash.exe");
@@ -155,7 +147,6 @@ fn unix_name(program: &Path) -> Option<&'static str> {
     }
 }
 
-/// The grid's size in cells, and one cell's size in whole pixels, which some programs ask for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GridSize {
     pub(crate) columns: u16,
@@ -189,19 +180,15 @@ impl Dimensions for GridSize {
     }
 }
 
-/// Hands the emulator's events to the window, which waits on the other end of the channel.
 #[derive(Clone)]
 pub(crate) struct Listener(async_channel::Sender<Event>);
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
-        // The window only stops listening once the terminal is gone, so a failed send has no one to tell.
         self.0.try_send(event).ok();
     }
 }
 
-/// A running shell: the emulator's grid, shared with the thread that reads the shell's output, and the line to the
-/// shell's input.
 pub(crate) struct Session {
     pub(crate) term: Arc<FairMutex<Term<Listener>>>,
     input: EventLoopSender,
@@ -209,7 +196,6 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    /// Starts `kind` in `folder`. Its events, such as new output, arrive on the returned channel.
     pub(crate) fn start(
         kind: &ShellKind,
         folder: &Path,
@@ -244,13 +230,10 @@ impl Session {
         Ok((Self { term, input, size }, events))
     }
 
-    /// Sends bytes to the shell as if typed.
     pub(crate) fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
-        // Fails only once the shell has exited, when there is nothing left to type into.
         self.input.send(Msg::Input(bytes.into())).ok();
     }
 
-    /// Fits the grid and the shell to `size`, if it changed.
     pub(crate) fn resize(&mut self, size: GridSize) {
         if size == self.size || size.columns == 0 || size.lines == 0 {
             return;
@@ -260,7 +243,6 @@ impl Session {
         self.input.send(Msg::Resize(size.window())).ok();
     }
 
-    /// Pastes `text`, marked as a paste when the shell asked for that, so it is not run line by line.
     pub(crate) fn paste(&self, text: &str) {
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
@@ -272,7 +254,6 @@ impl Session {
         self.write(bytes.into_bytes());
     }
 
-    /// Answers what the emulator asks the window for: replies the shell is waiting on.
     pub(crate) fn answer(&self, event: &Event, ansi: &[Hsla; 16]) {
         match event {
             Event::PtyWrite(text) => self.write(text.clone().into_bytes()),
@@ -301,8 +282,6 @@ impl Drop for Session {
     }
 }
 
-/// The color a cell's foreground or background is drawn in, from the shell's own colors where it set them and the
-/// theme's sixteen otherwise.
 pub(crate) fn color(color: Color, colors: &term::color::Colors, ansi: &[Hsla; 16]) -> Hsla {
     match color {
         Color::Spec(rgb) => from_rgb(rgb),
@@ -325,7 +304,6 @@ fn from_rgb(rgb: Rgb) -> Hsla {
     .into()
 }
 
-/// The 256-color palette: the sixteen, a 6×6×6 color cube, then 24 grays.
 fn indexed(index: u8, ansi: &[Hsla; 16]) -> Hsla {
     match index {
         0..16 => ansi[usize::from(index)],
@@ -358,26 +336,17 @@ fn named_color(named: NamedColor, ansi: &[Hsla; 16]) -> Hsla {
         NamedColor::DimForeground => crate::theme::text_muted().into(),
         NamedColor::Background => gpui::transparent_black(),
         _ if index < 16 => ansi[index],
-        // The dim eight follow the cursor in the list and are the normal eight, faded.
         _ => ansi[index - NamedColor::DimBlack as usize].opacity(0.7),
     }
 }
 
-/// What a key pressed in the terminal does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Press {
-    /// Ctrl+` belongs to the window, which shows and hides the terminal.
     Window,
-    /// Ctrl+Shift+C always; Ctrl+C only while text is selected, since otherwise it interrupts the shell.
     Copy,
-    /// Ctrl+V or Shift+Insert.
     Paste,
-    /// Ctrl+Shift+F opens the search. Plain Ctrl+F stays with the shell, where it moves the cursor forward.
     Find,
-    /// A character typed with no Ctrl or Alt. It reaches the shell through the window's text input, where an input
-    /// method can first compose it, as Chinese, Japanese and Korean typing needs.
     Text,
-    /// Everything else goes to the shell.
     Shell,
 }
 
@@ -396,8 +365,6 @@ impl Press {
     }
 }
 
-/// Whether `keystroke` types a character. Enter and Tab carry one on some systems but stay keys, since a shell wants
-/// the key's own code for them.
 fn typed(keystroke: &Keystroke) -> bool {
     let held = &keystroke.modifiers;
     let text = keystroke.key_char.as_deref().unwrap_or_default();
@@ -406,7 +373,6 @@ fn typed(keystroke: &Keystroke) -> bool {
         && !(held.control || held.alt || held.platform)
 }
 
-/// The bytes a keystroke sends to the shell, or `None` when the terminal leaves the key to the window.
 pub(crate) fn encode(keystroke: &Keystroke, mode: TermMode) -> Option<Cow<'static, [u8]>> {
     let modifiers = &keystroke.modifiers;
     if modifiers.platform {
@@ -430,7 +396,6 @@ fn with_alt(mut bytes: Vec<u8>, alt: bool) -> Cow<'static, [u8]> {
     bytes.into()
 }
 
-/// The xterm modifier number for keys that take one: 1 plus shift 1, alt 2 and control 4.
 fn modifier_code(keystroke: &Keystroke) -> u8 {
     let modifiers = &keystroke.modifiers;
     1 + u8::from(modifiers.shift) + 2 * u8::from(modifiers.alt) + 4 * u8::from(modifiers.control)
@@ -508,7 +473,6 @@ fn function_key(key: &str, code: u8) -> Option<Cow<'static, [u8]>> {
     Some(Cow::Owned(text.into_bytes()))
 }
 
-/// The control character Ctrl and `key` make: Ctrl+A is 1 through Ctrl+Z at 26, and a few marks reach the rest.
 fn control_byte(key: &str) -> Option<u8> {
     let mut chars = key.chars();
     let (Some(only), None) = (chars.next(), chars.next()) else {
@@ -599,7 +563,6 @@ mod tests {
         assert_eq!(sent("cmd-c", TermMode::NONE), None);
     }
 
-    // The test uses Windows paths. On Unix the drive letter's colon would split PATH.
     #[cfg(windows)]
     #[test]
     fn the_shells_found_on_windows_come_in_order_and_skip_what_is_missing() {

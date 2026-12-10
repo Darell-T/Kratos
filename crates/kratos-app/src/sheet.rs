@@ -1,7 +1,3 @@
-//! The code sheet: a wide pane of glass over a thread with the project's files on the left and, on the right, the
-//! file picked, as the diff of the thread's changes to it if it has any and as the whole file otherwise, with a button
-//! that opens it in the user's own editor.
-
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -41,49 +37,36 @@ pub(crate) use open_in::*;
 const HEADER: f32 = 46.;
 const RADIUS: f32 = 14.;
 const BUTTON: f32 = 28.;
-/// The file list's width at most and at least; between them it takes a share of the sheet.
 const TREE_WIDTH: f32 = 250.;
 const TREE_NARROWEST: f32 = 170.;
-/// The wash behind a search's match, and behind the line it found in an open file.
 const FOUND: u32 = 0xFFD86B40;
 const FOUND_LINE: u32 = 0xFFD86B1A;
-/// The sheet's width at first, and the narrowest it can be dragged to. It is never wider than the thread.
 pub(crate) const WIDTH: f32 = 900.;
 pub(crate) const NARROWEST: f32 = 520.;
-/// The longest file shown whole; past it, the rest is left out.
 const MOST_LINES: usize = 3000;
-/// The biggest file read at all. A bigger one would stall the window to read, and is rarely code.
 const MOST_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Why a file can't be shown, said as a notice: a title and what to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Unreadable {
     pub(crate) title: &'static str,
     pub(crate) detail: SharedString,
 }
 
-/// The file the sheet shows.
 pub(crate) enum View {
     Diff {
         diff: Diff,
         picked: Option<(u32, u32)>,
-        /// Whether each hunk can be put back, as a diff of changes not yet committed can.
         undoable: bool,
     },
     File {
         path: SharedString,
-        /// The file's lines, or why it could not be read.
         lines: Result<Vec<SharedString>, Unreadable>,
-        /// The line a search found, shown picked out, counted from one.
         found: Option<u32>,
-        /// The lines picked to add to the chat: where the pick started and where it reaches.
         picked: Option<(u32, u32)>,
     },
 }
 
 impl View {
-    /// The diff if the file has changes, and the file read from `project` otherwise. A line a search `found` always
-    /// opens the file itself, at that line.
     pub(crate) fn open(
         path: SharedString,
         diff: Option<&'static Diff>,
@@ -116,7 +99,6 @@ impl View {
         }
     }
 
-    /// Picks `line`, or stretches the pick to it when `extend` and a pick is already made.
     pub(crate) fn pick(&mut self, line: u32, extend: bool) {
         let picked = self.picked_mut();
         *picked = match (*picked, extend) {
@@ -125,13 +107,11 @@ impl View {
         };
     }
 
-    /// The picked lines, first to last.
     fn picked(&self) -> Option<(u32, u32)> {
         let (Self::Diff { picked, .. } | Self::File { picked, .. }) = self;
         picked.map(|(from, to)| (from.min(to), from.max(to)))
     }
 
-    /// Takes the pick as a reference to its lines, for the chat.
     pub(crate) fn take_picked(&mut self) -> Option<SharedString> {
         let (first, last) = self.picked()?;
         let path = self.path();
@@ -146,7 +126,6 @@ impl View {
         }
     }
 
-    /// The line an editor should open at: the first change, the line a search found, or the top.
     pub(crate) fn line(&self) -> u32 {
         match self {
             Self::Diff { diff, .. } => diff.first_change(),
@@ -155,16 +134,12 @@ impl View {
     }
 }
 
-/// Opening a file at a line.
 pub(crate) type OpenLine = Rc<dyn Fn(SharedString, u32, &mut Window, &mut App)>;
 
-/// Picking a line, or stretching the pick to it when Shift is held.
 pub(crate) type PickLine = Rc<dyn Fn(u32, bool, &mut Window, &mut App)>;
 
-/// Showing the list `Side` names at the sheet's side.
 pub(crate) type PickSide = Rc<dyn Fn(Side, &mut Window, &mut App)>;
 
-/// Which list the sheet's side shows: the project's files, or what git sees changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Side {
     #[default]
@@ -172,14 +147,11 @@ pub(crate) enum Side {
     Changes,
 }
 
-/// What the sheet's parts do: open a file, open one at a line a search found, open or close a folder, close the sheet,
-/// pick lines and add them to the chat, switch the side's list, and undo a hunk of the diff shown.
 pub(crate) struct Actions {
     pub(crate) open: OpenFile,
     pub(crate) open_line: OpenLine,
     pub(crate) folder: OpenFile,
     pub(crate) close: WindowAction,
-    /// Makes the sheet cover the whole panel, or puts it back beside the conversation.
     pub(crate) full_screen: WindowAction,
     pub(crate) pick: PickLine,
     pub(crate) add_to_chat: WindowAction,
@@ -188,18 +160,13 @@ pub(crate) struct Actions {
     pub(crate) choose_folder: WindowAction,
 }
 
-/// Where the project search stands.
 #[derive(Clone, Copy)]
 pub(crate) enum Searched<'a> {
-    /// The box is empty, so the tree shows.
     Idle,
-    /// A query is waiting on its search.
     Searching,
     Found(&'a Results),
 }
 
-/// What the sheet shows: the file picked, if any, the list at its side, the tree's rows, the files the thread changed,
-/// the search box and what it found, the Changes tab and how many files git sees changed, and how wide the sheet is.
 pub(crate) struct Contents<'a> {
     pub(crate) side: Side,
     pub(crate) git: &'a Entity<GitTab>,
@@ -211,7 +178,6 @@ pub(crate) struct Contents<'a> {
     pub(crate) search_state: Searched<'a>,
     pub(crate) scroll: &'a Glide,
     pub(crate) width: f32,
-    /// The sheet covers the whole panel.
     pub(crate) full: bool,
 }
 
@@ -255,12 +221,10 @@ pub(crate) fn sheet(
     )
 }
 
-/// The tree's width in a sheet `width` wide: a share of it, within bounds.
 fn tree_width(width: f32) -> f32 {
     (width * 0.28).clamp(TREE_NARROWEST, TREE_WIDTH)
 }
 
-/// The sheet's left side: the Files and Changes tabs over the list the tab chosen shows.
 fn side(contents: &Contents, selected: Option<SharedString>, actions: &Actions) -> Div {
     div()
         .w(px(tree_width(contents.width)))
@@ -329,7 +293,6 @@ fn tabs(chosen: Side, changed: Option<usize>, actions: &Actions) -> Div {
         .child(tab(Side::Changes, "Changes", changed))
 }
 
-/// The search box over the project's files, or, while it holds a query, what the search found.
 fn files(contents: &Contents, selected: Option<SharedString>, actions: &Actions) -> Div {
     let mut list = div()
         .id("files")
@@ -394,7 +357,6 @@ fn files(contents: &Contents, selected: Option<SharedString>, actions: &Actions)
         .child(list)
 }
 
-/// The tree's rows, with the files the thread changed showing their counts.
 fn tree(
     rows: &[Row],
     changes: &[&'static Diff],
@@ -431,7 +393,6 @@ fn tree(
         .collect()
 }
 
-/// What a search found: files by name, then lines of code, each line under its file's name.
 fn found(results: &Results, actions: &Actions) -> Vec<AnyElement> {
     let mut rows = Vec::new();
     if results.files.is_empty() && results.lines.is_empty() {
@@ -522,7 +483,6 @@ fn found(results: &Results, actions: &Actions) -> Vec<AnyElement> {
     rows
 }
 
-/// A row of the file list: clickable, lit under the pointer and when it is the file shown.
 pub(crate) fn list_row(id: impl Into<gpui::ElementId>, selected: bool) -> Stateful<Div> {
     div()
         .id(id)
@@ -544,8 +504,6 @@ pub(crate) fn list_row(id: impl Into<gpui::ElementId>, selected: bool) -> Statef
         .cursor_pointer()
 }
 
-/// A name that ends short of the row's end rather than running past it. It gives way in the middle, so a cut name
-/// still shows its extension.
 pub(crate) fn name(text: SharedString) -> Div {
     div()
         .flex_1()
@@ -556,7 +514,6 @@ pub(crate) fn name(text: SharedString) -> Div {
         .child(text)
 }
 
-/// A small heading in the list.
 pub(crate) fn note(text: &'static str) -> Div {
     div()
         .h(px(26.))
@@ -569,7 +526,6 @@ pub(crate) fn note(text: &'static str) -> Div {
         .child(text)
 }
 
-/// Before a file is picked.
 fn empty() -> AnyElement {
     notice(
         "No file open",
@@ -578,7 +534,6 @@ fn empty() -> AnyElement {
     .into_any_element()
 }
 
-/// The first lines of the file at `full`, called `path` when saying why it can't be read.
 fn read(full: &Path, path: &str) -> Result<Vec<SharedString>, Unreadable> {
     let size = fs::metadata(full)
         .map_err(|error| unreadable(&error, path))?
@@ -621,8 +576,6 @@ fn unreadable(error: &std::io::Error, path: &str) -> Unreadable {
     }
 }
 
-/// The diff or the file: the gutter stays put while the code scrolls sideways under long lines, and both scroll up and
-/// down together.
 fn body(view: &View, style: &CodeStyle, scroll: &Glide, actions: &Actions) -> AnyElement {
     let columns = match view {
         View::Diff { diff, undoable, .. } => {
@@ -677,7 +630,6 @@ fn header(
         .child(icon_button("close-sheet", Icon::X).on_click(move |_, window, cx| close(window, cx)))
 }
 
-/// The file's name and its changes, and the button that opens it in an editor.
 fn title(view: &View, open_in: Entity<OpenIn>, actions: &Actions) -> Div {
     let path = view.path();
     let (folder, file) = path.rsplit_once('/').unwrap_or(("", &path));
@@ -695,7 +647,6 @@ fn title(view: &View, open_in: Entity<OpenIn>, actions: &Actions) -> Div {
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                // When the sheet is narrow the folder gives way, and the file's name stays whole.
                 .when(!folder.is_empty(), |name| {
                     name.child(
                         div()
@@ -725,7 +676,6 @@ fn title(view: &View, open_in: Entity<OpenIn>, actions: &Actions) -> Div {
         .child(open_in)
 }
 
-/// The button that sends the picked lines to the composer as a chip.
 fn add_to_chat((first, last): (u32, u32), add: WindowAction) -> impl IntoElement {
     let lines = if first == last {
         format!("Line {first}")
@@ -763,8 +713,6 @@ fn icon_button(id: &'static str, icon: Icon) -> Stateful<Div> {
         .child(icon.render(14., theme::text_muted()))
 }
 
-/// The whole file, numbered and colored, with the line a search found and the lines picked for the chat picked out.
-/// A click on a line's number picks it, and Shift+click stretches the pick.
 fn file(
     lines: &[SharedString],
     (found, picked): (Option<u32>, Option<(u32, u32)>),
@@ -808,7 +756,6 @@ fn file(
         })
 }
 
-/// An editor's mark, in the text color.
 fn mark(editor: Editor) -> impl IntoElement {
     editor.mark().render(13., theme::text())
 }

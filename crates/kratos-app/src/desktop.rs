@@ -1,18 +1,10 @@
-//! The desktop picture behind the window, read once so clear glass can tint only as much as that picture needs for
-//! text to read over it.
-
 use std::path::PathBuf;
 
 use gpui::Rgba;
 
-/// Of the picture's pixels, the share brighter than the shade text must read over. Text crosses the bright parts of a
-/// picture too, so the shade is near the brightest, not the average; the very brightest few are left to the tint's
-/// margin.
 const BRIGHT_SHARE: f32 = 0.1;
-/// Pixels on a side once the picture is shrunk for reading. Plenty for a brightness spread, and quick to decode.
 const SAMPLE: u32 = 64;
 
-/// The bright shade of the desktop picture, or nothing when there is no picture to read.
 pub(crate) fn shade() -> Option<Rgba> {
     let picture = image::open(picture_path()?)
         .ok()?
@@ -21,7 +13,6 @@ pub(crate) fn shade() -> Option<Rgba> {
     bright_shade(picture.pixels().map(|pixel| pixel.0))
 }
 
-/// The color `BRIGHT_SHARE` of the way down from the brightest of `pixels`.
 fn bright_shade(pixels: impl Iterator<Item = [u8; 3]>) -> Option<Rgba> {
     let mut colors: Vec<[u8; 3]> = pixels.collect();
     colors.sort_by(|a, b| luminance(*a).total_cmp(&luminance(*b)));
@@ -46,7 +37,6 @@ fn picture_path() -> Option<PathBuf> {
     };
     let mut path = [0u16; 260];
     #[allow(unsafe_code, reason = "SystemParametersInfoW has no safe wrapper")]
-    // SAFETY: the buffer is MAX_PATH wide characters, the length SPI_GETDESKWALLPAPER writes at most.
     let read = unsafe {
         SystemParametersInfoW(
             SPI_GETDESKWALLPAPER,

@@ -1,8 +1,3 @@
-//! The Pull requests page: the pull request states with their counts beside the title, above a table of the pull
-//! requests in the chosen state, each with GitHub's own state and check marks, a block per CI check, its size, and a line saying what
-//! it is waiting on. It reads them through gh off the window's thread, and when gh is not signed in to GitHub it
-//! offers the sign-in, which shows a one-time code to type on github.com.
-
 use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -34,10 +29,8 @@ use crate::{
 const CHECKS_WIDTH: f32 = 128.;
 const SIZE_WIDTH: f32 = 92.;
 const UPDATED_WIDTH: f32 = 40.;
-/// Past this many checks the bar shows the first ones and a count of the rest.
 const MOST_BLOCKS: usize = 12;
 
-/// The click that opens a pull request in a new tab, as the right-click menu names it.
 const NEW_TAB_CLICK: &str = if cfg!(target_os = "macos") {
     "Cmd+Click"
 } else {
@@ -50,21 +43,16 @@ pub(crate) use view::*;
 const SIGNED_OUT: &str = "Sign in to GitHub to see this project's pull requests.";
 const EXPIRED: &str = "Your GitHub sign-in has expired. Sign in again to see pull requests.";
 
-/// A pull request as the page lists it: the pull request, its group for the signed-in user, and whether that user is
-/// asked to review it.
 struct Listed {
     pull: PullRequest,
     group: Group,
     asked_me: bool,
 }
 
-/// What the page has to show.
 enum Shown {
-    /// Not opened yet, so nothing has been read.
     Unread,
     Loading(&'static str),
     SignedOut(&'static str),
-    /// Waiting for the user to type `code` at `url`.
     SigningIn {
         code: SharedString,
         url: String,
@@ -74,7 +62,6 @@ enum Shown {
     Listed(Vec<Listed>),
 }
 
-/// The state the user has chosen, which picks the pull requests the table lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filter {
     Open,
@@ -129,7 +116,6 @@ impl Filter {
         }
     }
 
-    /// Where an open pull request stands besides being open. One waiting on a review stands nowhere else.
     fn standing(pull: &PullRequest) -> Option<Self> {
         if pull.draft {
             Some(Self::Drafts)
@@ -153,15 +139,10 @@ pub(crate) fn merged_color() -> Rgba {
     theme::dark_or_light(0xB39DEB, 0x7A52C7)
 }
 
-/// Where the user asked to see a pull request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Opening {
-    /// In place of the list, which going back returns to: a click.
     Here,
-    /// In a new tab behind this one, so the list stays to pick more: Ctrl+click (Cmd+click on macOS), a middle
-    /// click, or the right-click menu.
     Behind,
-    /// In a new tab that comes to the front: dropped on the tab bar.
     InFront,
 }
 
@@ -172,7 +153,6 @@ pub(crate) struct OpenPull {
 
 impl EventEmitter<OpenPull> for PullsPage {}
 
-/// A pull request being dragged from the list, to drop on the tab bar.
 #[derive(Clone)]
 pub(crate) struct DraggedPull(pub(crate) PullRequest);
 
@@ -201,25 +181,19 @@ pub(crate) struct PullsPage {
     folder: PathBuf,
     shown: Shown,
     filter: Filter,
-    /// The pull requests some tab shows now, which the list dims.
     in_tabs: Vec<u32>,
-    /// The pull request whose right-click menu is open, and where the pointer was.
     menu: Option<(PullRequest, Point<Pixels>)>,
     table_scroll: ScrollHandle,
-    /// Narrows the list to pull requests whose title, number, branch, or author holds what is typed.
     search: Entity<TextareaState>,
     _search_changed: Subscription,
-    /// The read or sign-in under way. A newer one replaces it, so a stale answer never lands.
     work: Option<Task<()>>,
 }
 
-/// What reading the project's pull requests found.
 enum Read {
     SignedOut(&'static str),
     Listed(Vec<Listed>),
 }
 
-/// Reads who gh is signed in as, then the repository's pull requests, sorted by group and then newest change first.
 fn read(folder: &Path) -> Result<Read, CommandError> {
     let me = match github::account()? {
         Account::SignedIn(me) => me,
@@ -238,8 +212,6 @@ fn read(folder: &Path) -> Result<Read, CommandError> {
     Ok(Read::Listed(listed))
 }
 
-/// Puts open pull requests in their groups and every pull request newest change first. Groups say what waits on the
-/// user, so a merged or closed pull request has none.
 fn sort(listed: &mut [Listed]) {
     listed.sort_by(|one, other| {
         let waits = |each: &Listed| (each.pull.state == State::Open).then_some(each.group);
@@ -249,7 +221,6 @@ fn sort(listed: &mut [Listed]) {
     });
 }
 
-/// Whether `pull` holds `query` in its title, number, branch, or author, ignoring case. An empty query holds them all.
 fn matches(pull: &PullRequest, query: &str) -> bool {
     let query = query.trim().to_lowercase();
     let number = query.strip_prefix('#').unwrap_or(&query);
@@ -290,7 +261,6 @@ impl PullsPage {
         self.search.read(cx).value().to_string()
     }
 
-    /// Tells the list which pull requests the tabs show, so it can dim them.
     pub(crate) fn set_in_tabs(&mut self, numbers: Vec<u32>, cx: &mut Context<Self>) {
         if self.in_tabs != numbers {
             self.in_tabs = numbers;
@@ -333,14 +303,12 @@ impl PullsPage {
         ))
     }
 
-    /// Reads the pull requests the first time the page is opened.
     pub(crate) fn opened(&mut self, cx: &mut Context<Self>) {
         if matches!(self.shown, Shown::Unread) {
             self.load(cx);
         }
     }
 
-    /// Moves the page to another project folder, read again the next time it opens.
     pub(crate) fn set_folder(&mut self, folder: PathBuf) {
         self.cancel_sign_in();
         self.folder = folder;
@@ -370,7 +338,6 @@ impl PullsPage {
         cx.notify();
     }
 
-    /// Asks GitHub for a one-time code, shows it, and reads the pull requests once the user has typed it.
     fn sign_in(&mut self, cx: &mut Context<Self>) {
         self.shown = Shown::Loading("Asking GitHub for a code…");
         self.work = Some(cx.spawn(async move |page, cx| {
@@ -493,8 +460,6 @@ impl PullsPage {
         }
     }
 
-    /// A mark, name, and count per state, beside the title, counting what the search finds. A state with nothing in it
-    /// is left out, unless it is chosen or is all the open ones.
     fn filters(&self, listed: &[Listed], cx: &mut Context<Self>) -> Div {
         let query = self.query(cx);
         let item = |filter: Filter| {

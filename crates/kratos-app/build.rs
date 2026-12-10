@@ -1,6 +1,3 @@
-//! Puts the app icon into the Windows executable. GPUI loads icon resource 1 for the window and taskbar, and Explorer
-//! shows it on the file and the shortcut.
-
 const RESOURCE: &str = "assets/app/mori.rc";
 
 fn main() {
