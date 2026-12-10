@@ -1,174 +1,185 @@
-//! The composers, both frosted glass: the one that starts a new thread (the message and one row of controls, with a
-//! tray tucked under it that holds where the thread will run), and the capsule that replies inside a thread.
-
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, BoxShadow, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Rgba,
-    StatefulInteractiveElement, Styled, Window, div, point, px, rgba,
+    AnyElement, App, BoxShadow, Div, Entity, ExternalPaths, InteractiveElement, IntoElement,
+    ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    point, px, rgba,
 };
 use gpui_base::{
     Textarea,
-    input::{InputEditorStyle, TextareaState},
+    input::{InputEditorStyle, Paste, TextareaState},
 };
 
-use crate::{assets::Icon, frost::frosted, picker::ModelPicker, ring::context_ring, theme};
+use crate::{
+    access::AccessPicker,
+    assets::Icon,
+    attached, dictation,
+    environment::Environment,
+    frost::{floating_shadow, frosted},
+    picker::ModelPicker,
+    ring::context_ring,
+    theme,
+    ui::{WindowAction, icon_button},
+};
 
-/// Message lines at rest and at most, in the new-thread composer and in the reply capsule.
 pub(crate) const ROWS: (usize, usize) = (2, 8);
 pub(crate) const REPLY_ROWS: (usize, usize) = (1, 6);
-const CAPSULE: f32 = 60.;
-const SETTING: f32 = 26.;
-/// How much of the model's context the thread has used, until the engine reports it.
 pub(crate) const SAMPLE_CONTEXT_USED: f32 = 0.34;
-const RADIUS: f32 = 18.;
-const PADDING: f32 = 16.;
-const MESSAGE_SIZE: f32 = 15.;
-const LINE_HEIGHT: f32 = 22.5;
-const CONTROL: f32 = 32.;
-const GAP: f32 = 10.;
-/// How strongly the glass blurs the wallpaper behind it.
-const BLUR: f32 = 28.;
-const TRAY_HEIGHT: f32 = 40.;
-const TRAY_RADIUS: f32 = RADIUS - 4.;
-/// How far the tray is inset from each side of the surface, so it reads as tucked under it.
-const TRAY_INSET: f32 = 14.;
+const REPLY_HEIGHT: f32 = 60.;
+const CORNER_RADIUS: f32 = 19.;
+const CARD_PADDING: f32 = 14.;
+const MESSAGE_FONT_SIZE: f32 = 14.;
+const LINE_HEIGHT: f32 = 20.;
+const BACKDROP_DIM_BLUR: f32 = 120.;
+const CONTROL_SIZE: f32 = 32.;
+const CONTROL_GAP: f32 = 10.;
+const STOP_SQUARE_SIZE: f32 = 12.;
+const STOP_CORNER_RADIUS: f32 = 3.;
 
-fn rim(focused: bool) -> Rgba {
+pub(crate) fn border_color(focused: bool) -> Rgba {
     rgba(if focused { 0xFFFFFF33 } else { 0xFFFFFF1A })
 }
 
-fn tray_glass() -> Rgba {
-    rgba(0x0E0E0DB8)
-}
+pub(crate) type OnDropFiles = Rc<dyn Fn(&ExternalPaths, &mut Window, &mut App)>;
+pub(crate) type OnPasteFiles = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
-fn tray_text() -> Rgba {
-    rgba(0xB5AFA1FF)
-}
-
-/// Full access is the setting with the most reach, so it is the one shown in a warning color.
-fn warning() -> Rgba {
-    rgba(0xF0A23CFF)
-}
-
-/// What sending does: the shell's handler, shared by the send button and the Enter key.
-pub(crate) type SendAction = Rc<dyn Fn(&mut Window, &mut App)>;
-
-/// What the composer shows that depends on the message and focus.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct State {
+pub(crate) struct ComposerState {
     pub(crate) has_text: bool,
     pub(crate) focused: bool,
+    pub(crate) working: bool,
 }
 
-/// The message's text, placeholder, caret and selection colors. gpui-base leaves every one transparent until the app
-/// sets them.
+pub(crate) struct ComposerControls {
+    pub(crate) state: ComposerState,
+    pub(crate) send: WindowAction,
+    pub(crate) stop: WindowAction,
+    pub(crate) attach: WindowAction,
+    pub(crate) picker: Entity<ModelPicker>,
+    pub(crate) access: Entity<AccessPicker>,
+    pub(crate) attachments: Vec<AnyElement>,
+    pub(crate) drop: OnDropFiles,
+    pub(crate) paste: OnPasteFiles,
+}
+
 pub(crate) fn editor_style() -> InputEditorStyle {
     InputEditorStyle {
         foreground: theme::text().into(),
         muted_foreground: theme::text_muted().into(),
-        caret: theme::amber().into(),
-        selection: rgba(0xFFB00040).into(),
+        caret: theme::text().into(),
+        selection: theme::ink(0.2).into(),
         ..InputEditorStyle::default()
     }
 }
 
 pub(crate) fn composer(
     message: &Entity<TextareaState>,
-    state: State,
-    send: SendAction,
-    picker: Entity<ModelPicker>,
+    controls: ComposerControls,
+    environment: Entity<Environment>,
+    backdrop_dim: f32,
 ) -> impl IntoElement {
-    // Reversed so the tray is drawn first and its top can slide under the surface.
     div()
         .flex()
-        .flex_col_reverse()
-        .child(div().px(px(TRAY_INSET)).mt(px(-TRAY_RADIUS)).child(tray()))
-        .child(surface(message, state, send, picker))
+        .flex_col()
+        .rounded(px(CORNER_RADIUS))
+        .shadow(vec![backdrop_dim_shadow(backdrop_dim)])
+        .child(environment)
+        .child(frosted(
+            CORNER_RADIUS,
+            div()
+                .rounded(px(CORNER_RADIUS))
+                .border_1()
+                .border_color(border_color(controls.state.focused))
+                .bg(theme::composer_surface())
+                .shadow(vec![floating_shadow()])
+                .child(composer_body(message, controls)),
+        ))
 }
 
-fn surface(
-    message: &Entity<TextareaState>,
-    state: State,
-    send: SendAction,
-    picker: Entity<ModelPicker>,
-) -> impl IntoElement {
-    frosted(
-        RADIUS,
-        BLUR,
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(GAP))
-            .p(px(PADDING))
-            .rounded(px(RADIUS))
-            .border_1()
-            .border_color(rim(state.focused))
-            .bg(theme::glass())
-            .shadow(vec![shadow()])
-            .child(
+fn backdrop_dim_shadow(opacity: f32) -> BoxShadow {
+    BoxShadow {
+        color: theme::with_alpha(theme::current().background, opacity).into(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(BACKDROP_DIM_BLUR),
+        spread_radius: px(BACKDROP_DIM_BLUR / 4.),
+        inset: false,
+    }
+}
+
+fn composer_body(message: &Entity<TextareaState>, controls: ComposerControls) -> impl IntoElement {
+    let state = controls.state;
+    with_file_drop_and_paste(div(), controls.drop, controls.paste)
+        .flex()
+        .flex_col()
+        .gap(px(CONTROL_GAP))
+        .p(px(CARD_PADDING))
+        .when(!controls.attachments.is_empty(), |body| {
+            body.child(
                 div()
-                    .min_h(px(ROWS.0 as f32 * LINE_HEIGHT))
-                    .text_size(px(MESSAGE_SIZE))
-                    .line_height(px(LINE_HEIGHT))
-                    .child(Textarea::new(message)),
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(controls.attachments),
             )
-            .child(toolbar(state, send, picker)),
-    )
-}
-
-/// Add and access on the left; the model, the mic and send on the right.
-fn toolbar(state: State, send: SendAction, picker: Entity<ModelPicker>) -> impl IntoElement {
-    div()
-        .h(px(CONTROL))
-        .flex()
-        .items_center()
-        .gap(px(2.))
-        .text_size(px(13.))
-        .child(icon_button(Icon::PLUS))
+        })
         .child(
-            control()
-                .gap(px(6.))
-                .text_color(warning())
-                .child(Icon::LOCK.render(12., warning()))
-                .child("Full access"),
+            div()
+                .min_h(px(ROWS.0 as f32 * LINE_HEIGHT))
+                .text_size(px(MESSAGE_FONT_SIZE))
+                .line_height(px(LINE_HEIGHT))
+                .child(Textarea::new(message)),
         )
-        .child(div().flex_1())
-        .child(picker)
-        .child(icon_button(Icon::MIC))
-        .child(send_button(CONTROL, state.has_text, send))
+        .child(
+            div()
+                .h(px(CONTROL_SIZE))
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .text_size(px(13.))
+                .child(attach_button("attach", CONTROL_SIZE, controls.attach))
+                .child(controls.access)
+                .child(div().flex_1())
+                .child(controls.picker)
+                .children(dictation_button("dictate", CONTROL_SIZE, message.clone()))
+                .child(send_button(
+                    CONTROL_SIZE,
+                    state,
+                    controls.send,
+                    controls.stop,
+                )),
+        )
 }
 
-/// A text control on the glass: transparent until the pointer is over it.
-fn control() -> Div {
-    div()
-        .h(px(CONTROL))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .rounded(px(CONTROL / 2.))
-        .hover(|style| style.bg(theme::hover()))
+fn circle_icon_button(id: &'static str, size: f32, icon: Icon) -> Stateful<Div> {
+    icon_button(id, size, size / 2.).child(icon.render(size / 2., theme::text_soft()))
 }
 
-fn icon_button(icon: Icon) -> impl IntoElement {
-    div()
-        .size(px(CONTROL))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .hover(|style| style.bg(theme::hover()))
-        .child(icon.render(16., theme::text_muted()))
+fn attach_button(id: &'static str, size: f32, attach: WindowAction) -> impl IntoElement {
+    circle_icon_button(id, size, Icon::PLUS).on_click(move |_, window, cx| attach(window, cx))
 }
 
-/// Send is dimmed until there is a message to send.
-fn send_button(size: f32, has_text: bool, send: SendAction) -> impl IntoElement {
-    let (fill, arrow) = if has_text {
-        (theme::amber(), rgba(0x1A1206FF))
-    } else {
-        (rgba(0xFFFFFF14), theme::text_faint())
-    };
-    div()
+fn dictation_button(
+    id: &'static str,
+    size: f32,
+    message: Entity<TextareaState>,
+) -> Option<impl IntoElement> {
+    dictation::AVAILABLE.then(|| {
+        circle_icon_button(id, size, Icon::MIC).on_click(move |_, window, cx| {
+            message.update(cx, |state, cx| state.focus(window, cx));
+            dictation::start();
+        })
+    })
+}
+
+pub(crate) fn send_button(
+    size: f32,
+    state: ComposerState,
+    send: WindowAction,
+    stop: WindowAction,
+) -> impl IntoElement {
+    let can_stop = state.working && !state.has_text;
+    let button = div()
         .id("send")
         .size(px(size))
         .ml(px(4.))
@@ -176,36 +187,95 @@ fn send_button(size: f32, has_text: bool, send: SendAction) -> impl IntoElement 
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
-        .bg(fill)
-        .on_click(move |_, window, cx| send(window, cx))
-        .child(Icon::ARROW_UP.render(16., arrow))
-}
-
-fn shadow() -> BoxShadow {
-    BoxShadow {
-        color: Hsla::black().opacity(0.35),
-        offset: point(px(0.), px(16.)),
-        blur_radius: px(40.),
-        spread_radius: px(0.),
-        inset: false,
+        .rounded_full();
+    if can_stop {
+        return button
+            .cursor_pointer()
+            .hover(|button| button.bg(theme::ink(0.08)))
+            .on_click(move |_, window, cx| stop(window, cx))
+            .child(
+                div()
+                    .size(px(STOP_SQUARE_SIZE))
+                    .rounded(px(STOP_CORNER_RADIUS))
+                    .bg(theme::text()),
+            );
     }
+    let (bg_color, icon_color): (Rgba, Rgba) = if state.has_text {
+        (theme::text(), theme::window())
+    } else {
+        (theme::ink(0.08), theme::text_faint())
+    };
+    button
+        .bg(bg_color)
+        .when(state.has_text, Styled::cursor_pointer)
+        .on_click(move |_, window, cx| send(window, cx))
+        .child(Icon::ARROW_UP.render(16., icon_color))
 }
 
-/// The reply inside a thread: a one-line capsule of the same glass, with attach at its start, and a quiet line of
-/// settings under its right end: the model picker, the thread's access, and how much context is used.
 pub(crate) fn reply_composer(
     reply: &Entity<TextareaState>,
-    state: State,
-    send: SendAction,
-    picker: Entity<ModelPicker>,
+    controls: ComposerControls,
+    banner: Option<AnyElement>,
 ) -> impl IntoElement {
+    let ComposerControls {
+        state,
+        send,
+        stop,
+        attach,
+        picker,
+        access,
+        attachments,
+        drop,
+        paste,
+    } = controls;
     div()
         .flex()
         .flex_col()
         .items_end()
         .gap(px(6.))
-        .child(capsule(reply, state, send))
+        .children(banner.map(|banner| div().w_full().px(px(14.)).child(banner)))
+        .when(!attachments.is_empty(), |reply| {
+            reply.child(
+                div()
+                    .w_full()
+                    .px(px(14.))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(attachments),
+            )
+        })
+        .child(frosted(
+            REPLY_HEIGHT / 2.,
+            with_file_drop_and_paste(div(), drop, paste)
+                .w_full()
+                .min_h(px(REPLY_HEIGHT))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .p(px(10.))
+                .rounded(px(REPLY_HEIGHT / 2.))
+                .border_1()
+                .border_color(border_color(state.focused))
+                .bg(theme::composer_surface())
+                .shadow(vec![floating_shadow()])
+                .child(
+                    div()
+                        .rounded_full()
+                        .bg(theme::on_glass())
+                        .child(attach_button("attach-reply", 40., attach)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(MESSAGE_FONT_SIZE))
+                        .line_height(px(22.))
+                        .child(Textarea::new(reply)),
+                )
+                .children(dictation_button("dictate-reply", 40., reply.clone()))
+                .child(send_button(40., state, send, stop)),
+        ))
         .child(
             div()
                 .flex()
@@ -215,7 +285,7 @@ pub(crate) fn reply_composer(
                 .text_size(px(12.))
                 .text_color(theme::text_soft())
                 .child(picker)
-                .child(setting().text_color(warning()).child("Full access"))
+                .child(access)
                 .child(
                     div()
                         .ml(px(4.))
@@ -225,94 +295,99 @@ pub(crate) fn reply_composer(
         )
 }
 
-fn capsule(reply: &Entity<TextareaState>, state: State, send: SendAction) -> impl IntoElement {
-    frosted(
-        CAPSULE / 2.,
-        BLUR,
-        div()
-            .w_full()
-            .min_h(px(CAPSULE))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .p(px(10.))
-            .rounded(px(CAPSULE / 2.))
-            .border_1()
-            .border_color(rim(state.focused))
-            .bg(theme::glass())
-            .shadow(vec![shadow()])
-            .child(
-                div()
-                    .size(px(40.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(theme::on_glass())
-                    .hover(|style| style.bg(theme::hover()))
-                    .child(Icon::PLUS.render(18., theme::text_soft())),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(MESSAGE_SIZE))
-                    .line_height(px(22.))
-                    .child(Textarea::new(reply)),
-            )
-            .child(icon_button(Icon::MIC))
-            .child(send_button(40., state.has_text, send)),
-    )
+fn with_file_drop_and_paste(surface: Div, drop: OnDropFiles, paste: OnPasteFiles) -> Div {
+    surface
+        .drag_over::<ExternalPaths>(|style, _, _, _| style.border_color(theme::accent()))
+        .on_drop(move |paths: &ExternalPaths, window, cx| drop(paths, window, cx))
+        .capture_action(move |_: &Paste, window, cx| {
+            if paste(window, cx) {
+                cx.stop_propagation();
+            }
+        })
 }
 
-/// A setting under the reply capsule: plain text until the pointer is over it.
-fn setting() -> Div {
+pub(crate) fn attachment(name: SharedString, index: usize, remove: WindowAction) -> AnyElement {
     div()
-        .h(px(SETTING))
-        .px(px(8.))
+        .h(px(28.))
+        .pl(px(8.))
+        .pr(px(3.))
         .flex()
         .items_center()
-        .rounded(px(6.))
-        .hover(|style| style.bg(theme::hover()))
+        .gap(px(6.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme::ink(0.08))
+        .bg(theme::on_glass())
+        .text_size(px(12.))
+        .text_color(theme::text_soft())
+        .child(attached::icon(&name).render(13.))
+        .child(div().max_w(px(180.)).truncate().child(name))
+        .child(
+            icon_button(("remove-attachment", index), 20., 5.)
+                .on_click(move |_, window, cx| remove(window, cx))
+                .child(Icon::X.render(10., theme::text_muted())),
+        )
+        .into_any_element()
 }
 
-/// Where the thread will run (the folder, the machine and the worktree), in a tray tucked under the surface. Its top
-/// part, as tall as its corner rounding, sits behind the surface.
-fn tray() -> impl IntoElement {
-    let item = |icon: Icon, label: &'static str| {
-        div()
-            .h(px(28.))
-            .px(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .rounded(px(8.))
-            .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
-            .child(icon.render(13., tray_text()))
-            .child(label)
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui::{
+        AppContext as _, ClipboardItem, Context, Focusable as _, Image, ImageFormat, Render,
+        TestAppContext,
     };
-    frosted(
-        TRAY_RADIUS,
-        BLUR,
-        div()
-            .h(px(TRAY_HEIGHT + TRAY_RADIUS))
-            .pt(px(TRAY_RADIUS))
-            .px(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .rounded(px(TRAY_RADIUS))
-            .border_1()
-            .border_color(rim(false))
-            .bg(tray_glass())
-            .text_size(px(12.))
-            .text_color(tray_text())
-            .child(item(Icon::FOLDER, "dev-tool"))
-            .child(
-                item(Icon::MONITOR, "this machine")
-                    .child(div().size(px(6.)).rounded_full().bg(theme::green())),
+
+    use super::*;
+
+    struct PasteTestView {
+        message: Entity<TextareaState>,
+        pasted_count: Rc<Cell<usize>>,
+    }
+
+    impl Render for PasteTestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let pasted_count = self.pasted_count.clone();
+            with_file_drop_and_paste(
+                div().size_full(),
+                Rc::new(|_, _, _| {}),
+                Rc::new(move |_, cx| {
+                    let pasted_image = cx
+                        .read_from_clipboard()
+                        .and_then(|item| attached::Pasted::from(&item));
+                    pasted_count.set(pasted_count.get() + usize::from(pasted_image.is_some()));
+                    pasted_image.is_some()
+                }),
             )
-            .child(item(Icon::BRANCH, "new worktree")),
-    )
+            .child(Textarea::new(&self.message))
+        }
+    }
+
+    #[gpui::test]
+    fn pasted_image_is_captured_before_textarea_while_text_pastes_normally(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_base::init);
+        let pasted_count = Rc::new(Cell::new(0));
+        let (view, cx) = cx.add_window_view(|window, cx| PasteTestView {
+            message: cx.new(|cx| TextareaState::new(window, cx)),
+            pasted_count: pasted_count.clone(),
+        });
+        let message = view.read_with(cx, |view, _| view.message.clone());
+        cx.update(|window, cx| message.focus_handle(cx).focus(window, cx));
+
+        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+            ImageFormat::Png,
+            vec![1, 2, 3],
+        )));
+        cx.simulate_keystrokes("secondary-v");
+        assert_eq!(pasted_count.get(), 1);
+        assert_eq!(message.read_with(cx, |message, _| message.value()), "");
+
+        cx.write_to_clipboard(ClipboardItem::new_string("hello".into()));
+        cx.simulate_keystrokes("secondary-v");
+        assert_eq!(pasted_count.get(), 1);
+        assert_eq!(message.read_with(cx, |message, _| message.value()), "hello");
+    }
 }

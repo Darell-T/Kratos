@@ -1,14 +1,15 @@
 //! Code as text: a small Rust highlighter, and the colors and font code is drawn in. The colors come from the user's
-//! Zed theme when there is one (see `zed`), and from Kratos's own palette otherwise.
+//! Zed theme when it is for the window's appearance (see `zed`), and from Kratos's own palette for that appearance
+//! otherwise.
 
 use std::ops::Range;
 
 use gpui::{
-    Div, FontStyle, HighlightStyle, Hsla, ParentElement, SharedString, Styled, StyledText, div, px,
-    rgb,
+    Div, FontStyle, HighlightStyle, Hsla, InteractiveElement, ParentElement, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, div, px, rgb,
 };
 
-use crate::theme;
+use crate::theme::{self, Appearance};
 
 /// What a stretch of Rust is, for coloring. The kinds are the ones Zed themes color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,41 +67,88 @@ pub(crate) struct CodeStyle {
     pub(crate) surface: Option<Hsla>,
     /// One paint per token, in the order of `Token::ALL`.
     pub(crate) tokens: [Paint; 12],
+    /// The terminal's font, and its sixteen colors: black, red, green, yellow, blue, magenta, cyan and white, then
+    /// the bright eight in the same order.
+    pub(crate) terminal_font: SharedString,
+    pub(crate) ansi: [Hsla; 16],
 }
 
-impl Default for CodeStyle {
-    /// Kratos's own palette: warm and quiet, to sit on the glass.
-    fn default() -> Self {
-        let paint = |hex: u32, italic| Paint {
-            color: rgb(hex).into(),
-            italic,
+/// Kratos's own colors for code on one appearance: the plain text, each token's color and whether it is italic in the
+/// order of `Token::ALL`, and the terminal's sixteen.
+struct Colors {
+    plain: u32,
+    tokens: [(u32, bool); 12],
+    ansi: [u32; 16],
+}
+
+const DARK: Colors = Colors {
+    plain: 0xCFC9BC,
+    tokens: [
+        (0xD7A26E, false),
+        (0x8DBDAE, false),
+        (0xE8DCC2, false),
+        (0xAFC98D, false),
+        (0xC9A0DC, false),
+        (0x7D786E, true),
+        (0xC2A27E, false),
+        (0x8F897E, false),
+        (0xCFC9BC, false),
+        (0xD7A26E, true),
+        (0xC9A0DC, false),
+        (0xC9A0DC, false),
+    ],
+    ansi: [
+        0x3A3731, 0xF07A68, 0x8FCB8A, 0xE3C07A, 0x82A8E6, 0xC79BD8, 0x74C2BC, 0xCFC9BA, 0x6B665C,
+        0xFF9A86, 0xAADFA4, 0xF5D597, 0xA3C0F2, 0xDDB6EA, 0x96DAD4, 0xF2EEE3,
+    ],
+};
+
+const LIGHT: Colors = Colors {
+    plain: 0x3E3A32,
+    tokens: [
+        (0x9C5A1A, false),
+        (0x2B7064, false),
+        (0x2A2620, false),
+        (0x4E7A2A, false),
+        (0x8346A0, false),
+        (0x8C867A, true),
+        (0x87643C, false),
+        (0x7A7468, false),
+        (0x3E3A32, false),
+        (0x9C5A1A, true),
+        (0x8346A0, false),
+        (0x8346A0, false),
+    ],
+    ansi: [
+        0x22201B, 0xB8432F, 0x3E7D35, 0x8A6A00, 0x2F5DA8, 0x8346A0, 0x23766F, 0x7A7468, 0x5C584F,
+        0xCC5540, 0x4B9442, 0xA37E00, 0x3F70C2, 0x9A5BB8, 0x2E8D85, 0xA39D90,
+    ],
+};
+
+impl CodeStyle {
+    /// Kratos's own look for code on `appearance`: warm and quiet, to sit on the glass.
+    pub(crate) fn kratos(appearance: Appearance) -> Self {
+        let colors = match appearance {
+            Appearance::Dark => &DARK,
+            Appearance::Light => &LIGHT,
         };
+        let color = |hex: u32| -> Hsla { rgb(hex).into() };
         Self {
             font: theme::MONO_FONT.into(),
             size: 12.5,
             spacing: 1.6,
-            plain: rgb(0xCFC9BC).into(),
+            plain: color(colors.plain),
             line_number: theme::text_faint().into(),
             surface: None,
-            tokens: [
-                paint(0xD7A26E, false),
-                paint(0x8DBDAE, false),
-                paint(0xE8DCC2, false),
-                paint(0xAFC98D, false),
-                paint(0xC9A0DC, false),
-                paint(0x7D786E, true),
-                paint(0xC2A27E, false),
-                paint(0x8F897E, false),
-                paint(0xCFC9BC, false),
-                paint(0xD7A26E, true),
-                paint(0xC9A0DC, false),
-                paint(0xC9A0DC, false),
-            ],
+            tokens: colors.tokens.map(|(hex, italic)| Paint {
+                color: color(hex),
+                italic,
+            }),
+            terminal_font: theme::MONO_FONT.into(),
+            ansi: colors.ansi.map(color),
         }
     }
-}
 
-impl CodeStyle {
     pub(crate) fn paint(&self, token: Token) -> Paint {
         let index = Token::ALL
             .iter()
@@ -162,6 +210,36 @@ impl Columns {
             gutter: self.gutter.child(gutter),
             code: self.code.child(code),
         }
+    }
+
+    /// The columns in a scrolling area: the gutter stays put while the code scrolls sideways under long lines, and
+    /// both scroll up and down together.
+    pub(crate) fn scrolling(self, scroll: &ScrollHandle) -> Stateful<Div> {
+        // Each scroll area moves only along its own axis, so a sideways flick never scrolls the page and the reverse.
+        let mut code = div()
+            .id("code-columns")
+            .flex_1()
+            .min_w_0()
+            // A row, so the code column takes the width of its longest line.
+            .flex()
+            .overflow_x_scroll()
+            .child(self.code.flex_none().min_w_full());
+        code.style().restrict_scroll_to_axis = Some(true);
+        let mut page = div()
+            .id("code-page")
+            .track_scroll(scroll)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .py(px(8.))
+                    .child(self.gutter.flex_none())
+                    .child(code),
+            );
+        page.style().restrict_scroll_to_axis = Some(true);
+        page
     }
 }
 

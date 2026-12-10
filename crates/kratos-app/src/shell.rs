@@ -1,794 +1,680 @@
-//! The window: a frame (title bar, sidebar, margins) of tinted glass over the system's blur of whatever is behind the
-//! window, and the rounded main panel, which is solid and shows the wallpaper.
+use std::{collections::HashMap, path::PathBuf, rc::Rc};
 
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+mod attaching;
+mod conversation;
+mod git_link;
+mod live_link;
+mod navigation;
+mod palette;
+mod panes;
+mod settings;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Div, Entity, Focusable, ImageSource,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Render, RenderImage, ScrollHandle, SharedString, Size,
-    Styled, Task, Window, div, img, point, px, size,
+    AnimationExt as _, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Render, SharedString, StyleRefinement, Styled, Subscription, Task, Window, div,
+    px,
 };
-use gpui_base::input::{InputEvent, TextareaState};
+use gpui_base::input::TextareaState;
 
+use self::{
+    conversation::composer_input,
+    panes::{PaneState, panel_size, sidebar_width},
+    settings::{AppearanceState, map_window_appearance},
+};
 use crate::{
-    agent::{self, OpenFile, Turn},
+    access::{Access, AccessPicker, Pick},
+    appearance::ThemeSettings,
     code::CodeStyle,
-    composer::{self, SAMPLE_CONTEXT_USED, SendAction, State},
-    diff::Diff,
-    home::{home, wallpaper_focus},
-    picker::{ModelPicker, Pick},
-    provider::Provider,
-    search::{self, Results},
-    session::{self, Section},
-    sheet::{self, Action, Contents, OpenIn, Searched, View, sheet},
-    sidebar::{self, sidebar},
-    theme,
-    thread::{Entry, thread, title_from},
-    title_bar::{self, Bar, title_bar},
+    composer::{self, reply_composer},
+    effort::Effort,
+    engine::Engine,
+    environment::Environment,
+    home::home,
+    keys,
+    markdown::{InlineCode, Scope},
+    motion,
+    palette::{self as command_palette, Palette},
+    picker::{ModelPicker, PickerEvent},
+    provider::Model,
+    pull_page::PullPage,
+    pulls_page::{OpenPull, PullsPage},
+    saved::{Saved, WindowPlace},
+    settings_page::{Settings, settings_page},
+    sidebar::{self, EngineLink},
+    stir::Stir,
+    theme, themes,
+    thread::thread,
+    threads::{self, Place, Tab, Thread, ThreadId},
+    title_bar::{self, Backdrop, title_bar},
     tree::FileTree,
+    ui::{self, WindowAction},
+    updates::UpdateBanner,
     usage::UsageStack,
-    wallpaper::Wallpaper,
+    wallpaper::{Wallpaper, WallpaperLayer, WallpaperState},
     zed,
 };
 
-/// The gap between the main panel and the window's right and bottom edges.
-const PANEL_MARGIN: f32 = 8.;
-const PANEL_RADIUS: f32 = 12.;
-/// The gap around the code sheet inside the main panel.
-const PANE_GAP: f32 = 10.;
-/// The narrowest the conversation gets beside a pane before the pane covers it instead.
-const READABLE: f32 = 480.;
-/// How wide the strip along a pane's left edge is that drags it wider or narrower.
-const EDGE: f32 = 8.;
-/// How long typing must pause before the project is searched.
-const SEARCH_PAUSE: std::time::Duration = std::time::Duration::from_millis(160);
+const SIDEBAR_RIGHT_ALPHA_FACTOR: f32 = 0.65;
 
-/// What the main panel shows.
-enum Screen {
-    /// The composer that starts a new thread.
-    Home,
-    /// A thread started from it.
-    Thread {
-        title: SharedString,
-        entries: Vec<Entry>,
-        /// The provider the thread runs on, which its tab shows.
-        provider: Provider,
-    },
+type Callback<A> = Rc<dyn Fn(A, &mut Window, &mut App)>;
+type Callback2<A, B> = Rc<dyn Fn(A, B, &mut Window, &mut App)>;
+
+pub(super) enum EngineState {
+    Checking,
+    Connected(Engine),
+    Unavailable,
+}
+
+impl EngineState {
+    pub(super) fn connected(&self) -> Option<&Engine> {
+        match self {
+            Self::Connected(engine) => Some(engine),
+            Self::Checking | Self::Unavailable => None,
+        }
+    }
+
+    pub(super) fn is_connected(&self) -> bool {
+        matches!(self, Self::Connected(_))
+    }
+
+    pub(super) fn link_status(&self) -> EngineLink {
+        match self {
+            Self::Checking => EngineLink::Looking,
+            Self::Connected(_) => EngineLink::On,
+            Self::Unavailable => EngineLink::Off,
+        }
+    }
 }
 
 pub(crate) struct Shell {
-    wallpaper: Option<Wallpaper>,
-    screen: Screen,
-    /// The new-thread composer's message, and the reply capsule's.
+    wallpaper: WallpaperState,
+    threads: Vec<Thread>,
+    next_id: ThreadId,
+    tabs: Vec<Tab>,
+    active: usize,
     message: Entity<TextareaState>,
     reply: Entity<TextareaState>,
     usage: Entity<UsageStack>,
-    transcript: ScrollHandle,
-    /// Moves the agent's turns on, tick by tick, while any is working.
-    playback: Option<Task<()>>,
-    /// The folder the thread works in, and the file open in the side panel, if any.
+    updates: Entity<UpdateBanner>,
+    transcript: motion::Glide,
+    playback_task: Option<Task<()>>,
+    engine: EngineState,
+    following: HashMap<ThreadId, Task<()>>,
     project: PathBuf,
-    /// The project's files, the code sheet over the thread and the file it shows, and the session card.
     tree: FileTree,
-    sheet_open: bool,
-    view: Option<View>,
-    /// Whether the session card shows: by the user's choice once they toggle it, and otherwise once the thread has
-    /// changed a file.
-    session_open: Option<bool>,
-    hidden: Vec<Section>,
-    /// The widths the user dragged the card and the sheet to, and the drag under way, if any.
-    card_width: f32,
-    sheet_width: f32,
-    resizing: Option<Resizing>,
-    open_in: Entity<OpenIn>,
+    pulls: Entity<PullsPage>,
+    pull_pages: Vec<Entity<PullPage>>,
+    panes: PaneState,
     code_style: CodeStyle,
-    /// The project search: its box, what it found, the search under way, and where the sheet's code is scrolled to.
-    search: Entity<TextareaState>,
-    /// The query the box holds, and what was found for which query: results for an older query are not shown.
-    query: String,
-    results: Option<(String, Results)>,
-    searching: Option<Task<()>>,
-    sheet_scroll: ScrollHandle,
+    sidebar_scroll: motion::Glide,
     sidebar_open: bool,
-    /// The provider a new thread starts on.
-    provider: Provider,
+    model: Model,
+    effort: Effort,
+    access: Access,
+    plan: bool,
+    appearance: AppearanceState,
     picker: Entity<ModelPicker>,
-}
-
-/// A pane on the right of a thread that can be dragged wider or narrower by its left edge.
-#[derive(Clone, Copy)]
-enum Pane {
-    Card,
-    Sheet,
-}
-
-/// A drag of a pane's left edge: where it started and how wide the pane was then.
-#[derive(Clone, Copy)]
-struct Resizing {
-    pane: Pane,
-    from_x: Pixels,
-    from_width: f32,
-}
-
-/// The wallpaper dithered for this frame, and where it sits in the main panel.
-struct Picture {
-    image: Arc<RenderImage>,
-    bounds: Bounds<Pixels>,
+    access_picker: Entity<AccessPicker>,
+    environment: Entity<Environment>,
+    attachments: Vec<SharedString>,
+    copied: Option<SharedString>,
+    copied_clear_task: Option<Task<()>>,
+    palette: Option<Palette>,
+    project_files: Option<Vec<SharedString>>,
+    thread_menu: Option<ThreadId>,
+    renaming: Option<(ThreadId, Entity<TextareaState>)>,
+    focus: FocusHandle,
+    sidebar_motion: motion::Presence,
+    window_place: Option<WindowPlace>,
+    saved: Saved,
+    settings_path: Option<PathBuf>,
+    save_task: Option<Task<()>>,
+    _intercept: Subscription,
+    _appearance_watch: Subscription,
 }
 
 impl Shell {
     pub(crate) fn new(
-        wallpaper: Option<Wallpaper>,
+        wallpaper: Option<(Wallpaper, PathBuf)>,
         project: PathBuf,
+        (saved, settings_path): (Saved, Option<PathBuf>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let message = input(
+        let message = composer_input(
             composer::ROWS,
             "Ask anything, @ to mention a file or agent",
             window,
             cx,
         );
-        let reply = input(
+        let reply = composer_input(
             composer::REPLY_ROWS,
             "Reply, or steer the agent while it works",
             window,
             cx,
         );
         message.update(cx, |state, cx| state.focus(window, cx));
-        let shell = cx.weak_entity();
-        let pick: Pick = Rc::new(move |provider, _, cx| {
-            shell
-                .update(cx, |shell, cx| {
-                    shell.switch_to(provider);
-                    cx.notify();
-                })
-                .ok();
+        let system_appearance = map_window_appearance(window.appearance());
+        let code_style = zed::code_style(saved.theme.appearance(system_appearance));
+        let panes = PaneState::new(&project, &saved, &code_style, window, cx);
+        let appearance = AppearanceState::new(&saved, window, cx);
+        let picker = cx.new(|cx| {
+            let mut picker = ModelPicker::new(window, cx);
+            picker.favorites = saved.favorites.clone();
+            picker
         });
-        let search = cx.new(|cx| {
-            let mut state = TextareaState::new(window, cx)
-                .auto_grow(1, 1)
-                .placeholder("Search files and code");
-            state.set_editor_style(composer::editor_style());
-            state
-        });
-        cx.subscribe_in(&search, window, |shell, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                shell.run_search(cx);
+        cx.subscribe_in(&picker, window, |shell, _, event, window, cx| {
+            match *event {
+                PickerEvent::Chose(choice) => shell.apply_model_choice(choice),
+                PickerEvent::Closed => shell
+                    .active_input()
+                    .update(cx, |state, cx| state.focus(window, cx)),
             }
+            cx.notify();
         })
         .detach();
-        Self {
-            wallpaper,
-            screen: Screen::Home,
+        let on_access_pick = Self::callback(cx, |shell, pick, _, cx| {
+            match pick {
+                Pick::Access(access) => shell.set_access(access),
+                Pick::Plan(enabled) => shell.set_plan(enabled),
+            }
+            cx.notify();
+        });
+        let access_picker = cx.new(|_| AccessPicker::new(on_access_pick));
+        let on_choose_folder = Self::action(cx, |shell, _, cx| shell.choose_folder(cx));
+        let environment = cx.new(|_| Environment::new(project.clone(), on_choose_folder));
+        let weak = cx.weak_entity();
+        let intercept = cx.intercept_keystrokes(move |event, window, cx| {
+            weak.update(cx, |shell, cx| {
+                shell.intercept_key(&event.keystroke, window, cx);
+            })
+            .ok();
+        });
+        let appearance_watch = cx.observe_window_appearance(window, |shell, window, cx| {
+            shell.appearance.system_appearance = map_window_appearance(window.appearance());
+            shell.apply_theme(cx);
+        });
+        let pulls = cx.new(|cx| PullsPage::new(project.clone(), window, cx));
+        cx.subscribe_in(&pulls, window, |shell, _, open: &OpenPull, window, cx| {
+            shell.open_pull(open.pull.clone(), open.opening, window, cx);
+        })
+        .detach();
+        let threads = threads::samples();
+        let mut shell = Self {
+            wallpaper: WallpaperState::new(wallpaper, saved.wallpaper_settings),
+            next_id: threads.len() as ThreadId,
+            threads,
+            tabs: vec![Tab::new(Place::Home)],
+            active: 0,
             message,
             reply,
             usage: cx.new(|_| UsageStack::default()),
-            transcript: ScrollHandle::new(),
-            playback: None,
+            updates: cx.new(UpdateBanner::new),
+            transcript: motion::Glide::new(),
+            playback_task: None,
+            engine: EngineState::Checking,
+            following: HashMap::new(),
             tree: FileTree::new(project.clone()),
+            pulls,
+            pull_pages: Vec::new(),
             project,
-            sheet_open: false,
-            view: None,
-            session_open: None,
-            hidden: Vec::new(),
-            card_width: session::WIDTH,
-            sheet_width: sheet::WIDTH,
-            resizing: None,
-            open_in: cx.new(|_| OpenIn::new()),
-            code_style: zed::code_style().unwrap_or_default(),
-            search,
-            query: String::new(),
-            results: None,
-            searching: None,
-            sheet_scroll: ScrollHandle::new(),
-            sidebar_open: true,
-            provider: Provider::default(),
-            picker: cx.new(|_| ModelPicker::new(pick)),
-        }
-    }
-
-    /// The input on screen: the new-thread composer's at home, the reply capsule's in a thread.
-    fn input(&self) -> &Entity<TextareaState> {
-        match self.screen {
-            Screen::Home => &self.message,
-            Screen::Thread { .. } => &self.reply,
-        }
-    }
-
-    /// Sends what the input on screen holds, and the agent answers it. From home it starts a thread; in a thread it
-    /// adds to it.
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.input().clone();
-        let text: SharedString = input.read(cx).value().trim().to_owned().into();
-        if text.is_empty() {
-            return;
-        }
-        input.update(cx, |state, cx| state.clean(window, cx));
-        let exchange = [
-            Entry::You(text.clone()),
-            Entry::Agent(Turn::new(agent::SAMPLE)),
-        ];
-        match &mut self.screen {
-            Screen::Home => {
-                self.screen = Screen::Thread {
-                    title: title_from(&text),
-                    entries: exchange.into(),
-                    provider: self.provider,
-                };
-                self.reply.update(cx, |state, cx| state.focus(window, cx));
-            }
-            Screen::Thread { entries, .. } => entries.extend(exchange),
-        }
-        self.transcript.scroll_to_bottom();
-        self.play(cx);
-        cx.notify();
-    }
-
-    /// Starts moving the thread's turns on. A playback already running is dropped, which stops it, so one moves them.
-    fn play(&mut self, cx: &mut Context<Self>) {
-        self.playback = Some(cx.spawn(async move |shell, cx| {
-            loop {
-                cx.background_executor().timer(agent::TICK).await;
-                let working = shell.update(cx, |shell, cx| {
-                    let working = shell.advance();
-                    shell.transcript.scroll_to_bottom();
-                    cx.notify();
-                    working
-                });
-                if !matches!(working, Ok(true)) {
-                    break;
-                }
-            }
-        }));
-    }
-
-    /// Moves every working turn on one tick. Says whether any is still working.
-    fn advance(&mut self) -> bool {
-        let Screen::Thread { entries, .. } = &mut self.screen else {
-            return false;
+            panes,
+            code_style,
+            sidebar_scroll: motion::Glide::new(),
+            sidebar_open: saved.layout.sidebar_open,
+            model: saved.model,
+            effort: saved.effort,
+            access: saved.access,
+            plan: saved.plan,
+            appearance,
+            picker,
+            access_picker,
+            environment,
+            attachments: Vec::new(),
+            copied: None,
+            copied_clear_task: None,
+            palette: None,
+            project_files: None,
+            thread_menu: None,
+            renaming: None,
+            focus: cx.focus_handle(),
+            sidebar_motion: motion::Presence::new(saved.layout.sidebar_open),
+            window_place: Some(WindowPlace::of(window.window_bounds())),
+            saved,
+            settings_path,
+            save_task: None,
+            _intercept: intercept,
+            _appearance_watch: appearance_watch,
         };
-        entries
-            .iter_mut()
-            .fold(false, |working, entry| match entry {
-                Entry::Agent(turn) => turn.advance() | working,
-                Entry::You(_) => working,
-            })
-    }
-
-    /// The files the thread changed, each with its latest diff, in the order they were first changed.
-    fn changes(&self) -> Vec<&'static Diff> {
-        let Screen::Thread { entries, .. } = &self.screen else {
-            return Vec::new();
-        };
-        let mut changes: Vec<&'static Diff> = Vec::new();
-        let edits = entries.iter().flat_map(|entry| match entry {
-            Entry::Agent(turn) => turn.edits().collect(),
-            Entry::You(_) => Vec::new(),
-        });
-        for diff in edits {
-            match changes.iter_mut().find(|known| known.path == diff.path) {
-                Some(known) => *known = diff,
-                None => changes.push(diff),
-            }
-        }
-        changes
-    }
-
-    /// Where the search stands for the query the box holds.
-    fn search_state(&self) -> Searched<'_> {
-        match &self.results {
-            _ if self.query.is_empty() => Searched::Idle,
-            Some((query, results)) if *query == self.query => Searched::Found(results),
-            _ => Searched::Searching,
-        }
-    }
-
-    /// Switches the thread on screen, or the next new thread at home, to `provider`.
-    fn switch_to(&mut self, provider: Provider) {
-        match &mut self.screen {
-            Screen::Home => self.provider = provider,
-            Screen::Thread {
-                provider: thread, ..
-            } => *thread = provider,
-        }
-    }
-
-    /// Searches the project for what the search box holds, off the main thread. A newer search replaces one under
-    /// way, so only the latest answers.
-    fn run_search(&mut self, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).value().trim().to_owned();
-        self.query = query.clone();
-        cx.notify();
-        if query.is_empty() {
-            self.searching = None;
-            return;
-        }
-        let root = self.project.clone();
-        self.searching = Some(cx.spawn(async move |shell, cx| {
-            // Waits for a pause in typing, so each keystroke does not read the whole project.
-            cx.background_executor().timer(SEARCH_PAUSE).await;
-            let results = cx
-                .background_executor()
-                .spawn(async move {
-                    let results = search::search(&root, &query);
-                    (query, results)
-                })
-                .await;
-            shell
-                .update(cx, |shell, cx| {
-                    shell.results = Some(results);
-                    cx.notify();
-                })
-                .ok();
-        }));
-    }
-
-    /// Opens `path` in the code sheet at the line a search `found`, scrolled so it shows a few lines down.
-    fn open_line(&mut self, path: SharedString, found: u32, cx: &mut Context<Self>) {
-        self.open_at(path, Some(found), cx);
-        let above = found.saturating_sub(6) as f32;
-        self.sheet_scroll
-            .set_offset(point(px(0.), -px(above * self.code_style.line_height())));
-    }
-
-    /// Opens `path` in the code sheet: its diff if the thread changed it, the file otherwise.
-    fn open_file(&mut self, path: SharedString, cx: &mut Context<Self>) {
-        self.open_at(path, None, cx);
-        self.sheet_scroll.set_offset(point(px(0.), px(0.)));
-    }
-
-    fn open_at(&mut self, path: SharedString, found: Option<u32>, cx: &mut Context<Self>) {
-        let diff = self
-            .changes()
-            .into_iter()
-            .find(|diff| diff.path == path.as_ref());
-        let view = View::open(path.clone(), diff, found, &self.project);
-        let target = self.project.join(path.as_ref());
-        let line = view.line();
-        self.open_in
-            .update(cx, |open_in, _| open_in.aim(target, line));
-        self.tree.reveal(&path);
-        self.view = Some(view);
-        self.sheet_open = true;
-        cx.notify();
-    }
-
-    /// The handler a thread's files call to open in the code sheet.
-    fn open_action(cx: &Context<Self>) -> OpenFile {
-        let shell = cx.weak_entity();
-        Rc::new(move |path, _, cx| {
-            shell.update(cx, |shell, cx| shell.open_file(path, cx)).ok();
+        shell.apply_theme(cx);
+        shell.find_engine(cx);
+        Self::read_desktop_shade(cx);
+        shell.start_playback(cx);
+        cx.observe_window_bounds(window, |shell, window, cx| {
+            shell.window_place = Some(WindowPlace::of(window.window_bounds()));
+            shell.schedule_save(cx);
         })
+        .detach();
+        shell
     }
 
-    /// An action that changes the shell and redraws it.
-    fn action(cx: &Context<Self>, change: impl Fn(&mut Self) + 'static) -> Action {
-        let shell = cx.weak_entity();
-        Rc::new(move |_, cx| {
-            shell
-                .update(cx, |shell, cx| {
-                    change(shell);
-                    cx.notify();
-                })
-                .ok();
-        })
+    fn place(&self) -> Place {
+        self.tabs[self.active].place()
     }
 
-    fn sheet_actions(cx: &Context<Self>) -> sheet::Actions {
-        let shell = cx.weak_entity();
-        let opener = cx.weak_entity();
-        sheet::Actions {
-            open: Self::open_action(cx),
-            open_line: Rc::new(move |path, line, _, cx| {
-                opener
-                    .update(cx, |shell, cx| shell.open_line(path, line, cx))
-                    .ok();
-            }),
-            folder: Rc::new(move |path, _, cx| {
-                shell
-                    .update(cx, |shell, cx| {
-                        shell.tree.toggle(&path);
-                        cx.notify();
-                    })
-                    .ok();
-            }),
-            close: Self::action(cx, |shell| shell.sheet_open = false),
+    fn thread(&self, id: ThreadId) -> Option<&Thread> {
+        self.threads.iter().find(|thread| thread.id == id)
+    }
+
+    fn thread_mut(&mut self, id: ThreadId) -> Option<&mut Thread> {
+        self.threads.iter_mut().find(|thread| thread.id == id)
+    }
+
+    fn current(&self) -> Option<&Thread> {
+        match self.place() {
+            Place::Thread(id) => self.thread(id),
+            Place::Home | Place::Settings | Place::PullRequests | Place::PullRequest(_) => None,
         }
     }
 
-    /// Whether the session card shows: never over the sheet, and otherwise as the user chose or once there are
-    /// changes.
-    fn card_shown(&self, changes: &[&'static Diff]) -> bool {
-        !self.sheet_open && self.session_open.unwrap_or(!changes.is_empty())
-    }
-
-    fn toggle_card(&mut self) {
-        let shown = self.session_open.unwrap_or(!self.changes().is_empty());
-        self.session_open = Some(!shown);
-    }
-
-    fn toggle_section(&mut self, section: Section) {
-        match self.hidden.iter().position(|&each| each == section) {
-            Some(index) => {
-                self.hidden.remove(index);
-            }
-            None => self.hidden.push(section),
+    fn current_mut(&mut self) -> Option<&mut Thread> {
+        match self.place() {
+            Place::Thread(id) => self.thread_mut(id),
+            Place::Home | Place::Settings | Place::PullRequests | Place::PullRequest(_) => None,
         }
     }
 
-    /// Follows a drag of a pane's edge to `x`, keeping the pane between its narrowest and widest.
-    fn resize(&mut self, x: Pixels, window: &Window) {
-        let Some(drag) = self.resizing else {
-            return;
-        };
-        let width = drag.from_width + f32::from(drag.from_x - x);
-        match drag.pane {
-            Pane::Card => self.card_width = width.clamp(session::NARROWEST, session::WIDEST),
-            Pane::Sheet => {
-                let widest = f32::from(panel_size(window, self.sidebar_open).width) - PANE_GAP * 2.;
-                self.sheet_width = width.clamp(sheet::NARROWEST, widest.max(sheet::NARROWEST));
+    fn active_input(&self) -> &Entity<TextareaState> {
+        match self.place() {
+            Place::Thread(_) => &self.reply,
+            Place::Home | Place::Settings | Place::PullRequests | Place::PullRequest(_) => {
+                &self.message
             }
         }
     }
 
-    /// A strip along the left of a pane, which starts a drag of the pane's width when pressed.
-    fn edge(pane: Pane, width: f32, cx: &Context<Self>) -> impl IntoElement {
-        div()
-            .id(match pane {
-                Pane::Card => "card-edge",
-                Pane::Sheet => "sheet-edge",
-            })
-            .w(px(EDGE))
-            .flex_none()
-            .cursor_col_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |shell, event: &MouseDownEvent, _, cx| {
-                    shell.resizing = Some(Resizing {
-                        pane,
-                        from_x: event.position.x,
-                        from_width: width,
-                    });
-                    cx.stop_propagation();
-                }),
-            )
-    }
-
-    /// A pane at the right of the thread with its edge strip beside it, `right` in from the panel's edge.
-    fn pane(
-        pane: Pane,
-        width: f32,
-        right: f32,
-        content: impl IntoElement,
+    fn action(
         cx: &Context<Self>,
-    ) -> Div {
-        div()
-            .absolute()
-            .right(px(right))
-            .w(px(width + EDGE))
-            .flex()
-            .child(Self::edge(pane, width, cx))
-            .child(div().flex_1().min_w_0().child(content))
-    }
-
-    /// A thread: the conversation, the session card at its top right, and the code sheet over it when open. The
-    /// conversation re-centers in the room the card or the sheet leaves, if that room is wide enough to read in.
-    fn thread_view(
-        &self,
-        entries: &[Entry],
-        state: State,
-        send: SendAction,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let changes = self.changes();
-        let card_shown = self.card_shown(&changes);
-        let panel = f32::from(panel_size(window, self.sidebar_open).width);
-        let sheet_width = self.sheet_width.min(panel - PANE_GAP * 2.);
-        let covered = if self.sheet_open {
-            sheet_width + PANE_GAP * 2.
-        } else if card_shown {
-            self.card_width + 24.
-        } else {
-            0.
-        };
-        let room = if panel - covered >= READABLE {
-            covered
-        } else {
-            0.
-        };
-        let session = session::Actions {
-            open: Self::open_action(cx),
-            view_code: Self::action(cx, |shell| shell.sheet_open = true),
-            toggle: {
-                let shell = cx.weak_entity();
-                Rc::new(move |section, _, cx| {
-                    shell
-                        .update(cx, |shell, cx| {
-                            shell.toggle_section(section);
-                            cx.notify();
-                        })
-                        .ok();
-                })
-            },
-        };
-        div()
-            .relative()
-            .size_full()
-            .child(div().size_full().pr(px(room)).child(thread(
-                entries,
-                &self.transcript,
-                &self.reply,
-                state,
-                send,
-                self.picker.clone(),
-                &Self::open_action(cx),
-            )))
-            .when(card_shown, |content| {
-                content.child(
-                    Self::pane(
-                        Pane::Card,
-                        self.card_width,
-                        12.,
-                        session::card(
-                            &session::Contents {
-                                changes: &changes,
-                                context_used: SAMPLE_CONTEXT_USED,
-                                hidden: &self.hidden,
-                            },
-                            &session,
-                        ),
-                        cx,
-                    )
-                    .top(px(12.)),
-                )
-            })
-            .when(self.sheet_open, |content| {
-                content.child(
-                    Self::pane(
-                        Pane::Sheet,
-                        sheet_width,
-                        PANE_GAP,
-                        sheet(
-                            Contents {
-                                view: self.view.as_ref(),
-                                rows: self.tree.rows(),
-                                changes: &changes,
-                                search: &self.search,
-                                search_state: self.search_state(),
-                                scroll: &self.sheet_scroll,
-                                width: sheet_width,
-                            },
-                            self.open_in.clone(),
-                            &self.code_style,
-                            &Self::sheet_actions(cx),
-                        ),
-                        cx,
-                    )
-                    .top(px(PANE_GAP))
-                    .bottom(px(PANE_GAP)),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.session_open = None;
-        self.sheet_open = false;
-        self.view = None;
-        self.screen = Screen::Home;
-        self.message.update(cx, |state, cx| state.focus(window, cx));
-        cx.notify();
-    }
-
-    /// The send handler both composers' buttons call.
-    fn send_action(cx: &Context<Self>) -> SendAction {
+        handler: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> WindowAction {
         let shell = cx.weak_entity();
         Rc::new(move |window, cx| {
-            shell.update(cx, |shell, cx| shell.send(window, cx)).ok();
+            shell
+                .update(cx, |shell, cx| {
+                    handler(shell, window, cx);
+                    cx.notify();
+                })
+                .ok();
         })
     }
 
-    /// Places the wallpaper in the main panel, with its subject looking out above the composer.
-    fn picture(&mut self, window: &mut Window) -> Option<Picture> {
-        let wallpaper = self.wallpaper.as_mut()?;
-        let panel = panel_size(window, self.sidebar_open);
-        let placed = wallpaper.placement(panel, wallpaper_focus(panel));
-        // Snapped to whole screen pixels, so the dither's dots land on the screen's own pixels.
-        let scale = window.scale_factor();
-        let snap = |length: Pixels| (f32::from(length) * scale).round();
-        let pixels = size(
-            snap(placed.size.width) as u32,
-            snap(placed.size.height) as u32,
-        );
-        Some(Picture {
-            image: wallpaper.image_at(pixels, window),
-            bounds: Bounds::new(
-                point(
-                    px(snap(placed.origin.x) / scale),
-                    px(snap(placed.origin.y) / scale),
-                ),
-                size(
-                    px(pixels.width as f32 / scale),
-                    px(pixels.height as f32 / scale),
-                ),
-            ),
+    fn callback<A: 'static>(
+        cx: &Context<Self>,
+        handler: impl Fn(&mut Self, A, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Callback<A> {
+        let shell = cx.weak_entity();
+        Rc::new(move |arg, window, cx| {
+            shell
+                .update(cx, |shell, cx| handler(shell, arg, window, cx))
+                .ok();
         })
+    }
+
+    fn callback2<A: 'static, B: 'static>(
+        cx: &Context<Self>,
+        handler: impl Fn(&mut Self, A, B, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Callback2<A, B> {
+        let shell = cx.weak_entity();
+        Rc::new(move |first, second, window, cx| {
+            shell
+                .update(cx, |shell, cx| handler(shell, first, second, window, cx))
+                .ok();
+        })
+    }
+
+    fn apply_theme(&mut self, cx: &mut Context<Self>) {
+        let appearance = self
+            .appearance
+            .theme_choice
+            .appearance(self.appearance.system_appearance);
+        let name = self.appearance.theme_choice.name(appearance);
+        theme::set(
+            themes::find(&self.appearance.themes, name, appearance).palette,
+            self.appearance.theme_choice.glass,
+        );
+        self.code_style = zed::code_style(appearance);
+        cx.set_focus_ring(theme::focus_ring());
+        self.panes
+            .terminal
+            .update(cx, |terminal, _| terminal.set_style(&self.code_style));
+        for page in &self.pull_pages {
+            page.update(cx, |page, _| page.set_style(&self.code_style));
+        }
+        cx.refresh_windows();
+    }
+
+    fn sync_pickers(&mut self, cx: &mut Context<Self>) {
+        let (model, effort, access, plan) = match self.current() {
+            Some(thread) => (thread.model, thread.effort, thread.access, thread.plan),
+            None => (self.model, self.effort, self.access, self.plan),
+        };
+        let in_thread = self.current().is_some();
+        let colors = self.appearance.effort_colors;
+        self.picker.update(cx, |picker, _| {
+            picker.current = (model, effort);
+            picker.colors = colors;
+            picker.opens_down = !in_thread;
+        });
+        self.access_picker.update(cx, |picker, _| {
+            picker.current = access;
+            picker.plan = plan;
+            picker.compact = in_thread;
+        });
+        self.environment
+            .update(cx, |environment, _| environment.in_session_card = in_thread);
+    }
+
+    fn wallpaper_layer(&mut self, window: &mut Window) -> Option<WallpaperLayer> {
+        let stir = Stir::of(&self.threads);
+        let panel = panel_size(window, self.sidebar_open);
+        self.wallpaper
+            .prepare_layer(window, panel, sidebar_width(self.sidebar_open), stir)
+    }
+
+    fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match self.place() {
+            Place::Home => home(
+                &self.message,
+                self.composer_controls(window, cx),
+                self.environment.clone(),
+                self.wallpaper.dim_fraction(),
+            )
+            .into_any_element(),
+            Place::Settings => {
+                let terminal = self.panes.terminal.read(cx);
+                let on_change = Self::callback(cx, Self::handle_settings_change);
+                settings_page(
+                    &Settings {
+                        model: self.model,
+                        effort: self.effort,
+                        colors: self.appearance.effort_colors,
+                        color_slot: self.appearance.color_slot,
+                        color_hex: self.appearance.color_hex.clone(),
+                        agent_colors: self.appearance.agent_colors,
+                        agent_hex: self.appearance.agent_hex.clone(),
+                        access: self.access,
+                        plan: self.plan,
+                        wallpaper: self.wallpaper.path().map(ui::file_name),
+                        wallpaper_settings: self.wallpaper.settings,
+                        shells: terminal.shell_names(),
+                        shell: terminal.default_shell(),
+                        scroll: self.appearance.settings_scroll.clone(),
+                        themes: ThemeSettings {
+                            themes: self.appearance.themes.clone(),
+                            choice: self.appearance.theme_choice.clone(),
+                            showing: self
+                                .appearance
+                                .theme_choice
+                                .appearance(self.appearance.system_appearance),
+                            open: self.appearance.theme_menu_open,
+                            scroll: self.appearance.theme_list_scroll.clone(),
+                        },
+                    },
+                    &on_change,
+                )
+                .into_any_element()
+            }
+            Place::PullRequests => self
+                .pulls
+                .clone()
+                .cached(StyleRefinement::default().size_full())
+                .into_any_element(),
+            Place::PullRequest(number) => self.pull_page(number, cx).map_or_else(
+                || div().into_any_element(),
+                |page| {
+                    page.clone()
+                        .cached(StyleRefinement::default().size_full())
+                        .into_any_element()
+                },
+            ),
+            Place::Thread(id) => {
+                let Some(current) = self.thread(id) else {
+                    return div().into_any_element();
+                };
+                let on_action = Self::callback2(cx, Self::handle_entry_action);
+                let scope = Scope {
+                    style: &self.code_style,
+                    act: &on_action,
+                    copied: self.copied.as_ref(),
+                    agent_color: self.appearance.agent_colors.rgb(current.model.maker),
+                    code: InlineCode::Tinted,
+                    text_size: crate::markdown::TEXT_SIZE,
+                };
+                let composer = reply_composer(
+                    &self.reply,
+                    self.composer_controls(window, cx),
+                    Self::composer_banner(current, cx),
+                );
+                thread(
+                    &current.entries,
+                    &self.transcript,
+                    &scope,
+                    composer.into_any_element(),
+                )
+                .into_any_element()
+            }
+        }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key != "escape" || !self.panes.sheet_open {
+            return;
+        }
+        if self.panes.sheet_full {
+            self.panes.sheet_full = false;
+        } else {
+            self.panes.sheet_open = false;
+        }
+        cx.notify();
+    }
+}
+
+impl Focusable for Shell {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // At home the wallpaper fills the main panel; a thread sits on the same frosted glass as the sidebar.
-        let at_home = matches!(self.screen, Screen::Home);
-        let picture = if at_home { self.picture(window) } else { None };
-        let input = self.input();
-        let state = State {
-            has_text: !input.read(cx).value().trim().is_empty(),
-            focused: input.focus_handle(cx).is_focused(window),
+        let window_backdrop = theme::backdrop();
+        if self.appearance.backdrop != Some(window_backdrop) {
+            window.set_background_appearance(window_backdrop);
+            self.appearance.backdrop = Some(window_backdrop);
+        }
+        self.sync_pickers(cx);
+        self.sync_pulls_in_tabs(cx);
+        self.schedule_save(cx);
+        self.watch_git(cx);
+        let wallpaper_layer = if self.place() == Place::Home {
+            self.wallpaper_layer(window)
+        } else {
+            None
         };
-        let send = Self::send_action(cx);
-        // The picker shows the provider of what is on screen: the thread's, or at home the next thread's.
-        let current = match &self.screen {
-            Screen::Home => self.provider,
-            Screen::Thread { provider, .. } => *provider,
+        let backdrop = if wallpaper_layer.is_some() {
+            Backdrop::Wallpaper
+        } else {
+            Backdrop::Glass
         };
-        self.picker.update(cx, |picker, _| picker.current = current);
-        let (title, provider, content) = match &self.screen {
-            Screen::Home => (
-                SharedString::from("New thread"),
-                self.provider,
-                home(&self.message, state, send, self.picker.clone()).into_any_element(),
-            ),
-            Screen::Thread {
-                title,
-                entries,
-                provider,
-            } => (
-                title.clone(),
-                *provider,
-                self.thread_view(entries, state, send, window, cx),
-            ),
-        };
-        let session_toggle = (!at_home).then(|| {
-            (
-                self.card_shown(&self.changes()),
-                Self::action(cx, Self::toggle_card),
+        self.sidebar_motion.set_visible(self.sidebar_open);
+        let sidebar_progress = self.sidebar_motion.progress(window);
+        let content = div()
+            .relative()
+            .size_full()
+            .child(self.content(window, cx))
+            .with_animation(
+                SharedString::from(format!("screen-{}-{:?}", self.active, self.place())),
+                motion::appear(motion::SCREEN_ENTER_DURATION),
+                |screen, progress| {
+                    screen
+                        .opacity(progress)
+                        .top(px(motion::SCREEN_ENTER_OFFSET_Y * (1. - progress)))
+                },
+            )
+            .into_any_element();
+        let content = self.wrap_with_panes(content, window, cx);
+        let palette_overlay = self.palette.as_ref().map(|palette| {
+            command_palette::render(
+                palette,
+                &self.filtered_commands(cx),
+                Self::callback(cx, Self::execute_command),
+                Self::action(cx, Self::close_palette),
             )
         });
         div()
+            .id("shell")
+            .key_context("Kratos")
+            .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme::chrome_glass())
+            .bg(theme::window_tint())
             .text_color(theme::text())
             .font_family(theme::UI_FONT)
             .text_size(px(14.))
-            // Esc closes the code sheet.
-            .on_key_down(cx.listener(|shell, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && shell.sheet_open {
-                    shell.sheet_open = false;
-                    cx.notify();
-                }
+            .on_action(cx.listener(|shell, _: &keys::NewThread, window, cx| {
+                shell.navigate_to(Place::Home, window, cx);
             }))
-            // A pane's edge, once pressed, follows the pointer anywhere in the window until the button is let go.
+            .on_action(|_: &keys::FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &keys::FocusPrevious, window, cx| window.focus_prev(cx))
+            .on_action(|_: &keys::ToggleFullscreen, window, _| window.toggle_fullscreen())
+            .on_action(cx.listener(|shell, _: &keys::NewTab, window, cx| shell.new_tab(window, cx)))
+            .on_action(cx.listener(|shell, _: &keys::CloseTab, window, cx| {
+                shell.close_tab(shell.active, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::OpenPalette, window, cx| {
+                shell.open_palette(window, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &keys::ToggleSidebar, _, cx| {
+                shell.sidebar_open = !shell.sidebar_open;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|shell, _: &keys::ToggleTerminal, window, cx| {
+                shell.toggle_terminal(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::ViewChanges, _, cx| {
+                shell.show_changes();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|shell, _: &keys::ToggleDetails, _, cx| {
+                shell.toggle_card();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|shell, _: &keys::GoBack, window, cx| {
+                shell.tabs[shell.active].back();
+                shell.sync_after_navigation(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::GoForward, window, cx| {
+                shell.tabs[shell.active].forward();
+                shell.sync_after_navigation(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::OpenSettings, window, cx| {
+                shell.navigate_to(Place::Settings, window, cx);
+            }))
+            .on_key_down(cx.listener(|shell, event: &KeyDownEvent, _, cx| shell.on_key(event, cx)))
             .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, cx| {
-                if shell.resizing.is_some() {
-                    shell.resize(event.position.x, window);
+                if shell.panes.resize_drag.is_some() {
+                    shell.resize_pane(event.position, window);
                     cx.notify();
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|shell, _: &MouseUpEvent, _, _| shell.resizing = None),
+                cx.listener(|shell, _: &MouseUpEvent, _, _| shell.panes.resize_drag = None),
             )
-            .child(title_bar(Bar {
-                title,
-                provider,
-                sidebar: (
-                    self.sidebar_open,
-                    Self::action(cx, |shell| shell.sidebar_open = !shell.sidebar_open),
-                ),
-                session: session_toggle,
-                usage: self.usage.clone(),
-            }))
+            .children(wallpaper_layer.map(WallpaperLayer::render))
+            .when(sidebar_progress > 0., |shell| {
+                shell.child(sidebar_backdrop(backdrop, sidebar_progress))
+            })
+            .child(title_bar(self.title_bar_props(backdrop, window, cx)))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.sidebar_open, |row| {
-                        row.child(sidebar(cx.listener(|shell, _, window, cx| {
-                            shell.new_thread(window, cx);
-                        })))
+                    .when(sidebar_progress > 0., |row| {
+                        row.child(
+                            div()
+                                .w(px(sidebar::WIDTH * sidebar_progress))
+                                .flex_none()
+                                .flex()
+                                .overflow_hidden()
+                                .opacity(sidebar_progress)
+                                .child(
+                                    div()
+                                        .ml(px(-sidebar::WIDTH * (1. - sidebar_progress)))
+                                        .flex()
+                                        .child(self.render_sidebar(cx)),
+                                ),
+                        )
                     })
-                    .child(main_panel(picture, at_home, self.sidebar_open, content)),
+                    .child(main_panel(backdrop, content)),
             )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(title_bar::HEIGHT + 10.))
+                    .right(px(10.))
+                    .child(self.updates.clone()),
+            )
+            .children(palette_overlay)
     }
 }
 
-/// A message input: its rows, its placeholder, the composers' colors, and Enter to send (Shift+Enter starts a new
-/// line). Its changes, focus and Enter reach the shell.
-fn input(
-    rows: (usize, usize),
-    placeholder: &'static str,
-    window: &mut Window,
-    cx: &mut Context<Shell>,
-) -> Entity<TextareaState> {
-    let input = cx.new(|cx| {
-        let mut state = TextareaState::new(window, cx)
-            .auto_grow(rows.0, rows.1)
-            .placeholder(placeholder)
-            .submit_on_enter(true);
-        state.set_editor_style(composer::editor_style());
-        state
-    });
-    // Send lights up with a message and the edge brightens with focus, so those changes redraw the window.
-    cx.subscribe_in(
-        &input,
-        window,
-        |shell, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { shift: false, .. } => shell.send(window, cx),
-            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
-            InputEvent::PressEnter { .. } => {}
-        },
-    )
-    .detach();
-    input
+fn sidebar_backdrop(backdrop: Backdrop, progress: f32) -> impl IntoElement {
+    let over_wallpaper = backdrop == Backdrop::Wallpaper;
+    let tint = if over_wallpaper && theme::uses_backdrop_blur() {
+        theme::chrome_glass()
+    } else {
+        theme::sidebar_tint()
+    };
+    let top = if over_wallpaper {
+        0.
+    } else {
+        title_bar::HEIGHT
+    };
+    div()
+        .absolute()
+        .top(px(top))
+        .bottom_0()
+        .left_0()
+        .w(px(sidebar::WIDTH * progress))
+        .bg(gpui::linear_gradient(
+            90.,
+            gpui::linear_color_stop(tint, 0.),
+            gpui::linear_color_stop(
+                theme::with_alpha(tint, tint.a * SIDEBAR_RIGHT_ALPHA_FACTOR),
+                1.,
+            ),
+        ))
+        .when(over_wallpaper, |backdrop| {
+            backdrop
+                .border_r_1()
+                .border_color(theme::ink(0.06 * progress))
+        })
 }
 
-impl Picture {
-    fn element(self) -> impl IntoElement {
-        img(ImageSource::Render(self.image))
-            .absolute()
-            .left(self.bounds.origin.x)
-            .top(self.bounds.origin.y)
-            .w(self.bounds.size.width)
-            .h(self.bounds.size.height)
-    }
-}
-
-fn main_panel(
-    picture: Option<Picture>,
-    solid: bool,
-    beside_sidebar: bool,
-    content: AnyElement,
-) -> impl IntoElement {
+fn main_panel(backdrop: Backdrop, content: AnyElement) -> impl IntoElement {
     div()
         .relative()
-        // Without the sidebar, the panel keeps the same margin on its left as on its right.
-        .when(!beside_sidebar, |panel| panel.ml(px(PANEL_MARGIN)))
         .flex_1()
         .min_w_0()
-        .mr(px(PANEL_MARGIN))
-        .mb(px(PANEL_MARGIN))
-        .rounded(px(PANEL_RADIUS))
-        .border_1()
-        .border_color(theme::glass_rim())
-        .bg(if solid {
-            theme::window()
-        } else {
-            theme::glass()
+        .when(backdrop == Backdrop::Glass, |panel| {
+            panel.bg(theme::glass())
         })
         .overflow_hidden()
-        .children(picture.map(Picture::element))
         .child(div().absolute().size_full().child(content))
-}
-
-/// The main panel's inside size, from the window's: what the title bar, the sidebar, the margins and the 1px border
-/// leave.
-fn panel_size(window: &Window, sidebar_open: bool) -> Size<Pixels> {
-    let viewport = window.viewport_size();
-    let beside = if sidebar_open {
-        sidebar::WIDTH
-    } else {
-        PANEL_MARGIN
-    };
-    size(
-        viewport.width - px(beside + PANEL_MARGIN + 2.),
-        viewport.height - px(title_bar::HEIGHT + PANEL_MARGIN + 2.),
-    )
 }
