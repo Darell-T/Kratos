@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px,
 };
 
-use crate::{sheet::Action, theme};
+use crate::{theme, ui::WindowAction};
 
 pub(crate) fn notice(title: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
     div()
@@ -41,7 +41,7 @@ pub(crate) fn notice(title: impl Into<SharedString>, detail: impl Into<SharedStr
 pub(crate) fn notice_button(
     id: impl Into<ElementId>,
     label: &'static str,
-    action: Action,
+    action: WindowAction,
 ) -> Stateful<Div> {
     div()
         .id(id)

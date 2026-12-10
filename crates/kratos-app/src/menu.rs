@@ -5,7 +5,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, Anchored, AnchoredPositionMode, Animation, AnimationExt as _, AnyElement, App, Div,
     ElementId, InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels, Point, Rgba,
-    SharedString, Stateful, Styled, Window, anchored, deferred, div, ease_out_quint, px,
+    SharedString, Stateful, Styled, Window, anchored, deferred, div, ease_out_quint,
+    fade_out_when_removed, px,
 };
 
 use std::time::Duration;
@@ -15,6 +16,7 @@ use crate::{assets::Icon, motion, theme};
 const ROW: f32 = 30.;
 
 const OPEN: Duration = Duration::from_millis(180);
+const CLOSE: Duration = Duration::from_millis(120);
 const ROW_IN: f32 = 0.16;
 const ROW_STAGGER: f32 = 0.025;
 const RISE: f32 = 6.;
@@ -25,7 +27,7 @@ fn surface() -> Rgba {
 
 /// A menu `width` wide, whose `anchor` corner sits `offset` from its parent's top left. Its parent should be
 /// `relative`. It fades in moving away from the control, up when it opens above and down when it opens below, and its
-/// rows follow one after another. A click anywhere outside it calls `dismiss`.
+/// rows follow one after another. It fades out when it closes. A click anywhere outside it calls `dismiss`.
 pub(crate) fn popover(
     id: impl Into<ElementId>,
     anchor: Anchor,
@@ -79,7 +81,10 @@ fn placed(
     dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     items: impl IntoIterator<Item = AnyElement>,
 ) -> impl IntoElement {
-    deferred(
+    let id = id.into();
+    deferred(fade_out_when_removed(
+        id.clone(),
+        CLOSE,
         anchored.snap_to_window_with_margin(px(8.)).child(
             div()
                 .id(id)
@@ -112,7 +117,7 @@ fn placed(
                     menu.opacity(shown).relative().top(px(from * (1. - shown)))
                 }),
         ),
-    )
+    ))
     .with_priority(1)
 }
 

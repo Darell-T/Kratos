@@ -14,12 +14,13 @@ use std::rc::Rc;
 use super::PullPage;
 use crate::{
     assets::Icon,
-    composer::{self, SendAction},
-    frost::frosted,
+    composer::{self, ComposerState},
+    frost::{floating_shadow, frosted},
     menu,
     pulls::{self, MergeMethod, Reply, State},
     pulls_page::button,
     theme,
+    ui::WindowAction,
 };
 
 /// The reply pill's height at one line, and its send button's.
@@ -171,7 +172,7 @@ impl PullPage {
     fn reply_pill(&self, ready: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.reply.focus_handle(cx).is_focused(window);
         let page = cx.weak_entity();
-        let comment: SendAction = Rc::new(move |window, cx| {
+        let comment: WindowAction = Rc::new(move |window, cx| {
             if ready {
                 page.update(cx, |page, cx| {
                     page.send(Send::Reply(Reply::Comment), window, cx)
@@ -179,7 +180,7 @@ impl PullPage {
                 .ok();
             }
         });
-        let state = composer::State {
+        let state = ComposerState {
             has_text: ready,
             focused,
             working: false,
@@ -195,9 +196,9 @@ impl PullPage {
                 .gap(px(8.))
                 .rounded(px(PILL / 2.))
                 .border_1()
-                .border_color(composer::rim(focused))
-                .bg(theme::glass())
-                .shadow(vec![composer::shadow()])
+                .border_color(composer::border_color(focused))
+                .bg(theme::composer_surface())
+                .shadow(vec![floating_shadow()])
                 .child(
                     div()
                         .flex_1()
