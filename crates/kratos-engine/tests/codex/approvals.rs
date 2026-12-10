@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use kratos_command_safety::DangerousCommandPlatform;
 use kratos_protocol::{
     AccessLimit, Approval, ApprovalDecision, ApprovalOutcome, AskReason, CLIENT_TOKEN_FILE,
     MessageOrigin, Permission, QuestionOutcome, ThreadEventBody, ThreadSettings,
@@ -126,14 +127,64 @@ async fn a_command_in_another_thread_s_turn_is_decided_by_that_thread_s_permissi
 #[tokio::test]
 async fn a_dangerous_command_reaches_the_user_under_full_access() {
     // Catches the dangerous-command check skipped for the most trusting permission.
-    let mut harness = Harness::start(with_permission(Permission::FullAccess)).await;
+    let mut harness = Harness::start(Options {
+        platform: DangerousCommandPlatform::Windows,
+        ..with_permission(Permission::FullAccess)
+    })
+    .await;
     harness.running_turn("a", "turn-1").await;
 
     harness
-        .ask("ask-1", COMMAND, command("item-1", "rm -rf /tmp/project"))
+        .ask(
+            "ask-1",
+            COMMAND,
+            command(
+                "item-1",
+                "powershell.exe -Command 'Start-Process https://example.com'",
+            ),
+        )
         .await;
 
     assert_eq!(requested(&mut harness).await.why, AskReason::Dangerous);
+}
+
+#[tokio::test]
+async fn under_full_access_a_delete_runs_without_asking_wherever_it_points() {
+    for platform in [
+        DangerousCommandPlatform::Posix,
+        DangerousCommandPlatform::Windows,
+    ] {
+        let mut harness = Harness::start(Options {
+            platform,
+            ..with_permission(Permission::FullAccess)
+        })
+        .await;
+        harness.running_turn("a", "turn-1").await;
+
+        harness
+            .ask(
+                "ask-1",
+                COMMAND,
+                command(
+                    "item-1",
+                    r"powershell.exe -Command 'Remove-Item -Recurse -Force C:\Users\me\old'",
+                ),
+            )
+            .await;
+        harness
+            .ask("ask-2", COMMAND, command("item-2", "rm -rf /tmp/project"))
+            .await;
+
+        let answers = harness.answered(2).await;
+        for answer in &answers {
+            assert_eq!(
+                answer["result"],
+                json!({ "decision": "accept" }),
+                "{platform:?}"
+            );
+        }
+        assert!(harness.details().await.approvals.is_empty(), "{platform:?}");
+    }
 }
 
 #[tokio::test]

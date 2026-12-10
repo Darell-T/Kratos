@@ -517,7 +517,8 @@ fn only_a_full_access_agent_decides_another_thread_s_approval() {
         Some("ask-1".into()),
         "item/commandExecution/requestApproval",
         json!({ "threadId": "thread-A", "turnId": "turn-1", "itemId": "c1", "startedAtMs": 0,
-                "command": "rm -rf build" }),
+                "command": "ls",
+                "reason": "needs to read the cache" }),
     );
     engine.fake_codex_request(asked);
     let asked_by = std::time::Instant::now() + WAIT;
@@ -1160,7 +1161,7 @@ fn an_archived_thread_cannot_act_through_kratos_thread_header() {
         Some("ask-archived".into()),
         "item/commandExecution/requestApproval",
         json!({ "threadId": "thread-A", "turnId": "turn-1", "itemId": "c1", "startedAtMs": 0,
-                "command": "rm -rf build" }),
+                "command": "ls" }),
     ));
     engine.fake_codex_request(codex_control::ask(
         Some("question-archived".into()),

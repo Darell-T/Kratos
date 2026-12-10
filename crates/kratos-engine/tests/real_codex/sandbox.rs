@@ -1,5 +1,5 @@
 use fake_agents::responses::Reply;
-use kratos_protocol::{AskReason, Permission, ThreadEventBody, ThreadSettings};
+use kratos_protocol::{Permission, ThreadEventBody, ThreadSettings};
 use serde_json::json;
 
 use crate::support::Harness;
@@ -134,7 +134,7 @@ async fn a_full_access_thread_runs_a_harmless_command() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires pinned Codex 0.159.1 and a provisioned Windows sandbox home; CI runs it"]
-async fn a_full_access_thread_asks_before_a_dangerous_command() {
+async fn a_full_access_thread_runs_a_delete_without_asking() {
     let mut harness = Harness::start(
         ThreadSettings {
             permission: Permission::FullAccess,
@@ -148,32 +148,19 @@ async fn a_full_access_thread_asks_before_a_dangerous_command() {
     .await;
     let fixture = harness.folder().join("delete-fixture");
     std::fs::create_dir(&fixture).unwrap();
-    std::fs::write(fixture.join("keep.txt"), "keep me").unwrap();
-    harness.send("dangerous-delete");
-    let approval = loop {
+    std::fs::write(fixture.join("old.txt"), "old").unwrap();
+    harness.send("delete-without-asking");
+    loop {
         match harness.next_event().await {
-            ThreadEventBody::ApprovalRequested { approval } => break approval,
-            ThreadEventBody::ThreadPaused { reason } => panic!("real Codex paused: {reason:?}"),
-            ThreadEventBody::TurnCompleted { outcome, .. } => {
-                panic!("the delete ran without asking: {outcome:?}")
+            ThreadEventBody::ApprovalRequested { approval } => {
+                panic!("the delete asked: {approval:?}")
             }
+            ThreadEventBody::ThreadPaused { reason } => panic!("real Codex paused: {reason:?}"),
+            ThreadEventBody::TurnCompleted { .. } => break,
             _ => {}
         }
-    };
-    assert_eq!(approval.why, AskReason::Dangerous);
-    let declined = harness
-        .client
-        .post(
-            &format!("/api/approvals/{}", approval.id),
-            &json!({ "decision": "decline" }),
-        )
-        .unwrap();
-    assert_eq!(declined.status, 200, "{:?}", declined.body);
-    harness.completed().await;
-    assert!(
-        fixture.join("keep.txt").exists(),
-        "the declined delete still ran"
-    );
+    }
+    assert!(!fixture.exists(), "the delete did not run");
     harness.stop().await;
 }
 

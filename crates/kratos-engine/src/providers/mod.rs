@@ -6,6 +6,7 @@ mod agent;
 mod changes;
 pub mod claude;
 pub mod codex;
+mod danger;
 pub(crate) mod queue;
 pub(crate) mod writes;
 

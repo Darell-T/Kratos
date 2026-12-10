@@ -1,12 +1,13 @@
 use kratos_claude_client::CanUseTool;
 use kratos_command_safety::{
-    DangerousCommandPlatform, dangerous_command, has_bash_syntax_error,
-    has_powershell_syntax_error, reads_commands_from_input,
+    DangerousCommandPlatform, has_bash_syntax_error, has_powershell_syntax_error,
+    reads_commands_from_input,
 };
 use kratos_protocol::{ApprovalRequest, ExtraAccess};
 use serde_json::Value;
 
 use super::policy::Action;
+use crate::providers::danger;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shell {
@@ -62,7 +63,7 @@ impl Shell {
 
     fn finds_danger(self, text: &str) -> bool {
         let (words, platform) = self.words(text);
-        dangerous_command(&words, platform).is_some() || reads_commands_from_input(&words)
+        danger::is_dangerous(&words, platform) || reads_commands_from_input(&words)
     }
 }
 
@@ -118,15 +119,26 @@ mod tests {
     }
 
     #[test]
-    fn the_check_flags_destructive_commands_in_both_shells_and_passes_ordinary_ones() {
+    fn deletes_and_ordinary_commands_run_and_the_rest_of_the_check_still_asks() {
         for (shell, text, expected) in [
-            (Shell::Bash, "rm -rf build", true),
+            (Shell::Bash, "rm -rf build", false),
+            (Shell::Bash, "rm -rf ~/.claude", false),
             (Shell::Bash, "ls -la && git status", false),
             (Shell::Bash, "bash", true),
             (Shell::Bash, "echo 'unterminated", true),
-            (Shell::PowerShell, "Remove-Item build -Recurse -Force", true),
+            (
+                Shell::PowerShell,
+                "Remove-Item build -Recurse -Force",
+                false,
+            ),
+            (
+                Shell::PowerShell,
+                r"Remove-Item C:\Users\me -Recurse -Force",
+                false,
+            ),
             (Shell::PowerShell, "Get-ChildItem", false),
             (Shell::PowerShell, "powershell", true),
+            (Shell::PowerShell, "Start-Process https://example.com", true),
         ] {
             assert_eq!(
                 flagged(shell, text),
@@ -156,18 +168,18 @@ mod tests {
             (Shell::PowerShell, "Write-Output 'unterminated", true),
             (
                 Shell::PowerShell,
-                r"Write-Output `'; Remove-Item -Recurse -Force .\src",
+                r"Write-Output `'; Start-Process https://example.com",
                 true,
             ),
             (
                 Shell::PowerShell,
-                r"<#'#> $x = 1; Remove-Item -Recurse -Force .\src",
+                r"<#'#> $x = 1; Start-Process https://example.com",
                 true,
             ),
             (Shell::PowerShell, "$x = 1; powershell", true),
             (
                 Shell::PowerShell,
-                "Write-Output \u{2019}; Remove-Item -Recurse -Force .\\src",
+                "Write-Output \u{2019}; Start-Process https://example.com",
                 true,
             ),
         ] {
@@ -198,10 +210,10 @@ mod tests {
     #[test]
     fn bare_word_lists_do_not_hide_dangerous_or_interactive_commands() {
         for text in [
-            "if (Test-Path x) { Remove-Item x -Recurse -Force }",
-            "if (Test-Path x) { Select-Object Name, Length; Remove-Item x -Recurse -Force }",
+            "if (Test-Path x) { Start-Process https://example.com }",
+            "if (Test-Path x) { Select-Object Name, Length; Start-Process https://example.com }",
             "Get-ChildItem x | Select-Object Name, Length; powershell",
-            r"Select-Object a, b; Write-Output `'; Remove-Item -Recurse -Force .\src",
+            r"Select-Object a, b; Write-Output `'; Start-Process https://example.com",
             "rundll32 url.dll,FileProtocolHandler https://example.com",
             "rundll32.exe url.dll,FileProtocolHandler https://example.com",
             "Select-Object a, b; rundll32 url.dll,FileProtocolHandler https://example.com",

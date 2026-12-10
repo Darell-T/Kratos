@@ -41,6 +41,7 @@ pub struct Options {
     pub settings: ThreadSettings,
     pub fake_args: Vec<OsString>,
     pub mcp: Option<McpServer>,
+    pub platform: DangerousCommandPlatform,
 }
 
 impl Default for Options {
@@ -50,6 +51,7 @@ impl Default for Options {
             settings: ThreadSettings::default(),
             fake_args: Vec::new(),
             mcp: None,
+            platform: DangerousCommandPlatform::Posix,
         }
     }
 }
@@ -161,7 +163,7 @@ impl Harness {
             protected: ProtectedFolders::new(root.path().join("kratos"), None, None),
             stop_timeout: options.stop_timeout,
             request_timeout: Duration::from_secs(10),
-            platform: DangerousCommandPlatform::Posix,
+            platform: options.platform,
             mcp: options.mcp,
         };
         let (limit_stops, stops) = mpsc::unbounded_channel();

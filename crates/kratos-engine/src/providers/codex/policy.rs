@@ -7,13 +7,14 @@ use std::path::Path;
 
 use kratos_codex_client::types;
 use kratos_command_safety::{
-    DangerousCommandPlatform, dangerous_command, reads_commands_from_input, split_command_text,
+    DangerousCommandPlatform, reads_commands_from_input, split_command_text,
 };
 use kratos_protocol::{
     AskReason, ExtraAccess, FileChange, FileChangeKind, Permission, ThreadSettings,
 };
 
 use super::profiles::{Profile, ProtectedFolders};
+use crate::providers::danger;
 use crate::providers::writes::{self, Destination};
 
 /// The policy every thread and turn opens with, so each request reaches this module first.
@@ -45,10 +46,10 @@ pub(super) struct CommandRequest<'a> {
 }
 
 /// Ask me asks about everything. Under the other permissions a command runs without asking
-/// unless it asks to leave the sandbox, the dangerous-command check flags it, or it starts a
-/// shell or interpreter whose later input Kratos would never see. Plan mode changes the sandbox,
-/// not what asks: its profile writes nothing. A request the sandbox cannot grant is declined
-/// before any of that.
+/// unless it asks to leave the sandbox, the dangerous-command check flags it for anything but a
+/// delete, or it starts a shell or interpreter whose later input Kratos would never see. Plan mode
+/// changes the sandbox, not what asks: its profile writes nothing. A request the sandbox cannot
+/// grant is declined before any of that.
 pub(super) fn decide_command(
     settings: &ThreadSettings,
     request: &CommandRequest<'_>,
@@ -66,7 +67,7 @@ pub(super) fn decide_command(
     let Some(words) = request.command.and_then(split_command_text) else {
         return Verdict::Ask(AskReason::Unchecked);
     };
-    if dangerous_command(&words, platform).is_some() {
+    if danger::is_dangerous(&words, platform) {
         return Verdict::Ask(AskReason::Dangerous);
     }
     if reads_commands_from_input(&words) {
@@ -197,10 +198,9 @@ mod tests {
     }
 
     #[test]
-    fn each_permission_asks_about_what_d84_and_d18_name() {
-        // Catches a permission that lets a forced delete through, an Ask me thread that runs
-        // anything unasked, and a check that misses a bare shell started inside Codex's login
-        // shell wrapper.
+    fn each_permission_asks_about_what_it_should() {
+        // Catches a delete that asks, an Ask me thread that runs anything unasked, and a check
+        // that misses a bare shell started inside Codex's login shell wrapper.
         let cases = [
             (
                 "/bin/bash -lc 'cargo test'",
@@ -220,12 +220,12 @@ mod tests {
             (
                 "/bin/bash -lc 'rm -rf build'",
                 Permission::ApproveForMe,
-                Verdict::Ask(AskReason::Dangerous),
+                Verdict::Accept,
             ),
             (
                 "/bin/bash -lc 'rm -rf build'",
                 Permission::FullAccess,
-                Verdict::Ask(AskReason::Dangerous),
+                Verdict::Accept,
             ),
             (
                 "/bin/bash -lc bash",
@@ -247,6 +247,31 @@ mod tests {
                     "{text} under {permission:?}, plan {plan_mode}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn opening_a_web_address_asks_under_full_access_and_a_delete_does_not() {
+        let full_access = settings(Permission::FullAccess, false);
+        for (text, expected) in [
+            (
+                "powershell.exe -Command 'Start-Process https://example.com'",
+                Verdict::Ask(AskReason::Dangerous),
+            ),
+            (
+                r"powershell.exe -Command 'Remove-Item -Recurse -Force C:\Users\me'",
+                Verdict::Accept,
+            ),
+        ] {
+            assert_eq!(
+                decide_command(
+                    &full_access,
+                    &command(text),
+                    DangerousCommandPlatform::Windows
+                ),
+                expected,
+                "{text}"
+            );
         }
     }
 

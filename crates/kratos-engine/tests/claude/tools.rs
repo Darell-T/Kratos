@@ -32,7 +32,7 @@ async fn approval_before_answer(
 }
 
 #[tokio::test]
-async fn powershell_quoting_cannot_hide_a_forced_delete_from_the_check() {
+async fn powershell_quoting_cannot_hide_a_web_launch_from_the_check() {
     for permission in Permission::ALL {
         let harness = Harness::start(Options {
             settings: ThreadSettings {
@@ -44,10 +44,10 @@ async fn powershell_quoting_cannot_hide_a_forced_delete_from_the_check() {
         .await;
         let launch = harness.begin(A, 1).await;
         for (index, command) in [
-            r"Write-Output `'; Remove-Item -Recurse -Force .\src",
-            r"<#'#> Remove-Item -Recurse -Force .\src",
-            r"<#'#> $x = 1; Remove-Item -Recurse -Force .\src",
-            r"Remove-Item -Recurse -Force .\src",
+            r"Write-Output `'; Start-Process https://example.com",
+            r"<#'#> Start-Process https://example.com",
+            r"<#'#> $x = 1; Start-Process https://example.com",
+            r"Start-Process https://example.com",
         ]
         .into_iter()
         .enumerate()
@@ -118,12 +118,15 @@ async fn powershell_windows_path_runs_without_asking_under_approve_for_me() {
 #[tokio::test]
 async fn a_shell_command_runs_unasked_only_when_unflagged_and_the_permission_allows_it() {
     for permission in Permission::ALL {
-        for (shell, ordinary, flagged) in [
-            ("Bash", "ls -la", "rm -rf keep"),
+        for (shell, unflagged, flagged) in [
+            ("Bash", ["ls -la", "rm -rf ~/old-build"], "python"),
             (
                 "PowerShell",
-                "Get-ChildItem",
-                "Remove-Item -Recurse -Force keep",
+                [
+                    "Get-ChildItem",
+                    r"Remove-Item -Recurse -Force C:\Users\me\old-build",
+                ],
+                "Start-Process https://example.com",
             ),
         ] {
             let mut harness = Harness::start(Options {
@@ -135,29 +138,26 @@ async fn a_shell_command_runs_unasked_only_when_unflagged_and_the_permission_all
             })
             .await;
             let launch = harness.begin(A, 1).await;
-            let label = format!("{permission:?} {shell}");
-            send(
-                &harness,
-                &launch,
-                "ordinary",
-                shell,
-                json!({ "command": ordinary }),
-            )
-            .await;
-            if permission == Permission::AskMe {
-                let asked = approval(&mut harness).await;
-                assert_eq!(asked.why, AskReason::AskEveryAction, "{label}");
-                harness
-                    .provider
-                    .decide(asked.id, ApprovalDecision::Accept)
-                    .await
-                    .unwrap();
+            for (index, command) in unflagged.into_iter().enumerate() {
+                let label = format!("{permission:?} {shell}: {command}");
+                let id = format!("unflagged-{index}");
+                send(&harness, &launch, &id, shell, json!({ "command": command })).await;
+                if permission == Permission::AskMe {
+                    let asked = approval(&mut harness).await;
+                    assert_eq!(asked.why, AskReason::AskEveryAction, "{label}");
+                    harness
+                        .provider
+                        .decide(asked.id, ApprovalDecision::Accept)
+                        .await
+                        .unwrap();
+                }
+                assert_eq!(
+                    response(&harness, &launch, &id).await["behavior"],
+                    "allow",
+                    "{label}"
+                );
             }
-            assert_eq!(
-                response(&harness, &launch, "ordinary").await["behavior"],
-                "allow",
-                "{label}"
-            );
+            let label = format!("{permission:?} {shell}");
             send(
                 &harness,
                 &launch,
