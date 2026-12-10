@@ -312,6 +312,18 @@ pub(crate) fn merge(folder: &Path, number: u32, method: MergeMethod) -> Result<(
     run("gh", folder, &args).map(drop)
 }
 
+/// Opens a pull request for the pushed branch `folder` is on, titled and described from its commits, and returns its
+/// address.
+pub(crate) fn create(folder: &Path) -> Result<String, CommandError> {
+    let said = run("gh", folder, &["pr", "create", "--fill"])?;
+    let address = said
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("https://"))
+        .unwrap_or_else(|| said.trim());
+    Ok(address.to_owned())
+}
+
 /// Deletes the comment `delete_id` names, which the user wrote.
 pub(crate) fn delete_comment(folder: &Path, delete_id: &str) -> Result<(), CommandError> {
     const DELETE: &str =

@@ -9,13 +9,19 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use kratos_protocol::ApprovalDecision;
+
 use crate::{
     assets::Icon,
     diff::{self, Diff},
+    live::{End, Live, Part},
     markdown::{self, Scope},
     theme,
-    working::working,
+    working::{Mark, shimmer, working},
 };
+
+mod view;
+pub(crate) use view::*;
 
 /// How often a playing turn moves on.
 pub(crate) const TICK: Duration = Duration::from_millis(40);
@@ -30,6 +36,8 @@ pub(crate) enum Tool {
     Search,
     Read,
     Edit(&'static Diff),
+    /// Files a live turn changed, with no diff kept here.
+    Changed,
     Run,
 }
 
@@ -39,7 +47,7 @@ impl Tool {
         match self {
             Self::Search => ("Searching", "Searched"),
             Self::Read => ("Reading", "Read"),
-            Self::Edit(_) => ("Editing", "Edited"),
+            Self::Edit(_) | Self::Changed => ("Editing", "Edited"),
             Self::Run => ("Running", "Ran"),
         }
     }
@@ -48,7 +56,7 @@ impl Tool {
         match self {
             Self::Search => Icon::SEARCH,
             Self::Read => Icon::FILE,
-            Self::Edit(_) => Icon::PEN,
+            Self::Edit(_) | Self::Changed => Icon::PEN,
             Self::Run => Icon::TERMINAL,
         }
     }
@@ -101,14 +109,14 @@ impl Step {
             } => Shown::Call {
                 step: index,
                 tool,
-                target,
+                target: target.into(),
                 done,
-                output,
+                output: output.into(),
             },
-            Self::Say(text) => Shown::Text(prefix(text, played as usize * CHARS_PER_TICK)),
+            Self::Say(text) => Shown::Text(prefix(text, played as usize * CHARS_PER_TICK).into()),
             Self::Ask { command, reason } => Shown::Ask {
-                command,
-                reason,
+                command: command.into(),
+                reason: reason.into(),
                 answer: None,
             },
         }
@@ -255,16 +263,16 @@ enum Shown {
     Call {
         step: usize,
         tool: Tool,
-        target: &'static str,
+        target: SharedString,
         done: bool,
-        output: &'static str,
+        output: SharedString,
     },
     Ask {
-        command: &'static str,
-        reason: &'static str,
+        command: SharedString,
+        reason: SharedString,
         answer: Option<Answer>,
     },
-    Text(&'static str),
+    Text(SharedString),
 }
 
 impl Shown {
@@ -296,13 +304,15 @@ pub(crate) struct Turn {
     stopped: bool,
     /// The answers to the commands it asked to run, in order.
     answers: Vec<Answer>,
-    /// Commands the thread runs without asking: all of them under Yolo, or the ones always allowed.
+    /// Commands the thread runs without asking: all of them under Full access, or the ones always allowed.
     pub(crate) allow_all: bool,
-    pub(crate) allowed: Vec<&'static str>,
+    pub(crate) allowed: Vec<SharedString>,
     /// The tool calls whose output is open.
     open: Vec<usize>,
     /// The runs of steps folded to their summary, by the place of their first step.
     folded: Vec<usize>,
+    /// What the engine reported, for a turn it runs. Such a turn has no steps of its own.
+    pub(crate) live: Option<Live>,
 }
 
 impl Turn {
@@ -316,7 +326,15 @@ impl Turn {
             allowed: Vec::new(),
             open: Vec::new(),
             folded: Vec::new(),
+            live: None,
         }
+    }
+
+    /// A turn the engine runs, filled in as it reports.
+    pub(crate) fn live() -> Self {
+        let mut turn = Self::new(&[]);
+        turn.live = Some(Live::new());
+        turn
     }
 
     /// A turn that has played to its end, with every command it asks to run allowed.
@@ -329,7 +347,7 @@ impl Turn {
 
     /// Whether a command runs without a card.
     fn skips(&self, command: &str) -> bool {
-        self.allow_all || self.allowed.contains(&command)
+        self.allow_all || self.allowed.iter().any(|allowed| allowed == command)
     }
 
     /// Where the turn stands when it rests on a step that has not finished: stopped, if you stopped it.
@@ -343,6 +361,9 @@ impl Turn {
 
     /// The steps that have started, each as far as it has got, and where the turn stands.
     fn progress(&self) -> (Vec<Shown>, Status) {
+        if let Some(live) = &self.live {
+            return live_progress(live, self.stopped);
+        }
         let mut left = self.tick;
         let mut asked = 0;
         let mut shown = Vec::new();
@@ -355,8 +376,8 @@ impl Turn {
                 }
                 asked += 1;
                 shown.push(Shown::Ask {
-                    command,
-                    reason,
+                    command: command.into(),
+                    reason: reason.into(),
                     answer,
                 });
                 match answer {
@@ -386,6 +407,9 @@ impl Turn {
 
     /// Moves the turn on one tick. Says whether it is still working.
     pub(crate) fn advance(&mut self) -> bool {
+        if self.live.is_some() {
+            return self.is_working();
+        }
         if self.is_working() {
             self.tick += 1;
         }
@@ -449,7 +473,7 @@ impl Turn {
 
     /// Everything the agent said, as one piece of text to copy.
     pub(crate) fn text(&self) -> String {
-        let said: Vec<&str> = self
+        let said: Vec<SharedString> = self
             .progress()
             .0
             .into_iter()
@@ -459,6 +483,118 @@ impl Turn {
             })
             .collect();
         said.join("\n\n")
+    }
+}
+
+/// A live turn's parts as steps, and where it stands. Before the agent shows anything it is thinking.
+fn live_progress(live: &Live, stopped: bool) -> (Vec<Shown>, Status) {
+    let mut shown: Vec<Shown> = live
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(step, part)| part_row(step, part))
+        .collect();
+    let status = match &live.end {
+        Some(End::Done | End::Failed) => Status::Done,
+        Some(End::Stopped) => Status::Stopped,
+        None if stopped => Status::Stopped,
+        None if live.waiting() => Status::Waiting,
+        None => Status::Working,
+    };
+    if shown.is_empty() && status == Status::Working {
+        let seconds = live.started.elapsed().as_secs().max(1);
+        shown.push(Shown::Thinking {
+            seconds: u32::try_from(seconds).unwrap_or(u32::MAX),
+            done: false,
+        });
+    }
+    (shown, status)
+}
+
+/// How one part of a live turn shows: as text, a tool's row, or a request to approve.
+fn part_row(step: usize, part: &Part) -> Shown {
+    match part {
+        Part::Reply { text, .. } => Shown::Text(text.clone()),
+        Part::Command {
+            command,
+            output,
+            done,
+            ..
+        } => Shown::Call {
+            step,
+            tool: Tool::Run,
+            target: command.clone(),
+            done: *done,
+            output: output.clone(),
+        },
+        Part::Changes { files, done, .. } => Shown::Call {
+            step,
+            tool: Tool::Changed,
+            target: files.clone(),
+            done: *done,
+            output: SharedString::default(),
+        },
+        Part::Ask {
+            command,
+            reason,
+            decided,
+            ..
+        } => Shown::Ask {
+            command: command.clone(),
+            reason: reason.clone(),
+            answer: decided.map(Answer::from),
+        },
+        Part::Used { tool, .. } => Shown::Call {
+            step,
+            tool: tool_named(tool),
+            // The engine keeps no path or command for these yet, so a known kind says only its verb.
+            target: if tool_named(tool) == Tool::Run {
+                tool.clone()
+            } else {
+                SharedString::default()
+            },
+            done: true,
+            output: SharedString::default(),
+        },
+        Part::Trouble(said) => Shown::Text(format!("> {said}").into()),
+    }
+}
+
+impl From<ApprovalDecision> for Answer {
+    fn from(decision: ApprovalDecision) -> Self {
+        match decision {
+            ApprovalDecision::Accept => Self::Allow,
+            ApprovalDecision::AcceptForSession => Self::AlwaysAllow,
+            ApprovalDecision::Decline | ApprovalDecision::Cancel => Self::Deny,
+        }
+    }
+}
+
+/// The kind of row a tool the provider names gets.
+fn tool_named(name: &str) -> Tool {
+    match name {
+        "Read" | "NotebookRead" => Tool::Read,
+        "Grep" | "Glob" | "WebSearch" | "WebFetch" => Tool::Search,
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => Tool::Changed,
+        _ => Tool::Run,
+    }
+}
+
+impl Turn {
+    /// The request a live turn waits on, to send the user's answer to the engine.
+    pub(crate) fn live_request(&self) -> Option<kratos_protocol::ApprovalId> {
+        self.live
+            .as_ref()?
+            .parts
+            .iter()
+            .find_map(|part| match part {
+                Part::Ask {
+                    approval,
+                    decided: None,
+                    ..
+                } => Some(approval.clone()),
+                _ => None,
+            })
     }
 }
 
@@ -472,497 +608,6 @@ fn prefix(text: &'static str, chars: usize) -> &'static str {
     text.char_indices()
         .nth(chars)
         .map_or(text, |(end, _)| &text[..end])
-}
-
-/// What clicking a file in a turn does: the shell opens it in the side panel.
-pub(crate) type OpenFile = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
-
-/// What you can do to an entry of a thread.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Act {
-    /// Open a file in the code sheet.
-    Open(SharedString),
-    /// Open or close a tool call's output.
-    Toggle(usize),
-    /// Fold or unfold a run of steps, named by the place of its first step.
-    Fold(usize),
-    Answer(Answer),
-    /// Copy an entry's text.
-    Copy,
-    /// Copy some text, such as a code block's, under `key`, which shows a check for a moment.
-    CopyText {
-        key: SharedString,
-        text: SharedString,
-    },
-    Retry,
-    Edit,
-}
-
-/// The key a copied entry shows its check under.
-pub(crate) fn copy_key(entry: usize) -> SharedString {
-    format!("entry-{entry}").into()
-}
-
-/// The shell's handler for an act on the entry at an index.
-pub(crate) type OnAct = Rc<dyn Fn(usize, Act, &mut Window, &mut App)>;
-
-/// The turn as it stands: thinking, tool calls, requests and text in order, then what can be done with it once it is
-/// over. `entry` is the turn's place in the thread; `last` says whether it is the newest turn, whose actions always
-/// show.
-pub(crate) fn turn(turn: &Turn, entry: usize, last: bool, scope: &Scope) -> impl IntoElement {
-    let (shown, status) = turn.progress();
-    // A stopped turn's unfinished step stays where it stopped, its icon still.
-    let moving = status == Status::Working;
-    let group: SharedString = format!("turn-{entry}").into();
-    let parts: Vec<AnyElement> = runs(shown)
-        .into_iter()
-        .flat_map(|(start, run)| {
-            if run.iter().any(|step| matches!(step, Shown::Call { .. })) {
-                vec![steps(start, run, turn, entry, moving, scope)]
-            } else {
-                run.into_iter()
-                    .enumerate()
-                    .map(|(offset, step)| part(step, start + offset, turn, entry, moving, scope))
-                    .collect()
-            }
-        })
-        .collect();
-    let over = matches!(status, Status::Done | Status::Stopped | Status::Denied);
-    div()
-        .id(("turn", entry))
-        .group(group.clone())
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .children(parts)
-        .when(status == Status::Stopped, |turn| {
-            turn.child(
-                status_row(Icon::STOP.render(11., theme::text_faint()))
-                    .text_color(theme::text_faint())
-                    .child("Stopped"),
-            )
-        })
-        .when(over, |turn| {
-            turn.child(actions(
-                entry,
-                &[(Icon::COPY, Act::Copy), (Icon::RETRY, Act::Retry)],
-                last,
-                group,
-                scope,
-            ))
-        })
-}
-
-/// One step of a turn as it shows. `index` is its place among the shown steps.
-fn part(
-    shown: Shown,
-    index: usize,
-    turn: &Turn,
-    entry: usize,
-    moving: bool,
-    scope: &Scope,
-) -> AnyElement {
-    match shown {
-        Shown::Thinking { seconds, done } => {
-            thinking(seconds, done || !moving, scope.agent_color).into_any_element()
-        }
-        Shown::Call {
-            step,
-            tool,
-            target,
-            done,
-            output,
-        } => call(
-            Call {
-                tool,
-                target,
-                done,
-                moving,
-                output,
-                open: turn.open.contains(&step),
-                color: scope.agent_color,
-            },
-            (entry, step),
-            scope.act,
-        )
-        .into_any_element(),
-        Shown::Ask {
-            command,
-            reason,
-            answer,
-        } => ask(command, reason, answer, (entry, index), scope.act),
-        Shown::Text(text) => div()
-            .py(px(4.))
-            .child(markdown::render(text, (entry, index), scope))
-            .into_any_element(),
-    }
-}
-
-/// A run of thinking and tool calls: a line saying how many steps it took, which folds the run away when clicked, and
-/// the steps under it, their icons strung on a thin line like beads.
-fn steps(
-    start: usize,
-    run: Vec<Shown>,
-    turn: &Turn,
-    entry: usize,
-    moving: bool,
-    scope: &Scope,
-) -> AnyElement {
-    let open = !turn.folded.contains(&start);
-    let count = run.len();
-    let act = scope.act.clone();
-    let summary = status_row(
-        if open {
-            Icon::CHEVRON_DOWN
-        } else {
-            Icon::CHEVRON_RIGHT
-        }
-        .render(12., theme::text_muted()),
-    )
-    .id((SharedString::from(format!("steps-{entry}")), start))
-    .text_color(theme::text_muted())
-    .cursor_pointer()
-    .hover(|style| style.text_color(theme::text_soft()))
-    .on_click(move |_, window, cx| act(entry, Act::Fold(start), window, cx))
-    .child(steps_summary(count));
-    let rows: Vec<AnyElement> = run
-        .into_iter()
-        .enumerate()
-        .map(|(offset, step)| {
-            let row = part(step, start + offset, turn, entry, moving, scope);
-            bead(row, (false, offset + 1 == count)).into_any_element()
-        })
-        .collect();
-    div()
-        .flex()
-        .flex_col()
-        .child(bead(summary.into_any_element(), (true, !open)))
-        .when(open, |run| run.children(rows))
-        .into_any_element()
-}
-
-/// What a run's summary line says.
-fn steps_summary(count: usize) -> String {
-    match count {
-        1 => "1 step".to_owned(),
-        _ => format!("{count} steps"),
-    }
-}
-
-/// The line that strings a run's icons together.
-fn bead_line() -> Rgba {
-    theme::rule()
-}
-
-/// How far the line reaches into a row, above and below its icon: it stops short of the icon by a small gap.
-const BEAD_REACH: f32 = (ROW_HEIGHT - ICON_SIDE) / 2. - 3.;
-
-/// A row of a run with its piece of the line: up from its icon unless it is `first`, and down from it unless it is
-/// `last`.
-fn bead(row: AnyElement, (first, last): (bool, bool)) -> Div {
-    let line = || {
-        div()
-            .absolute()
-            .left(px(ICON_COLUMN / 2. - 0.5))
-            .w(px(1.))
-            .bg(bead_line())
-    };
-    div()
-        .relative()
-        .when(!first, |bead| bead.child(line().top_0().h(px(BEAD_REACH))))
-        .when(!last, |bead| {
-            bead.child(line().top(px(ROW_HEIGHT - BEAD_REACH)).bottom_0())
-        })
-        .child(row)
-}
-
-/// A row of small buttons under an entry: always shown when `pinned`, and otherwise while the pointer is over
-/// `group`. A copy button shows a check for a moment after it is pressed.
-pub(crate) fn actions(
-    entry: usize,
-    buttons: &[(Icon, Act)],
-    pinned: bool,
-    group: SharedString,
-    scope: &Scope,
-) -> Div {
-    let copied = scope.copied == Some(&copy_key(entry));
-    div()
-        .flex()
-        .gap(px(2.))
-        .when(!pinned && !copied, |row| {
-            row.invisible().group_hover(group, |style| style.visible())
-        })
-        .children(
-            buttons
-                .iter()
-                .cloned()
-                .enumerate()
-                .map(|(index, (icon, what))| {
-                    let act = scope.act.clone();
-                    let icon = if copied && what == Act::Copy {
-                        Icon::CHECK
-                    } else {
-                        icon
-                    };
-                    div()
-                        .id((SharedString::from(format!("action-{entry}")), index))
-                        .size(px(26.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme::hover()))
-                        .on_click(move |_, window, cx| act(entry, what.clone(), window, cx))
-                        .child(icon.render(13., theme::text_muted()))
-                }),
-        )
-}
-
-/// A row of the turn's quieter parts: an icon or the working ring, then words.
-fn status_row(icon: impl IntoElement) -> Div {
-    div()
-        .h(px(ROW_HEIGHT))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .text_size(px(13.))
-        .child(
-            div()
-                .w(px(ICON_COLUMN))
-                .flex()
-                .justify_center()
-                .items_center()
-                .child(icon),
-        )
-}
-
-/// A row's height, the column its icon or ring sits in, and the icon's size.
-const ROW_HEIGHT: f32 = 26.;
-const ICON_COLUMN: f32 = 18.;
-const ICON_SIDE: f32 = 13.;
-
-fn thinking(seconds: u32, done: bool, color: Rgba) -> impl IntoElement {
-    if done {
-        status_row(Icon::THOUGHT.render(ICON_SIDE, theme::text_muted()))
-            .text_color(theme::text_muted())
-            .child(format!("Thought for {seconds}s"))
-    } else {
-        status_row(working(color, ICON_SIDE))
-            .text_color(theme::text_muted())
-            .child("Thinking")
-    }
-}
-
-/// A tool call as it shows.
-struct Call {
-    tool: Tool,
-    target: &'static str,
-    done: bool,
-    /// Whether the turn is still working, so an unfinished call is running rather than stopped.
-    moving: bool,
-    output: &'static str,
-    open: bool,
-    /// The agent's color, for the working ring.
-    color: Rgba,
-}
-
-/// A tool call: what it does to what. A file it read or edited opens in the side panel when clicked, as its diff if the
-/// thread changed it, and a finished edit shows its counts. A finished call with output opens to show it.
-fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElement {
-    let Call {
-        tool,
-        target,
-        done,
-        moving,
-        output,
-        open,
-        color,
-    } = call;
-    let (running, finished) = tool.verbs();
-    let icon = tool.icon().render(ICON_SIDE, theme::text_muted());
-    let row = match (done, moving) {
-        (true, _) => status_row(icon).child(finished),
-        (false, true) => status_row(working(color, ICON_SIDE)).child(running),
-        (false, false) => status_row(icon).child(running),
-    };
-    let is_file = matches!(tool, Tool::Read | Tool::Edit(_));
-    let name = div()
-        .id((SharedString::from(format!("target-{entry}")), step))
-        .font_family(theme::MONO_FONT)
-        .text_size(px(12.5))
-        .text_color(theme::text_soft())
-        .child(target)
-        .when(is_file, |name| {
-            let act = act.clone();
-            name.cursor_pointer()
-                .hover(|style| style.text_color(theme::text()).underline())
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    act(entry, Act::Open(target.into()), window, cx);
-                })
-        });
-    let edit = match tool {
-        Tool::Edit(diff) if done => Some(diff),
-        _ => None,
-    };
-    let opens = done && !output.is_empty();
-    let toggle = act.clone();
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(
-            row.id((SharedString::from(format!("call-{entry}")), step))
-                .text_color(theme::text_muted())
-                .child(name)
-                .children(edit.map(diff::counts))
-                .when(opens, |row| {
-                    row.cursor_pointer()
-                        .hover(|style| style.text_color(theme::text_soft()))
-                        .on_click(move |_, window, cx| toggle(entry, Act::Toggle(step), window, cx))
-                        .child(
-                            if open {
-                                Icon::CHEVRON_DOWN
-                            } else {
-                                Icon::CHEVRON_RIGHT
-                            }
-                            .render(11., theme::text_faint()),
-                        )
-                }),
-        )
-        .when(opens && open, |call| {
-            call.child(output_block(output, (entry, step)))
-        })
-}
-
-/// What a tool gave back, in a quiet scrolling block under its row.
-fn output_block(output: &'static str, (entry, step): (usize, usize)) -> impl IntoElement {
-    div().pl(px(22.)).child(
-        div()
-            .id((SharedString::from(format!("output-{entry}")), step))
-            .max_h(px(OUTPUT_HEIGHT))
-            .overflow_y_scroll()
-            .px(px(12.))
-            .py(px(10.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme::ink(0.05))
-            .bg(theme::well(0.6))
-            .font_family(theme::MONO_FONT)
-            .text_size(px(12.))
-            .line_height(px(18.))
-            .text_color(theme::text_soft())
-            .children(
-                output
-                    .lines()
-                    .map(|line| div().whitespace_nowrap().child(line)),
-            ),
-    )
-}
-
-/// A command the agent asks to run: a card with the command and the choices while it waits, then a quiet row saying
-/// what you chose.
-fn ask(
-    command: &'static str,
-    reason: &'static str,
-    answer: Option<Answer>,
-    (entry, index): (usize, usize),
-    act: &OnAct,
-) -> AnyElement {
-    if let Some(answer) = answer {
-        let (icon, said) = match answer {
-            Answer::Allow => (Icon::CHECK, "Allowed"),
-            Answer::AlwaysAllow => (Icon::CHECK, "Always allowed"),
-            Answer::Deny => (Icon::X, "Denied"),
-        };
-        return status_row(icon.render(12., theme::text_muted()))
-            .text_color(theme::text_muted())
-            .child(said)
-            .child(
-                div()
-                    .font_family(theme::MONO_FONT)
-                    .text_size(px(12.5))
-                    .text_color(theme::text_soft())
-                    .child(command),
-            )
-            .into_any_element();
-    }
-    let button = |label: &'static str, answer: Answer, primary: bool| {
-        let act = act.clone();
-        div()
-            .id((
-                SharedString::from(format!("answer-{entry}-{index}")),
-                answer as usize,
-            ))
-            .h(px(30.))
-            .px(px(12.))
-            .flex()
-            .items_center()
-            .rounded(px(8.))
-            .cursor_pointer()
-            .text_size(px(12.5))
-            .map(|button| {
-                if primary {
-                    button
-                        .bg(theme::text())
-                        .text_color(theme::window())
-                        .hover(|style| style.bg(theme::text_soft()))
-                } else {
-                    button
-                        .bg(theme::on_glass())
-                        .text_color(theme::text_soft())
-                        .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
-                }
-            })
-            .on_click(move |_, window, cx| act(entry, Act::Answer(answer), window, cx))
-            .child(label)
-    };
-    div()
-        .my(px(4.))
-        .p(px(14.))
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .rounded(px(12.))
-        .border_1()
-        .border_color(theme::ink(0.12))
-        .bg(theme::card())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(px(13.))
-                .child(Icon::SHIELD.render(14., theme::text_soft()))
-                .child(div().text_color(theme::text()).child("Run this command?"))
-                .child(div().text_color(theme::text_muted()).child(reason)),
-        )
-        .child(
-            div()
-                .px(px(12.))
-                .py(px(9.))
-                .rounded(px(8.))
-                .bg(theme::well(0.7))
-                .font_family(theme::MONO_FONT)
-                .text_size(px(12.5))
-                .text_color(theme::text())
-                .child(format!("$ {command}")),
-        )
-        .child(
-            div()
-                .flex()
-                .gap(px(6.))
-                .child(button("Allow", Answer::Allow, true))
-                .child(button(
-                    "Always allow in this thread",
-                    Answer::AlwaysAllow,
-                    false,
-                ))
-                .child(div().flex_1())
-                .child(button("Deny", Answer::Deny, false)),
-        )
-        .into_any_element()
 }
 
 #[cfg(test)]
@@ -1023,8 +668,6 @@ mod tests {
         assert_eq!(turn.folded, [0]);
         turn.fold(0);
         assert!(turn.folded.is_empty());
-        assert_eq!(steps_summary(1), "1 step");
-        assert_eq!(steps_summary(4), "4 steps");
     }
 
     #[test]
@@ -1050,9 +693,9 @@ mod tests {
                 Shown::Call {
                     step: 1,
                     tool: Tool::Run,
-                    target: "cargo test",
+                    target: "cargo test".into(),
                     done: false,
-                    output: "ok",
+                    output: "ok".into(),
                 },
             ]
         );
@@ -1060,7 +703,7 @@ mod tests {
 
     #[test]
     fn the_reply_arrives_a_few_characters_a_tick() {
-        assert_eq!(at(62)[2], Shown::Text("Tests pa"));
+        assert_eq!(at(62)[2], Shown::Text("Tests pa".into()));
     }
 
     #[test]
@@ -1068,7 +711,7 @@ mod tests {
         let mut turn = Turn::new(STEPS);
         while turn.advance() {}
         assert_eq!(turn.status(), Status::Done);
-        assert_eq!(turn.progress().0[2], Shown::Text("Tests pass."));
+        assert_eq!(turn.progress().0[2], Shown::Text("Tests pass.".into()));
         assert!(!turn.advance(), "a finished turn stays finished");
     }
 

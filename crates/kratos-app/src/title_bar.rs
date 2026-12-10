@@ -1,6 +1,3 @@
-//! The title bar: the sidebar button, back and forward, the open tabs, the panel buttons, usage, and the window
-//! buttons. Everything clickable sits above the bar's drag area, so a click on it is a click and not a window drag.
-
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -11,105 +8,127 @@ use gpui::{
 };
 
 use crate::{
-    assets::Icon, provider::Provider, pulls_page::DraggedPull, sheet::Action, sidebar,
-    spiral::spiral, theme, usage::UsageStack,
+    assets::Icon,
+    provider::Provider,
+    pulls_page::DraggedPull,
+    sidebar, theme,
+    ui::WindowAction,
+    usage::UsageStack,
+    working::{breathing, sheen},
 };
 
 pub(crate) const HEIGHT: f32 = 40.;
-/// Room for the macOS traffic lights, which the system draws over the title bar.
 const TRAFFIC_LIGHTS_WIDTH: f32 = 72.;
-const LEADING: f32 = 12.;
+const LEFT_PADDING: f32 = 12.;
 const TAB_WIDTH: f32 = 220.;
+const TAB_ICON_SIZE: f32 = 15.;
 
-/// What a tab shows at its start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Backdrop {
+    Glass,
+    Wallpaper,
+}
+
 #[derive(Clone, Copy)]
-pub(crate) enum TabMark {
+pub(crate) enum TabIcon {
     Provider(Provider),
-    /// The agent is working in the tab's thread; its grid is in this color, its model's maker's agent color.
-    Working(Rgba),
+    Working(Provider),
+    NeedsYou(Provider),
     Settings,
     PullRequests,
 }
 
-/// One tab as the bar shows it.
-pub(crate) struct TabLabel {
+pub(crate) struct TabItem {
     pub(crate) title: SharedString,
-    pub(crate) mark: TabMark,
+    pub(crate) icon: TabIcon,
     pub(crate) active: bool,
 }
 
-/// What a tab was asked to do.
 #[derive(Clone, Copy)]
-pub(crate) enum TabAct {
+pub(crate) enum TabAction {
     Select,
     Close,
 }
 
-pub(crate) type OnTab = Rc<dyn Fn(usize, TabAct, &mut Window, &mut App)>;
+pub(crate) type OnTabAction = Rc<dyn Fn(usize, TabAction, &mut Window, &mut App)>;
+pub(crate) type OnDropPull = Rc<dyn Fn(&DraggedPull, &mut Window, &mut App)>;
 
-pub(crate) type DropPull = Rc<dyn Fn(&DraggedPull, &mut Window, &mut App)>;
-
-/// What the bar shows and what its buttons do.
-pub(crate) struct Bar {
-    pub(crate) tabs: Vec<TabLabel>,
-    pub(crate) on_tab: OnTab,
-    pub(crate) new_tab: Action,
-    /// Back and forward, each given only when there is somewhere to go.
-    pub(crate) back: Option<Action>,
-    pub(crate) forward: Option<Action>,
-    /// Whether the sidebar shows, and the button that shows and hides it.
-    pub(crate) sidebar: (bool, Action),
-    /// In a thread, whether the session card shows, and its button.
-    pub(crate) session: Option<(bool, Action)>,
-    /// Whether the terminal shows, and its button.
-    pub(crate) terminal: (bool, Action),
+pub(crate) struct TitleBarProps {
+    pub(crate) tabs: Vec<TabItem>,
+    pub(crate) on_tab: OnTabAction,
+    pub(crate) new_tab: WindowAction,
+    pub(crate) back: Option<WindowAction>,
+    pub(crate) forward: Option<WindowAction>,
+    pub(crate) sidebar: (bool, WindowAction),
+    pub(crate) session: Option<(bool, WindowAction)>,
+    pub(crate) terminal: (bool, WindowAction),
     pub(crate) usage: Entity<UsageStack>,
-    /// While something is dragged, what dropping a pull request on the tabs does: open it in a new tab.
-    pub(crate) drop_pull: Option<DropPull>,
+    pub(crate) drop_pull: Option<OnDropPull>,
+    pub(crate) backdrop: Backdrop,
+    pub(crate) is_fullscreen: bool,
 }
 
-pub(crate) fn title_bar(bar: Bar) -> impl IntoElement {
-    let Bar {
+pub(crate) fn title_bar(props: TitleBarProps) -> impl IntoElement {
+    let TitleBarProps {
         tabs,
         on_tab,
         new_tab,
         back,
         forward,
-        sidebar: (sidebar_shown, toggle_sidebar),
+        sidebar: (sidebar_open, toggle_sidebar),
         session,
-        terminal: (terminal_shown, toggle_terminal),
+        terminal: (terminal_open, toggle_terminal),
         usage,
         drop_pull,
-    } = bar;
-    let leading = if cfg!(target_os = "macos") {
+        backdrop,
+        is_fullscreen,
+    } = props;
+    let left_padding = if cfg!(target_os = "macos") {
         TRAFFIC_LIGHTS_WIDTH
     } else {
-        LEADING
+        LEFT_PADDING
     };
-    // With the sidebar open, the tabs start where the main panel does.
-    let controls = div()
+    let nav_pill = div()
+        .flex()
+        .items_center()
+        .gap(px(1.))
+        .p(px(2.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(if sidebar_open {
+            gpui::transparent_black().into()
+        } else {
+            theme::ink(0.08)
+        })
+        .when(!sidebar_open, |pill| pill.bg(theme::floating()))
+        .child(nav_button(
+            "sidebar-toggle",
+            Icon::PANEL_LEFT,
+            Some(toggle_sidebar),
+        ))
+        .child(nav_button("back", Icon::CHEVRON_LEFT, back))
+        .child(nav_button("forward", Icon::CHEVRON_RIGHT, forward));
+    let leading_controls = div()
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(2.))
-        .when(sidebar_shown, |controls| {
-            controls.w(px(sidebar::WIDTH - leading))
+        .when(sidebar_open, |controls| {
+            controls.w(px(sidebar::WIDTH - left_padding))
         })
-        .when(!sidebar_shown, |controls| controls.mr(px(10.)))
-        .child(
-            toggle("sidebar-toggle", Icon::PANEL_LEFT, sidebar_shown)
-                .on_click(move |_, window, cx| toggle_sidebar(window, cx)),
-        )
-        .child(arrow("back", Icon::CHEVRON_LEFT, back))
-        .child(arrow("forward", Icon::CHEVRON_RIGHT, forward));
+        .mr(px(10.))
+        .child(nav_pill);
     let bar = div()
         .id("title-bar")
         .h(px(HEIGHT))
         .flex_none()
+        .when(
+            !theme::uses_backdrop_blur() && backdrop == Backdrop::Glass,
+            |bar| bar.bg(theme::chrome_glass()),
+        )
         .flex()
         .items_center()
-        .pl(px(leading))
-        .child(controls)
+        .pl(px(left_padding))
+        .child(leading_controls)
         .child(
             div()
                 .id("tabs")
@@ -120,27 +139,18 @@ pub(crate) fn title_bar(bar: Bar) -> impl IntoElement {
                 .items_center()
                 .gap(px(4.))
                 .rounded(px(8.))
-                .when_some(drop_pull, |tabs, drop| {
-                    // Only while dragging does the strip take the pointer, so it stays a window drag area otherwise.
+                .when_some(drop_pull, |tabs, on_drop| {
                     tabs.occlude()
                         .drag_over::<DraggedPull>(|style, _, _, _| style.bg(theme::hover()))
-                        .on_drop(move |pull: &DraggedPull, window, cx| drop(pull, window, cx))
+                        .on_drop(move |pull: &DraggedPull, window, cx| on_drop(pull, window, cx))
                 })
                 .children(
                     tabs.into_iter()
                         .enumerate()
-                        .map(|(index, label)| tab(index, label, &on_tab)),
+                        .map(|(index, item)| tab_element(index, item, &on_tab, backdrop)),
                 )
                 .child(
-                    div()
-                        .id("new-tab")
-                        .occlude()
-                        .size(px(30.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(7.))
+                    bar_icon_button("new-tab")
                         .hover(|style| style.bg(theme::hover()))
                         .on_click(move |_, window, cx| new_tab(window, cx))
                         .child(Icon::PLUS.render(15., theme::text_muted())),
@@ -148,11 +158,11 @@ pub(crate) fn title_bar(bar: Bar) -> impl IntoElement {
                 .child(div().flex_1().min_w(px(24.))),
         )
         .child(
-            toggle("terminal-toggle", Icon::TERMINAL, terminal_shown)
+            pane_toggle_button("terminal-toggle", Icon::TERMINAL, terminal_open)
                 .on_click(move |_, window, cx| toggle_terminal(window, cx)),
         )
-        .children(session.map(|(shown, toggle_card)| {
-            toggle("session-toggle", Icon::DETAILS, shown)
+        .children(session.map(|(open, toggle_card)| {
+            pane_toggle_button("session-toggle", Icon::DETAILS, open)
                 .on_click(move |_, window, cx| toggle_card(window, cx))
         }))
         .child(div().w(px(6.)))
@@ -162,29 +172,33 @@ pub(crate) fn title_bar(bar: Bar) -> impl IntoElement {
     } else {
         bar.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
     };
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") || is_fullscreen {
         bar
     } else {
         bar.children(CaptionButton::ALL.map(CaptionButton::render))
     }
 }
 
-/// Back or forward: dim and still when there is nowhere to go.
-fn arrow(id: &'static str, icon: Icon, go: Option<Action>) -> impl IntoElement {
-    let enabled = go.is_some();
+fn bar_icon_button(id: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .occlude()
         .size(px(30.))
+        .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(7.))
+}
+
+fn nav_button(id: &'static str, icon: Icon, action: Option<WindowAction>) -> impl IntoElement {
+    let enabled = action.is_some();
+    bar_icon_button(id)
         .when(enabled, |button| {
             button.hover(|style| style.bg(theme::hover()))
         })
-        .when_some(go, |button, go| {
-            button.on_click(move |_, window, cx| go(window, cx))
+        .when_some(action, |button, action| {
+            button.on_click(move |_, window, cx| action(window, cx))
         })
         .child(icon.render(
             16.,
@@ -196,22 +210,13 @@ fn arrow(id: &'static str, icon: Icon, go: Option<Action>) -> impl IntoElement {
         ))
 }
 
-/// A button that shows or hides a pane, lit while the pane shows.
-fn toggle(id: &'static str, icon: Icon, shown: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .occlude()
-        .size(px(30.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(7.))
-        .when(shown, |button| button.bg(theme::on_glass()))
+fn pane_toggle_button(id: &'static str, icon: Icon, active: bool) -> Stateful<Div> {
+    bar_icon_button(id)
+        .when(active, |button| button.bg(theme::on_glass()))
         .hover(|style| style.bg(theme::hover()))
         .child(icon.render(
             16.,
-            if shown {
+            if active {
                 theme::text()
             } else {
                 theme::text_muted()
@@ -219,25 +224,39 @@ fn toggle(id: &'static str, icon: Icon, shown: bool) -> Stateful<Div> {
         ))
 }
 
-/// A tab: the provider it runs on (or the thinking animation while it works), its title, and a close button that
-/// shows on the open tab and under the pointer.
-fn tab(index: usize, label: TabLabel, on_tab: &OnTab) -> impl IntoElement {
+fn tab_element(
+    index: usize,
+    item: TabItem,
+    on_tab: &OnTabAction,
+    backdrop: Backdrop,
+) -> impl IntoElement {
     let group: SharedString = format!("tab-{index}").into();
     let select = on_tab.clone();
-    let close = on_tab.clone();
-    let mark = match label.mark {
-        TabMark::Provider(provider) => provider
+    let close_middle = on_tab.clone();
+    let icon = match item.icon {
+        TabIcon::Provider(provider) => provider
             .mark()
-            .render(13., provider.tint())
+            .render(TAB_ICON_SIZE, provider.tint())
             .into_any_element(),
-        TabMark::Working(color) => spiral(color, 13.).into_any_element(),
-        TabMark::Settings => Icon::SETTINGS
-            .render(13., theme::text_muted())
+        TabIcon::Working(provider) => sheen(
+            move || provider.mark().render(TAB_ICON_SIZE, provider.tint()),
+            TAB_ICON_SIZE,
+            ("tab-working", index),
+        )
+        .into_any_element(),
+        TabIcon::NeedsYou(provider) => breathing(
+            provider.mark().render(TAB_ICON_SIZE, provider.tint()),
+            ("tab-needs-you", index),
+        )
+        .into_any_element(),
+        TabIcon::Settings => Icon::SETTINGS
+            .render(TAB_ICON_SIZE, theme::text_muted())
             .into_any_element(),
-        TabMark::PullRequests => Icon::PULL_REQUEST
-            .render(13., theme::text_muted())
+        TabIcon::PullRequests => Icon::PULL_REQUEST
+            .render(TAB_ICON_SIZE, theme::text_muted())
             .into_any_element(),
     };
+    let over_wallpaper = backdrop == Backdrop::Wallpaper;
     div()
         .id(("tab", index))
         .group(group.clone())
@@ -255,23 +274,29 @@ fn tab(index: usize, label: TabLabel, on_tab: &OnTab) -> impl IntoElement {
         .border_1()
         .text_size(px(13.))
         .map(|tab| {
-            if label.active {
+            if item.active {
                 tab.border_color(theme::glass_rim())
-                    .bg(theme::on_glass())
+                    .bg(if over_wallpaper {
+                        theme::floating()
+                    } else {
+                        theme::on_glass()
+                    })
                     .text_color(theme::text())
                     .font_weight(FontWeight::MEDIUM)
             } else {
+                let (inactive_bg, hover_bg) = inactive_tab_backgrounds(backdrop);
                 tab.border_color(gpui::transparent_black())
+                    .when_some(inactive_bg, |tab, fill| tab.bg(fill))
                     .text_color(theme::text_muted())
-                    .hover(|style| style.bg(theme::hover()).text_color(theme::text_soft()))
+                    .hover(move |style| style.bg(hover_bg).text_color(theme::text_soft()))
             }
         })
         .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
-            close(index, TabAct::Close, window, cx)
+            close_middle(index, TabAction::Close, window, cx);
         })
-        .on_click(move |_, window, cx| select(index, TabAct::Select, window, cx))
-        .child(div().flex_none().child(mark))
-        .child(div().flex_1().min_w_0().truncate().child(label.title))
+        .on_click(move |_, window, cx| select(index, TabAction::Select, window, cx))
+        .child(div().flex_none().child(icon))
+        .child(div().flex_1().min_w_0().truncate().child(item.title))
         .child({
             let close = on_tab.clone();
             div()
@@ -282,7 +307,7 @@ fn tab(index: usize, label: TabLabel, on_tab: &OnTab) -> impl IntoElement {
                 .items_center()
                 .justify_center()
                 .rounded(px(5.))
-                .when(!label.active, |button| {
+                .when(!item.active, |button| {
                     button
                         .invisible()
                         .group_hover(group, |style| style.visible())
@@ -290,13 +315,20 @@ fn tab(index: usize, label: TabLabel, on_tab: &OnTab) -> impl IntoElement {
                 .hover(|style| style.bg(theme::hover()))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    close(index, TabAct::Close, window, cx);
+                    close(index, TabAction::Close, window, cx);
                 })
                 .child(Icon::X.render(11., theme::text_muted()))
         })
 }
 
-/// The minimize, maximize and close buttons drawn on Windows and Linux.
+fn inactive_tab_backgrounds(backdrop: Backdrop) -> (Option<Rgba>, Rgba) {
+    if backdrop == Backdrop::Wallpaper {
+        return (Some(theme::floating()), theme::floating_hover());
+    }
+    let rest = (!theme::uses_backdrop_blur()).then(|| theme::ink(0.04));
+    (rest, theme::hover())
+}
+
 #[derive(Clone, Copy)]
 enum CaptionButton {
     Minimize,
@@ -308,12 +340,11 @@ impl CaptionButton {
     const ALL: [Self; 3] = [Self::Minimize, Self::Maximize, Self::Close];
 
     fn render(self) -> impl IntoElement {
-        let (id, glyph, area, hover) = match self {
+        let (id, glyph, area, hover_bg) = match self {
             Self::Minimize => ("minimize", "─", WindowControlArea::Min, theme::hover()),
             Self::Maximize => ("maximize", "□", WindowControlArea::Max, theme::hover()),
             Self::Close => ("close", "×", WindowControlArea::Close, theme::close_hover()),
         };
-        // Occluding keeps the bar's drag area from claiming the button in the system's hit test.
         let button = div()
             .id(id)
             .occlude()
@@ -323,9 +354,8 @@ impl CaptionButton {
             .items_center()
             .justify_center()
             .text_color(theme::text_muted())
-            .hover(move |style| style.bg(hover).text_color(theme::text()))
+            .hover(move |style| style.bg(hover_bg).text_color(theme::text()))
             .child(glyph);
-        // Windows runs these buttons itself from the hit test, which also gives maximize its snap layouts menu.
         if cfg!(target_os = "windows") {
             button.window_control_area(area)
         } else {
@@ -334,6 +364,32 @@ impl CaptionButton {
                 Self::Maximize => window.zoom_window(),
                 Self::Close => window.remove_window(),
             })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{Glass, Palette};
+
+    #[test]
+    fn inactive_tab_hover_over_wallpaper_preserves_floating_backing() {
+        for palette in [Palette::KRATOS_DARK, Palette::KRATOS_LIGHT] {
+            for glass in Glass::ALL {
+                theme::set(palette, glass);
+                let floating = theme::floating();
+                let (rest, hover) = inactive_tab_backgrounds(Backdrop::Wallpaper);
+                assert_eq!(rest, Some(floating));
+                assert!(
+                    hover.a >= floating.a,
+                    "hover alpha {} dropped below floating alpha {} for {:?}",
+                    hover.a,
+                    floating.a,
+                    glass
+                );
+                assert_ne!(hover, floating);
+            }
         }
     }
 }

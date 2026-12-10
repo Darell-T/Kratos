@@ -1,9 +1,8 @@
-﻿//! The colors the window is drawn in, taken from the theme the user picked. Every view reads them through these
-//! functions, so changing the theme recolors the whole window on its next frame.
-
 use std::cell::Cell;
 
-use gpui::{Rgba, rgb};
+use gpui::{
+    BoxShadow, Rgba, StyleRefinement, Styled as _, WindowBackgroundAppearance, point, px, rgb,
+};
 
 pub(crate) const UI_FONT: &str = "Inter";
 pub(crate) const MONO_FONT: &str = "JetBrains Mono";
@@ -14,26 +13,26 @@ pub(crate) enum Appearance {
     Dark,
 }
 
-/// Whether the window is glass that shows the desktop blurred behind it, or filled with the theme's color.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Glass {
     #[default]
     SeeThrough,
+    Clear,
     Solid,
 }
 
 impl Glass {
-    pub(crate) const ALL: [Self; 2] = [Self::SeeThrough, Self::Solid];
+    pub(crate) const ALL: [Self; 3] = [Self::SeeThrough, Self::Clear, Self::Solid];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::SeeThrough => "See-through",
+            Self::Clear => "Clear",
             Self::Solid => "Solid",
         }
     }
 }
 
-/// The colors a theme gives the window. The rest of the window's colors are worked out from these.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Palette {
     pub(crate) appearance: Appearance,
@@ -47,7 +46,6 @@ pub(crate) struct Palette {
 }
 
 impl Palette {
-    /// A palette from a theme's four main colors, with the quieter text shades mixed toward the background.
     pub(crate) fn new(
         appearance: Appearance,
         background: Rgba,
@@ -55,15 +53,17 @@ impl Palette {
         text: Rgba,
         accent: Rgba,
     ) -> Self {
+        let (background, panel, text) = (opaque(background), opaque(panel), opaque(text));
+        let backgrounds = [background, panel];
         Self {
             appearance,
-            background: opaque(background),
-            panel: opaque(panel),
-            text: opaque(text),
-            text_soft: mix(text, background, 0.14),
-            text_muted: mix(text, background, 0.42),
-            text_faint: mix(text, background, 0.62),
-            accent: opaque(accent),
+            background,
+            panel,
+            text,
+            text_soft: lift_for_contrast(mix(text, background, 0.14), text, &backgrounds, 4.5),
+            text_muted: lift_for_contrast(mix(text, background, 0.42), text, &backgrounds, 4.5),
+            text_faint: lift_for_contrast(mix(text, background, 0.62), text, &backgrounds, 3.),
+            accent: lift_for_contrast(opaque(accent), text, &backgrounds, 3.),
         }
     }
 
@@ -74,7 +74,7 @@ impl Palette {
         text: hex(0xE8E3D6),
         text_soft: hex(0xC9C3B4),
         text_muted: hex(0x8A8478),
-        text_faint: hex(0x5C584F),
+        text_faint: hex(0x6B675D),
         accent: hex(0xFFB000),
     };
 
@@ -84,41 +84,61 @@ impl Palette {
         panel: hex(0xFBFAF6),
         text: hex(0x22201B),
         text_soft: hex(0x46423A),
-        text_muted: hex(0x7A7468),
-        text_faint: hex(0xA39D90),
+        text_muted: hex(0x6F695D),
+        text_faint: hex(0x8C8679),
         accent: hex(0xB57A00),
     };
 
-    /// White over a dark theme and black over a light one, at `alpha`: hovers, hairlines and washes.
-    pub(crate) fn ink(&self, alpha: f32) -> Rgba {
-        let level = match self.appearance {
+    fn ink(&self, alpha: f32) -> Rgba {
+        let channel = match self.appearance {
             Appearance::Dark => 1.,
             Appearance::Light => 0.,
         };
         Rgba {
-            r: level,
-            g: level,
-            b: level,
+            r: channel,
+            g: channel,
+            b: channel,
             a: alpha,
         }
     }
 
-    pub(crate) fn glass_rim(&self) -> Rgba {
-        self.ink(0.12)
-    }
-
-    pub(crate) fn divider(&self) -> Rgba {
-        self.ink(0.07)
+    fn on_clear_glass(self) -> Self {
+        let desktop = [mix(self.background, self.ink(1.), CLEAR_DESKTOP_BLEND)];
+        Self {
+            text_soft: lift_for_contrast(self.text_soft, self.text, &desktop, 4.5),
+            text_muted: lift_for_contrast(self.text_muted, self.text, &desktop, 4.5),
+            text_faint: lift_for_contrast(self.text_faint, self.text, &desktop, 3.),
+            ..self
+        }
     }
 }
+
+const CLEAR_DESKTOP_BLEND: f32 = 0.25;
+const CLEAR_WELL_MIN_ALPHA: f32 = 0.45;
+const CLEAR_TEXT_SURFACE_ALPHA: f32 = 0.9;
 
 thread_local! {
     static CURRENT: Cell<Palette> = const { Cell::new(Palette::KRATOS_DARK) };
     static GLASS: Cell<Glass> = const { Cell::new(Glass::SeeThrough) };
+    static DESKTOP: Cell<Option<Rgba>> = const { Cell::new(None) };
+}
+
+pub(crate) fn set_desktop(shade: Option<Rgba>) {
+    DESKTOP.set(shade);
+}
+
+fn desktop_shade() -> Rgba {
+    DESKTOP.get().unwrap_or_else(|| {
+        let palette = current();
+        mix(palette.background, palette.ink(1.), CLEAR_DESKTOP_BLEND)
+    })
 }
 
 pub(crate) fn set(palette: Palette, glass: Glass) {
-    CURRENT.set(palette);
+    CURRENT.set(match glass {
+        Glass::Clear => palette.on_clear_glass(),
+        Glass::SeeThrough | Glass::Solid => palette,
+    });
     GLASS.set(glass);
 }
 
@@ -130,62 +150,119 @@ pub(crate) fn window() -> Rgba {
     current().background
 }
 
-// How much of the blur each kind of glass covers, from Zeron's frosted glass on zui: the window's tint over the
-// desktop the system blurs, the main panel's over that tint, and the tints of floating and in-panel cards over the
-// blur they paint.
-const WINDOW_TINT: f32 = 0.8;
-const PANEL_TINT: f32 = 0.4;
-const FLOATING_TINT: f32 = 0.5;
-const CARD_TINT: f32 = 0.4;
+const WINDOW_TINT_ALPHA: f32 = 0.8;
+const PANEL_TINT_ALPHA: f32 = 0.4;
+const FLOATING_TINT_ALPHA: f32 = 0.5;
+const CARD_TINT_ALPHA: f32 = 0.4;
 
-fn see_through(color: Rgba, alpha: f32) -> Rgba {
+fn translucent(color: Rgba, alpha: f32) -> Rgba {
     match GLASS.get() {
         Glass::Solid => opaque(color),
         Glass::SeeThrough => with_alpha(color, alpha),
+        Glass::Clear => with_alpha(color, 0.),
     }
 }
 
-/// `color` covering at least `alpha` of the glass, and more when that leaves the text hard to read over the worst
-/// desktop for the theme: white behind a dark theme, black behind a light one.
-fn legible(color: Rgba, alpha: f32) -> Rgba {
+fn legible_tint(color: Rgba, alpha: f32) -> Rgba {
+    match GLASS.get() {
+        Glass::Clear => clear_tint(color),
+        Glass::SeeThrough | Glass::Solid => readable_tint(color, alpha),
+    }
+}
+
+fn clear_tint(color: Rgba) -> Rgba {
+    cover_for_contrast(color, 0., desktop_shade())
+}
+
+fn readable_tint(color: Rgba, alpha: f32) -> Rgba {
+    if GLASS.get() == Glass::Solid {
+        return opaque(color);
+    }
+    cover_for_contrast(color, alpha, current().ink(1.))
+}
+
+fn cover_for_contrast(color: Rgba, min_alpha: f32, backdrop: Rgba) -> Rgba {
     let palette = current();
-    let worst = palette.ink(1.);
-    let covering = (0..=20)
-        .map(|step| alpha + (1. - alpha) * step as f32 / 20.)
+    let alpha = (0..=20)
+        .map(|step| min_alpha + (1. - min_alpha) * step as f32 / 20.)
         .find(|&cover| {
-            let under = mix(worst, color, cover);
-            contrast(palette.text, under) >= 4.5 && contrast(palette.text_muted, under) >= 3.
+            let composite = mix(backdrop, color, cover);
+            contrast(palette.text, composite) >= 4.5
+                && contrast(palette.text_muted, composite) >= 3.
         })
         .unwrap_or(1.);
-    see_through(color, covering)
+    with_alpha(color, alpha)
 }
 
-/// The window's tint over the desktop the system blurs behind it, which the title bar and the sidebar sit on.
+pub(crate) fn backdrop() -> WindowBackgroundAppearance {
+    match GLASS.get() {
+        Glass::Clear => WindowBackgroundAppearance::Transparent,
+        Glass::SeeThrough | Glass::Solid => WindowBackgroundAppearance::Blurred,
+    }
+}
+
+pub(crate) fn uses_backdrop_blur() -> bool {
+    GLASS.get() != Glass::Clear
+}
+
 pub(crate) fn chrome_glass() -> Rgba {
-    legible(current().background, WINDOW_TINT)
+    legible_tint(current().background, WINDOW_TINT_ALPHA)
 }
 
-/// The main panel's tint, over the window's.
+pub(crate) fn window_tint() -> Rgba {
+    match GLASS.get() {
+        Glass::Clear => with_alpha(current().background, 0.),
+        Glass::SeeThrough | Glass::Solid => chrome_glass(),
+    }
+}
+
+pub(crate) fn composer_surface() -> Rgba {
+    match GLASS.get() {
+        Glass::Clear => floating(),
+        Glass::SeeThrough | Glass::Solid => glass(),
+    }
+}
+
+pub(crate) fn sidebar_tint() -> Rgba {
+    match GLASS.get() {
+        Glass::Clear => readable_tint(current().background, WINDOW_TINT_ALPHA),
+        Glass::SeeThrough | Glass::Solid => with_alpha(current().background, 0.),
+    }
+}
+
+pub(crate) fn wallpaper_backing() -> Rgba {
+    translucent(current().background, 1.)
+}
+
 pub(crate) fn glass() -> Rgba {
-    see_through(current().panel, PANEL_TINT)
+    match GLASS.get() {
+        Glass::Clear => clear_tint(current().panel),
+        Glass::SeeThrough | Glass::Solid => translucent(current().panel, PANEL_TINT_ALPHA),
+    }
 }
 
-/// The fill of a floating card (a menu, the palette, a popover) over the blur it paints.
 pub(crate) fn floating() -> Rgba {
-    legible(current().panel, FLOATING_TINT)
+    match GLASS.get() {
+        Glass::Clear => readable_tint(current().panel, CLEAR_TEXT_SURFACE_ALPHA),
+        Glass::SeeThrough | Glass::Solid => readable_tint(current().panel, FLOATING_TINT_ALPHA),
+    }
 }
 
-/// The fill of a card inside the main panel over the blur it paints.
+pub(crate) fn floating_hover() -> Rgba {
+    let base = floating();
+    with_alpha(mix(base, ink(1.), 0.07), base.a)
+}
+
 pub(crate) fn card() -> Rgba {
-    legible(current().panel, CARD_TINT)
+    legible_tint(current().panel, CARD_TINT_ALPHA)
 }
 
 pub(crate) fn glass_rim() -> Rgba {
-    current().glass_rim()
+    ink(0.12)
 }
 
 pub(crate) fn divider() -> Rgba {
-    current().divider()
+    ink(0.07)
 }
 
 pub(crate) fn on_glass() -> Rgba {
@@ -200,19 +277,21 @@ pub(crate) fn ink(alpha: f32) -> Rgba {
     current().ink(alpha)
 }
 
-/// The theme's panel color at `alpha`: the fill of menus, popovers and floating cards.
 pub(crate) fn surface(alpha: f32) -> Rgba {
-    see_through(current().panel, alpha)
+    translucent(current().panel, alpha)
 }
 
-/// The fill under code and command output, a step darker than the panel.
 pub(crate) fn well(alpha: f32) -> Rgba {
     let palette = current();
     let darken = match palette.appearance {
         Appearance::Dark => 0.35,
         Appearance::Light => 0.04,
     };
-    with_alpha(mix(palette.panel, hex(0x000000), darken), alpha)
+    let color = mix(palette.panel, hex(0x000000), darken);
+    match GLASS.get() {
+        Glass::Clear => cover_for_contrast(color, alpha.min(CLEAR_WELL_MIN_ALPHA), desktop_shade()),
+        Glass::SeeThrough | Glass::Solid => with_alpha(color, alpha),
+    }
 }
 
 pub(crate) fn text() -> Rgba {
@@ -245,7 +324,16 @@ pub(crate) fn accent() -> Rgba {
     current().accent
 }
 
-/// Text with a dimmer line marking a rule or a fold, between the faint text and the background.
+pub(crate) fn focus_ring() -> StyleRefinement {
+    StyleRefinement::default().shadow(vec![BoxShadow {
+        color: accent().into(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: false,
+    }])
+}
+
 pub(crate) fn rule() -> Rgba {
     let palette = current();
     mix(palette.text_faint, palette.background, 0.45)
@@ -255,17 +343,22 @@ pub(crate) fn close_hover() -> Rgba {
     rgb(0xC42B1C)
 }
 
-/// Claude's brand orange, which its mark keeps whatever the theme.
 pub(crate) fn claude_brand() -> Rgba {
     rgb(0xD97757)
 }
 
-/// `dark` on a dark theme and `light` on a light one: a status color made dark enough to read on a light window.
 pub(crate) fn dark_or_light(dark: u32, light: u32) -> Rgba {
-    match current().appearance {
+    let palette = current();
+    let color = match palette.appearance {
         Appearance::Dark => rgb(dark),
         Appearance::Light => rgb(light),
-    }
+    };
+    lift_for_contrast(
+        color,
+        palette.text,
+        &[palette.background, palette.panel],
+        3.,
+    )
 }
 
 pub(crate) fn green() -> Rgba {
@@ -293,8 +386,18 @@ fn opaque(color: Rgba) -> Rgba {
     with_alpha(color, 1.)
 }
 
-/// The WCAG contrast ratio between two opaque colors, from 1 (the same) to 21 (black on white).
-fn contrast(one: Rgba, other: Rgba) -> f32 {
+fn lift_for_contrast(shade: Rgba, text: Rgba, backgrounds: &[Rgba], min_contrast: f32) -> Rgba {
+    (0..=20)
+        .map(|step| mix(shade, text, step as f32 / 20.))
+        .find(|&candidate| {
+            backgrounds
+                .iter()
+                .all(|&bg| contrast(candidate, bg) >= min_contrast)
+        })
+        .unwrap_or(text)
+}
+
+fn contrast(first: Rgba, second: Rgba) -> f32 {
     let luminance = |color: Rgba| {
         let linear = |channel: f32| {
             if channel <= 0.04045 {
@@ -305,17 +408,16 @@ fn contrast(one: Rgba, other: Rgba) -> f32 {
         };
         0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
     };
-    let (one, other) = (luminance(one), luminance(other));
-    (one.max(other) + 0.05) / (one.min(other) + 0.05)
+    let (first, second) = (luminance(first), luminance(second));
+    (first.max(second) + 0.05) / (first.min(second) + 0.05)
 }
 
-/// `from` moved `amount` of the way to `to`.
 pub(crate) fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
-    let step = |a: f32, b: f32| a + (b - a) * amount;
+    let lerp = |a: f32, b: f32| a + (b - a) * amount;
     Rgba {
-        r: step(from.r, to.r),
-        g: step(from.g, to.g),
-        b: step(from.b, to.b),
+        r: lerp(from.r, to.r),
+        g: lerp(from.g, to.g),
+        b: lerp(from.b, to.b),
         a: 1.,
     }
 }
@@ -323,6 +425,94 @@ pub(crate) fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_glass_over_a_dark_desktop_empties_every_surface_but_the_sidebar_and_menus() {
+        set_desktop(Some(hex(0x101018)));
+        set(Palette::KRATOS_DARK, Glass::Clear);
+        assert_eq!(glass().a, 0.);
+        assert_eq!(card().a, 0.);
+        assert_eq!(chrome_glass().a, 0.);
+        assert_eq!(window_tint().a, 0.);
+        assert_eq!(wallpaper_backing().a, 0.);
+        assert!(composer_surface().a >= CLEAR_TEXT_SURFACE_ALPHA);
+        assert!(sidebar_tint().a >= WINDOW_TINT_ALPHA);
+        assert!(floating().a >= CLEAR_TEXT_SURFACE_ALPHA);
+        assert_eq!(backdrop(), WindowBackgroundAppearance::Transparent);
+        assert!(!uses_backdrop_blur());
+
+        set(Palette::KRATOS_DARK, Glass::SeeThrough);
+        assert_eq!(sidebar_tint().a, 0.);
+        assert!(chrome_glass().a >= WINDOW_TINT_ALPHA);
+        assert_eq!(backdrop(), WindowBackgroundAppearance::Blurred);
+        assert!(uses_backdrop_blur());
+        set_desktop(None);
+    }
+
+    #[test]
+    fn clear_glass_over_a_bright_desktop_tints_just_enough_for_its_text() {
+        for palette in [Palette::KRATOS_DARK, Palette::KRATOS_LIGHT] {
+            let bright = palette.ink(1.);
+            set_desktop(Some(bright));
+            set(palette, Glass::Clear);
+            for (surface, tint) in [
+                ("panel", glass()),
+                ("title bar", chrome_glass()),
+                ("card", card()),
+            ] {
+                let under = mix(bright, opaque(tint), tint.a);
+                assert!(
+                    contrast(current().text_muted, under) >= 3.,
+                    "{:?} {surface} covers {}",
+                    palette.appearance,
+                    tint.a
+                );
+                assert!(tint.a < 1., "{surface} still shows the desktop");
+            }
+        }
+        set_desktop(None);
+        set(Palette::KRATOS_DARK, Glass::SeeThrough);
+    }
+
+    #[test]
+    fn clear_glass_lifts_every_text_shade_to_read_over_a_dim_desktop() {
+        for palette in [Palette::KRATOS_DARK, Palette::KRATOS_LIGHT] {
+            let desktop = mix(palette.background, palette.ink(1.), CLEAR_DESKTOP_BLEND);
+            set(palette, Glass::Clear);
+            let clear = current();
+            assert!(contrast(clear.text_soft, desktop) >= 4.5);
+            assert!(contrast(clear.text_muted, desktop) >= 4.5);
+            assert!(contrast(clear.text_faint, desktop) >= 3.);
+            assert!(
+                contrast(clear.text_muted, clear.text) < contrast(clear.text_faint, clear.text),
+                "{:?} faint text stays quieter than muted text",
+                palette.appearance
+            );
+            set(palette, Glass::SeeThrough);
+            assert_eq!(current(), palette);
+        }
+        set(Palette::KRATOS_DARK, Glass::SeeThrough);
+    }
+
+    #[test]
+    fn code_wells_under_clear_glass_cover_enough_to_read_over_a_bright_desktop() {
+        for palette in [Palette::KRATOS_DARK, Palette::KRATOS_LIGHT] {
+            set_desktop(Some(palette.ink(1.)));
+            set(palette, Glass::Clear);
+            let fill = well(0.6);
+            let over_worst = mix(palette.ink(1.), opaque(fill), fill.a);
+            assert!(
+                contrast(current().text, over_worst) >= 4.5,
+                "{:?} well covers {}",
+                palette.appearance,
+                fill.a
+            );
+            set(palette, Glass::SeeThrough);
+            assert_eq!(well(0.6).a, 0.6);
+        }
+        set_desktop(None);
+        set(Palette::KRATOS_DARK, Glass::SeeThrough);
+    }
 
     #[test]
     fn hairlines_are_white_on_dark_themes_and_black_on_light_ones() {
@@ -336,7 +526,7 @@ mod tests {
             set(palette, Glass::SeeThrough);
             let tint = chrome_glass();
             assert!(
-                (WINDOW_TINT..1.).contains(&tint.a),
+                (WINDOW_TINT_ALPHA..1.).contains(&tint.a),
                 "{:?} glass covers {}",
                 palette.appearance,
                 tint.a
@@ -345,7 +535,7 @@ mod tests {
             assert!(contrast(palette.text, worst) >= 4.5);
             assert!(contrast(palette.text_muted, worst) >= 3.);
             set(palette, Glass::Solid);
-            assert_eq!(chrome_glass().a, 1., "solid glass hides the desktop");
+            assert_eq!(chrome_glass().a, 1.);
         }
         set(Palette::KRATOS_DARK, Glass::SeeThrough);
     }
@@ -357,7 +547,7 @@ mod tests {
             ..Palette::KRATOS_DARK
         };
         set(washed, Glass::SeeThrough);
-        assert!(card().a > CARD_TINT, "card covers {}", card().a);
+        assert!(card().a > CARD_TINT_ALPHA, "card covers {}", card().a);
         set(Palette::KRATOS_DARK, Glass::SeeThrough);
     }
 
@@ -379,5 +569,20 @@ mod tests {
         assert!(palette.text_soft.r < palette.text_muted.r);
         assert!(palette.text_muted.r < palette.text_faint.r);
         assert!(palette.text_faint.r < 1.);
+    }
+
+    #[test]
+    fn every_theme_keeps_its_quiet_text_and_accent_readable_on_its_window() {
+        for theme in crate::themes::all() {
+            let palette = theme.palette;
+            for under in [palette.background, palette.panel] {
+                let text = contrast(palette.text, under);
+                let reads =
+                    |color: Rgba, least: f32| contrast(color, under) >= least.min(text) - 0.01;
+                assert!(reads(palette.text_muted, 4.5), "{}: muted text", theme.name);
+                assert!(reads(palette.text_faint, 3.), "{}: faint text", theme.name);
+                assert!(reads(palette.accent, 3.), "{}: accent", theme.name);
+            }
+        }
     }
 }

@@ -1,0 +1,410 @@
+//! A turn the engine runs, built up from what it reports: the reply as the agent writes it, each command and file
+//! change, and each request to approve something. Words arrive as pieces between the logged events; the finished
+//! item that follows replaces them, so a missed piece never leaves the reply garbled.
+
+use std::time::Instant;
+
+use gpui::SharedString;
+use kratos_api_client::Followed;
+use kratos_protocol::{
+    AgentItem, ApprovalDecision, ApprovalId, ApprovalRequest, ItemStatus, LiveUpdate, PauseReason,
+    ThreadEventBody, TurnOutcome,
+};
+
+/// One piece of a live turn, in the order it began.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    Reply {
+        id: String,
+        text: SharedString,
+    },
+    Command {
+        id: String,
+        command: SharedString,
+        output: SharedString,
+        done: bool,
+    },
+    /// Files the agent changed, named by path.
+    Changes {
+        id: String,
+        files: SharedString,
+        done: bool,
+    },
+    /// Something waiting on the user's decision, then the decision.
+    Ask {
+        approval: ApprovalId,
+        command: SharedString,
+        reason: SharedString,
+        decided: Option<ApprovalDecision>,
+    },
+    /// A tool the engine has no words for yet, named as the provider names it, such as `Bash` or `Read`.
+    Used {
+        id: String,
+        tool: SharedString,
+    },
+    /// Trouble the provider reported, which the turn may survive.
+    Trouble(SharedString),
+}
+
+/// How a live turn ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum End {
+    Done,
+    Stopped,
+    /// The reason is the turn's last part.
+    Failed,
+}
+
+pub(crate) struct Live {
+    pub(crate) started: Instant,
+    pub(crate) parts: Vec<Part>,
+    pub(crate) end: Option<End>,
+}
+
+impl Live {
+    pub(crate) fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            parts: Vec::new(),
+            end: None,
+        }
+    }
+
+    /// Takes in what the engine reported. Says whether anything shown changed.
+    pub(crate) fn apply(&mut self, followed: Followed) -> bool {
+        if self.end.is_some() {
+            return false;
+        }
+        match followed {
+            Followed::Live(update) => self.update(update),
+            Followed::Event(event) => self.event(event.event),
+        }
+    }
+
+    /// Ends the turn, saying why as its last part.
+    pub(crate) fn fail(&mut self, reason: SharedString) {
+        self.parts.push(Part::Trouble(reason));
+        self.end = Some(End::Failed);
+    }
+
+    /// Whether the turn waits on a request the user has not decided.
+    pub(crate) fn waiting(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part, Part::Ask { decided: None, .. }))
+    }
+
+    fn update(&mut self, update: LiveUpdate) -> bool {
+        match update {
+            LiveUpdate::ReplyDelta { item_id, delta, .. } => {
+                let text = match self.reply(&item_id) {
+                    Some(text) => format!("{text}{delta}"),
+                    None => delta,
+                };
+                self.put_reply(item_id, text);
+                true
+            }
+            LiveUpdate::Snapshot { replies, .. } => {
+                for reply in replies {
+                    self.put_reply(reply.item_id, reply.text);
+                }
+                true
+            }
+            LiveUpdate::ItemStarted { item, .. } => self.item(item, false),
+            LiveUpdate::Context { .. } | LiveUpdate::Waiting { .. } => false,
+        }
+    }
+
+    fn event(&mut self, event: ThreadEventBody) -> bool {
+        match event {
+            ThreadEventBody::ItemCompleted { item, .. } => self.item(item, true),
+            ThreadEventBody::TurnCompleted { outcome, .. } => {
+                match outcome {
+                    TurnOutcome::Completed => self.end = Some(End::Done),
+                    TurnOutcome::Interrupted => self.end = Some(End::Stopped),
+                    TurnOutcome::Failed { error } => self.fail(error.into()),
+                }
+                true
+            }
+            ThreadEventBody::ApprovalRequested { approval } => {
+                let (command, reason) = asked(approval.request);
+                self.parts.push(Part::Ask {
+                    approval: approval.id,
+                    command,
+                    reason,
+                    decided: None,
+                });
+                true
+            }
+            ThreadEventBody::ApprovalDecided {
+                approval_id,
+                decision,
+            } => self.decide(&approval_id, decision),
+            ThreadEventBody::ApprovalClosed { approval_id, .. } => {
+                self.decide(&approval_id, ApprovalDecision::Cancel)
+            }
+            ThreadEventBody::ProviderError {
+                message,
+                will_retry: false,
+                ..
+            } => {
+                self.parts.push(Part::Trouble(message.into()));
+                true
+            }
+            ThreadEventBody::ThreadPaused { reason } => {
+                self.fail(paused(reason).into());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn reply(&self, id: &str) -> Option<&SharedString> {
+        self.parts.iter().find_map(|part| match part {
+            Part::Reply { id: own, text } if own == id => Some(text),
+            _ => None,
+        })
+    }
+
+    fn put_reply(&mut self, id: String, text: String) {
+        self.put(Part::Reply {
+            id,
+            text: text.into(),
+        });
+    }
+
+    /// Replaces the part with the same id, or adds it at the end.
+    fn put(&mut self, part: Part) {
+        let id = part_id(&part).map(str::to_owned);
+        let same = self
+            .parts
+            .iter_mut()
+            .find(|old| id.is_some() && part_id(old) == id.as_deref());
+        match same {
+            Some(old) => *old = part,
+            None => self.parts.push(part),
+        }
+    }
+
+    fn item(&mut self, item: AgentItem, finished: bool) -> bool {
+        let part = match item {
+            AgentItem::Message { id, text } | AgentItem::Plan { id, text } => Part::Reply {
+                id,
+                text: text.into(),
+            },
+            AgentItem::Report { id, report } => Part::Reply {
+                id,
+                text: format!("```json\n{report:#}\n```").into(),
+            },
+            AgentItem::Command {
+                id,
+                command,
+                status,
+                output,
+                ..
+            } => Part::Command {
+                id,
+                command: command.into(),
+                output: output.text.into(),
+                done: finished || status != ItemStatus::InProgress,
+            },
+            AgentItem::FileChanges {
+                id,
+                status,
+                changes,
+            } => Part::Changes {
+                id,
+                files: changes
+                    .iter()
+                    .map(|change| change.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+                    .into(),
+                done: finished || status != ItemStatus::InProgress,
+            },
+            AgentItem::Other { id, provider_type } => Part::Used {
+                id,
+                tool: provider_type
+                    .strip_prefix("tool_use:")
+                    .unwrap_or(&provider_type)
+                    .to_owned()
+                    .into(),
+            },
+        };
+        self.put(part);
+        true
+    }
+
+    fn decide(&mut self, id: &ApprovalId, decision: ApprovalDecision) -> bool {
+        let Some(Part::Ask { decided, .. }) = self
+            .parts
+            .iter_mut()
+            .find(|part| matches!(part, Part::Ask { approval, .. } if approval == id))
+        else {
+            return false;
+        };
+        decided.get_or_insert(decision);
+        true
+    }
+}
+
+fn part_id(part: &Part) -> Option<&str> {
+    match part {
+        Part::Reply { id, .. }
+        | Part::Command { id, .. }
+        | Part::Changes { id, .. }
+        | Part::Used { id, .. } => Some(id),
+        Part::Ask { .. } | Part::Trouble(_) => None,
+    }
+}
+
+/// What a request asks for, in a line, and the agent's reason.
+fn asked(request: ApprovalRequest) -> (SharedString, SharedString) {
+    let (what, reason) = match request {
+        ApprovalRequest::Command {
+            command, reason, ..
+        } => (command, reason),
+        ApprovalRequest::FileChanges { changes, reason } => {
+            let paths: Vec<&str> = changes.iter().map(|change| change.path.as_str()).collect();
+            (format!("Change {}", paths.join(", ")), reason)
+        }
+        ApprovalRequest::Permissions { reason, .. } => {
+            ("More access for this turn".to_owned(), reason)
+        }
+    };
+    (what.into(), reason.unwrap_or_default().into())
+}
+
+/// Why the engine stopped the thread's queue, as the turn's last line says it.
+fn paused(reason: PauseReason) -> String {
+    match reason {
+        PauseReason::TurnFailed { error, .. }
+        | PauseReason::Refused { error, .. }
+        | PauseReason::DeliveryUncertain { error, .. }
+        | PauseReason::Unavailable { error } => error,
+        PauseReason::TimedOut { .. } | PauseReason::Interrupted => {
+            "The turn ended before it finished.".to_owned()
+        }
+        PauseReason::UsageLimit { .. } => {
+            "The account reached its usage limit. Kratos picks the turn up again once it resets."
+                .to_owned()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kratos_protocol::{ReplySoFar, TurnId};
+
+    use super::*;
+
+    fn turn() -> TurnId {
+        TurnId::new("turn-1".into())
+    }
+
+    fn event(body: ThreadEventBody) -> Followed {
+        Followed::Event(kratos_protocol::ThreadEvent {
+            thread_id: kratos_protocol::ThreadId::new("t".into()),
+            seq: kratos_protocol::Seq::new(1),
+            at: kratos_protocol::Timestamp::now().expect("the clock reads"),
+            event: body,
+        })
+    }
+
+    fn delta(item: &str, delta: &str) -> Followed {
+        Followed::Live(LiveUpdate::ReplyDelta {
+            turn_id: turn(),
+            item_id: item.into(),
+            delta: delta.into(),
+        })
+    }
+
+    fn texts(live: &Live) -> Vec<&str> {
+        live.parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Reply { text, .. } => Some(text.as_ref()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_reply_grows_piece_by_piece_and_the_finished_item_has_the_last_word() {
+        let mut live = Live::new();
+        assert!(live.apply(delta("m1", "The side")));
+        assert!(live.apply(delta("m1", "bar shrinks")));
+        assert_eq!(texts(&live), ["The sidebar shrinks"]);
+        live.apply(event(ThreadEventBody::ItemCompleted {
+            turn_id: turn(),
+            item: AgentItem::Message {
+                id: "m1".into(),
+                text: "The sidebar shrinks now.".into(),
+            },
+        }));
+        assert_eq!(
+            texts(&live),
+            ["The sidebar shrinks now."],
+            "a missed piece is mended"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_replaces_what_a_late_follower_missed() {
+        let mut live = Live::new();
+        live.apply(delta("m1", "Hel"));
+        live.apply(Followed::Live(LiveUpdate::Snapshot {
+            turn_id: turn(),
+            replies: vec![
+                ReplySoFar {
+                    item_id: "m1".into(),
+                    text: "Hello there".into(),
+                },
+                ReplySoFar {
+                    item_id: "m2".into(),
+                    text: "Second".into(),
+                },
+            ],
+        }));
+        assert_eq!(texts(&live), ["Hello there", "Second"]);
+    }
+
+    #[test]
+    fn a_request_waits_until_decided_and_the_turn_ends_once() {
+        let mut live = Live::new();
+        live.apply(event(ThreadEventBody::ApprovalRequested {
+            approval: kratos_protocol::Approval {
+                id: ApprovalId::new("a1".into()),
+                turn_id: turn(),
+                request: ApprovalRequest::Command {
+                    command: "cargo test".into(),
+                    cwd: None,
+                    reason: Some("Check the change".into()),
+                    access: Default::default(),
+                },
+                why: kratos_protocol::AskReason::AskEveryAction,
+            },
+        }));
+        assert!(live.waiting());
+        live.apply(event(ThreadEventBody::ApprovalDecided {
+            approval_id: ApprovalId::new("a1".into()),
+            decision: ApprovalDecision::Accept,
+        }));
+        assert!(!live.waiting());
+        live.apply(event(ThreadEventBody::TurnCompleted {
+            turn_id: turn(),
+            outcome: TurnOutcome::Completed,
+            changes: kratos_protocol::TurnChanges {
+                files: Vec::new(),
+                edited_since_command: false,
+                ran_command: false,
+            },
+            context: None,
+        }));
+        assert_eq!(live.end, Some(End::Done));
+        assert!(
+            !live.apply(delta("m9", "late")),
+            "nothing lands after the end"
+        );
+    }
+}

@@ -41,7 +41,9 @@ pub(crate) struct Thread {
     /// The message being edited, which sending replaces along with everything after it.
     pub(crate) editing: Option<usize>,
     /// Commands always allowed in this thread.
-    pub(crate) allowed: Vec<&'static str>,
+    pub(crate) allowed: Vec<SharedString>,
+    /// The engine's thread, once the engine runs this one.
+    pub(crate) engine: Option<kratos_protocol::ThreadId>,
 }
 
 impl Thread {
@@ -59,6 +61,7 @@ impl Thread {
             queued: Vec::new(),
             editing: None,
             allowed: Vec::new(),
+            engine: None,
         }
     }
 
@@ -98,7 +101,7 @@ impl Thread {
     /// A new turn for this thread, which asks to run commands as its access says.
     pub(crate) fn turn(&self, steps: &'static [agent::Step]) -> Turn {
         let mut turn = Turn::new(steps);
-        turn.allow_all = self.access == Access::Yolo;
+        turn.allow_all = self.access == Access::Full;
         turn.allowed = self.allowed.clone();
         turn
     }
