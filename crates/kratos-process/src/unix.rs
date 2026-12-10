@@ -43,7 +43,7 @@ impl Tree {
         let Some(group) = self.group else {
             return child.wait().await;
         };
-        let mut exited = signal(SignalKind::child())?;
+        let mut sigchld_from_before_the_first_check = signal(SignalKind::child())?;
         loop {
             let done = leader_exited(group).inspect_err(|error| {
                 if error.raw_os_error() == Some(libc::ECHILD) {
@@ -53,7 +53,7 @@ impl Tree {
             if done {
                 break;
             }
-            exited
+            sigchld_from_before_the_first_check
                 .recv()
                 .await
                 .ok_or_else(|| io::Error::other("the SIGCHLD listener closed"))?;

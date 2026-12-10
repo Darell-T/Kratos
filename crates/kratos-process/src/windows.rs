@@ -35,9 +35,13 @@ pub fn contain_current_process() -> io::Result<()> {
     if unsafe { AssignProcessToJobObject(job.0, GetCurrentProcess()) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    std::mem::forget(job);
+    keep_open_until_this_process_exits(job);
     *contained = true;
     Ok(())
+}
+
+fn keep_open_until_this_process_exits(job: OwnedHandle) {
+    std::mem::forget(job);
 }
 
 #[derive(Debug)]

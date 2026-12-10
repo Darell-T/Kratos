@@ -193,8 +193,8 @@ async fn a_suspended_child_ends_with_its_process_inside_an_existing_job() {
         .env(HELPER, "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    let mut owner = OwnedChild::spawn(command).unwrap();
-    let stdout = owner.take_stdout().unwrap();
+    let mut helper_in_its_own_job = OwnedChild::spawn(command).unwrap();
+    let stdout = helper_in_its_own_job.take_stdout().unwrap();
     let mut lines = BufReader::new(stdout).lines();
     let child = tokio::time::timeout(GONE_WITHIN, async {
         loop {
@@ -212,8 +212,13 @@ async fn a_suspended_child_ends_with_its_process_inside_an_existing_job() {
     .expect("the helper starts its suspended child");
     assert!(process_is_running(child));
 
-    owner.take_stdin().unwrap().write_all(b"\n").await.unwrap();
-    let status = tokio::time::timeout(GONE_WITHIN, owner.wait())
+    helper_in_its_own_job
+        .take_stdin()
+        .unwrap()
+        .write_all(b"\n")
+        .await
+        .unwrap();
+    let status = tokio::time::timeout(GONE_WITHIN, helper_in_its_own_job.wait())
         .await
         .expect("the helper exits without Rust cleanup")
         .unwrap();
