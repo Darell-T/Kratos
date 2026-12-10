@@ -132,7 +132,7 @@ fn write<T>(
     value
 }
 
-fn attempt<T>(
+fn attempt_then_commit_whatever_it_wrote<T>(
     store: &mut Store,
     thread: &ThreadId,
     change: impl FnOnce(&mut ThreadWrite<'_>) -> Result<T, StoreError>,
@@ -212,7 +212,7 @@ fn an_archived_thread_refuses_every_change_to_its_state() {
     let allowed: Vec<String> = changes
         .into_iter()
         .filter_map(|(name, change)| {
-            let result = attempt(&mut store, &thread, change);
+            let result = attempt_then_commit_whatever_it_wrote(&mut store, &thread, change);
             let refused = matches!(&result, Err(StoreError::ThreadArchived(id)) if *id == thread);
             (!refused).then(|| format!("{name}: {result:?}"))
         })
@@ -442,7 +442,7 @@ fn starting_a_turn_while_another_runs_is_refused_and_records_nothing() {
     });
     let log = kinds(&store, &thread);
 
-    let refused = attempt(&mut store, &thread, |write| {
+    let refused = attempt_then_commit_whatever_it_wrote(&mut store, &thread, |write| {
         write.start_turn(turn("turn-2"), TurnOrigin::Messages)
     });
 
@@ -471,12 +471,12 @@ fn completing_a_turn_that_is_not_running_is_refused_and_records_nothing() {
         }
     };
 
-    let idle = attempt(&mut store, &thread, complete("turn-1"));
+    let idle = attempt_then_commit_whatever_it_wrote(&mut store, &thread, complete("turn-1"));
     write(&mut store, &thread, |write| {
         write.start_turn(turn("turn-1"), TurnOrigin::Messages)
     });
     let log = kinds(&store, &thread);
-    let wrong_turn = attempt(&mut store, &thread, complete("turn-2"));
+    let wrong_turn = attempt_then_commit_whatever_it_wrote(&mut store, &thread, complete("turn-2"));
 
     for (turn_id, refused) in [("turn-1", idle), ("turn-2", wrong_turn)] {
         assert!(

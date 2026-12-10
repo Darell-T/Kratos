@@ -209,7 +209,7 @@ fn open_error(home: &Path) -> OpenError {
 }
 
 #[test]
-fn numbers_events_per_thread_from_one() {
+fn numbers_events_per_thread_from_one_and_last_seq_matches_the_log() {
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let first = seed_thread(&mut store, "first");
@@ -240,7 +240,7 @@ fn numbers_events_per_thread_from_one() {
 }
 
 #[test]
-fn keeps_events_across_reopening() {
+fn keeps_events_across_reopening_without_backing_up_a_current_database() {
     let home = home();
     let thread = {
         let mut store = Store::open(home.path()).unwrap();
@@ -409,14 +409,15 @@ fn pages_events_by_size_and_always_moves_forward() {
     for _ in 0..3 {
         append(&mut store, &thread.id, message(&text)).unwrap();
     }
+    let stored_event_bytes = r#"{"kind":"user.message","text":""}"#.len() + text.len();
 
     assert_eq!(
-        seqs(&store, &thread.id, 0, 266),
+        seqs(&store, &thread.id, 0, 2 * stored_event_bytes),
         [1, 2],
         "two events fit exactly"
     );
     assert_eq!(
-        seqs(&store, &thread.id, 0, 265),
+        seqs(&store, &thread.id, 0, 2 * stored_event_bytes - 1),
         [1],
         "one byte short of two"
     );
@@ -429,6 +430,10 @@ fn pages_events_by_size_and_always_moves_forward() {
     assert_eq!(seqs(&store, &thread.id, 2, 1), [3]);
     assert!(seqs(&store, &thread.id, 3, 1).is_empty());
     assert_eq!(seqs(&store, &thread.id, 0, usize::MAX), [1, 2, 3]);
+    assert!(
+        seqs(&store, &thread.id, u64::MAX, usize::MAX).is_empty(),
+        "a cursor past SQLite's largest integer pages nothing instead of failing"
+    );
 }
 
 #[test]
@@ -780,6 +785,23 @@ fn a_failed_migration_keeps_the_previous_version_and_its_backup() {
         contents(&home.path().join("backups").join(&backups[0])),
         before
     );
+}
+
+#[test]
+fn a_backup_id_reads_only_the_hyphenated_form_backup_file_names_use() {
+    let hyphenated = "018f0000-0000-7000-8000-000000000000";
+    let id: BackupId = hyphenated.parse().unwrap();
+    assert_eq!(id.to_string(), hyphenated);
+    for other_uuid_form in [
+        "018f0000000070008000000000000000",
+        "{018f0000-0000-7000-8000-000000000000}",
+        "urn:uuid:018f0000-0000-7000-8000-000000000000",
+    ] {
+        assert!(
+            other_uuid_form.parse::<BackupId>().is_err(),
+            "{other_uuid_form} names no backup file"
+        );
+    }
 }
 
 #[test]
