@@ -15,13 +15,8 @@ use super::{ApiError, MAX_SOCKET_MESSAGE_BYTES, ServerState};
 use crate::hub::{FollowError, Hub};
 use crate::usage::UsageTracker;
 
-/// What the WebSocket library buffers for one message. Clients are held to
-/// [`MAX_SOCKET_MESSAGE_BYTES`], but a message between the two limits is read in full and then
-/// refused. Refusing at its first frame would leave unread bytes in the socket, and on Windows
-/// closing a socket with unread bytes resets the connection and destroys the close frame.
 const BUFFERED_MESSAGE_BYTES: usize = 1024 * 1024;
 
-/// `GET /api/events`. A request without the upgrade headers answers 404.
 pub(super) async fn events(
     State(state): State<ServerState>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
@@ -40,7 +35,6 @@ struct Connection {
     hub: Hub,
     follows: Follows,
     usage: UsageTracker,
-    /// Wakes on each usage change while the client watches usage.
     usage_changes: Option<watch::Receiver<u64>>,
 }
 
@@ -55,8 +49,6 @@ impl Connection {
         }
     }
 
-    /// Client messages and pages interleave: the loop listens to the client again after every page.
-    /// While a send waits on a client that stopped reading, only this socket waits.
     async fn run(mut self) {
         loop {
             let flow = tokio::select! {
@@ -73,20 +65,15 @@ impl Connection {
         }
     }
 
-    /// Text and binary frames both carry JSON.
     async fn on_frame(&mut self, frame: Option<Result<Message, axum::Error>>) -> ControlFlow<()> {
         match frame {
             Some(Ok(Message::Text(text))) => self.on_message(text.as_bytes()).await,
             Some(Ok(Message::Binary(bytes))) => self.on_message(&bytes).await,
-            // The WebSocket library answers pings itself.
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => ControlFlow::Continue(()),
             Some(Ok(Message::Close(_)) | Err(_)) | None => ControlFlow::Break(()),
         }
     }
 
-    /// A client message. A message over 64 KiB closes the socket with 1009. One that does not
-    /// parse, or names a thread that does not exist, gets an error message, and the socket stays
-    /// open.
     async fn on_message(&mut self, message: &[u8]) -> ControlFlow<()> {
         if message.len() > MAX_SOCKET_MESSAGE_BYTES {
             self.close_too_big().await;
@@ -122,8 +109,6 @@ impl Connection {
     async fn subscribe(&mut self, thread_id: ThreadId, after: Seq) -> ControlFlow<()> {
         match self.hub.follow(thread_id.clone(), after).await {
             Ok(pages) => {
-                // The snapshot and the receiver come together, so no live update falls between
-                // them or arrives twice.
                 let (snapshot, updates) = self.hub.watch_live(&thread_id);
                 self.follows.insert(thread_id.clone(), pages, updates);
                 self.send_snapshot(thread_id, snapshot).await
@@ -143,7 +128,6 @@ impl Connection {
         }
     }
 
-    /// A client that fell behind loses the updates it missed and gets the replies so far instead.
     async fn on_live(
         &mut self,
         thread_id: ThreadId,
@@ -159,7 +143,6 @@ impl Connection {
         }
     }
 
-    /// A page that could not be read ends that follow and tells the client "Internal server error".
     async fn on_page(
         &mut self,
         thread_id: ThreadId,
@@ -215,8 +198,6 @@ fn follow_error_message(error: FollowError) -> String {
     }
 }
 
-/// Resolves at the next usage change the client watches, and never while it watches none. The
-/// tracker lives as long as the engine, so its changes never end.
 async fn usage_changed(changes: &mut Option<watch::Receiver<u64>>) {
     let changed = match changes {
         Some(changes) => changes.changed().await.is_ok(),

@@ -1,5 +1,3 @@
-//! Claude's wire shapes and the normalization that hides its replay and result conventions.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -7,7 +5,6 @@ use serde_json::Value;
 
 use crate::usage::{ApiRetry, RateLimitStatus, RateLimitType, TurnContext};
 
-/// Startup configuration for SDK-owned MCP servers, hooks, and structured output.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Initialize {
     #[serde(
@@ -22,7 +19,6 @@ pub struct Initialize {
     pub json_schema: Option<Value>,
 }
 
-/// Hook callbacks are registered by identifiers, rather than executable commands.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct HookMatcher {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -33,7 +29,6 @@ pub struct HookMatcher {
     pub timeout: Option<f64>,
 }
 
-/// A model advertised by the CLI, including the native model it resolves to.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Model {
@@ -43,23 +38,18 @@ pub struct Model {
     pub resolved_model: Option<String>,
 }
 
-/// A slash command advertised during initialization.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SlashCommand {
     pub name: String,
     pub description: String,
     pub argument_hint: String,
-    /// Other names that run the command.
     #[serde(default)]
     pub aliases: Vec<String>,
-    /// True for the CLI's own commands. The CLI leaves it out for a command a user, project, plugin
-    /// or MCP server defines.
     #[serde(default)]
     pub builtin: bool,
 }
 
-/// Login capabilities without an account email or organization identifier.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -69,21 +59,15 @@ pub struct Account {
     pub api_key_source: Option<String>,
 }
 
-/// The initialize control response, distinct from a later streamed session-init frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Initialized {
     pub models: Vec<Model>,
     pub commands: Vec<SlashCommand>,
     pub account: Option<Account>,
-    /// Account email and organization fields are removed before this value is exposed.
     pub raw: Value,
 }
 
 impl Initialized {
-    /// Parses advertised capabilities and removes account identity from the retained response.
-    ///
-    /// # Errors
-    /// Returns an error when a required capability field has an unreadable shape.
     pub fn parse(mut raw: Value) -> Result<Self, ParseError> {
         #[derive(Deserialize)]
         struct Wire {
@@ -107,7 +91,6 @@ impl Initialized {
     }
 }
 
-/// The session's current model and protocol capabilities, emitted when a turn starts.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct SessionInit {
     pub model: String,
@@ -119,7 +102,6 @@ pub struct SessionInit {
     pub metadata: BTreeMap<String, Value>,
 }
 
-/// Assistant output whose correlation list may be absent after a folded message.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Assistant {
     pub message: Value,
@@ -130,7 +112,6 @@ pub struct Assistant {
     pub metadata: BTreeMap<String, Value>,
 }
 
-/// A streaming Anthropic event, retained without reproducing its content-block union.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct StreamEvent {
     pub event: Value,
@@ -141,7 +122,6 @@ pub struct StreamEvent {
     pub metadata: BTreeMap<String, Value>,
 }
 
-/// Terminal meaning independent of Claude's error-shaped interrupt result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnOutcome {
     Completed,
@@ -149,22 +129,16 @@ pub enum TurnOutcome {
     Failed { error: String },
 }
 
-/// The complete set of submitted messages consumed by one native turn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnResult {
     pub message_ids: Vec<String>,
     pub outcome: TurnOutcome,
     pub structured_output: Option<Value>,
-    /// The context the turn used, from the result's token counts.
     pub context: TurnContext,
     pub raw: Value,
 }
 
 impl TurnResult {
-    /// Normalizes the terminal result using the existing TypeScript provider's precedence.
-    ///
-    /// # Errors
-    /// Returns an error when required result fields are absent or malformed.
     pub fn parse(raw: Value) -> Result<Self, ParseError> {
         #[derive(Deserialize)]
         struct Wire {
@@ -213,7 +187,6 @@ impl TurnResult {
     }
 }
 
-/// One subscription allowance window. Reset timestamps are Unix seconds.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageWindow {
@@ -221,21 +194,18 @@ pub struct UsageWindow {
     pub resets_at: Option<u64>,
 }
 
-/// The two measured allowance windows, independently optional.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct UnifiedWindows {
     pub five_hour: Option<UsageWindow>,
     pub seven_day: Option<UsageWindow>,
 }
 
-/// Subscription limits as reported by the CLI, without inferring scheduler behavior.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimitInfo {
     pub status: RateLimitStatus,
     pub rate_limit_type: Option<RateLimitType>,
     pub resets_at: Option<u64>,
-    /// The reported limit's utilization as a fraction, when the event gives one.
     pub utilization: Option<f64>,
     pub unified_windows: Option<UnifiedWindows>,
     pub is_using_overage: Option<bool>,
@@ -243,7 +213,6 @@ pub struct RateLimitInfo {
     pub overage_disabled_reason: Option<String>,
 }
 
-/// A subscription-limit notification and its original protocol fields.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct RateLimitEvent {
     pub rate_limit_info: RateLimitInfo,
@@ -253,9 +222,7 @@ pub struct RateLimitEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Background {
-    /// How many run now. Each report gives the whole set, so the latest count is the current one.
     Running(usize),
-    /// The CLI may follow a finished task with a report turn. It supplies the summary when available.
     Ended { summary: Option<String> },
 }
 
@@ -271,33 +238,20 @@ impl Background {
     }
 }
 
-/// Messages forwarded to the engine. Unknown kinds remain available as their original JSON.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StreamMessage {
     Init(SessionInit),
-    Replay {
-        uuid: String,
-    },
+    Replay { uuid: String },
     Assistant(Assistant),
     StreamEvent(StreamEvent),
     Result(TurnResult),
     RateLimit(RateLimitEvent),
-    /// The CLI's request failed and the CLI retries by itself.
     ApiRetry(ApiRetry),
-    /// News of the CLI's background tasks, such as a shell command started with
-    /// `run_in_background`.
     Background(Background),
-    Unrecognized {
-        kind: String,
-        raw: Value,
-    },
+    Unrecognized { kind: String, raw: Value },
 }
 
 impl StreamMessage {
-    /// Parses a non-control frame, tolerating unknown fields and future message types.
-    ///
-    /// # Errors
-    /// Returns an error for malformed known messages or an absent message type.
     pub fn parse(raw: Value) -> Result<Self, ParseError> {
         let kind = raw
             .get("type")
@@ -323,7 +277,6 @@ impl StreamMessage {
 
     fn system(raw: Value) -> Result<Self, ParseError> {
         if raw["subtype"] == "api_retry" {
-            // Kratos only watches this frame, so one the typed parse refuses is kept as it came.
             return Ok(match serde_json::from_value(raw.clone()) {
                 Ok(retry) => Self::ApiRetry(retry),
                 Err(_) => Self::Unrecognized {
@@ -366,7 +319,6 @@ impl StreamMessage {
     }
 }
 
-/// A permission callback, with policy details retained for the permission owner.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct CanUseTool {
     pub tool_name: String,
@@ -381,14 +333,12 @@ pub struct CanUseTool {
     pub details: BTreeMap<String, Value>,
 }
 
-/// The source distinguishes SDK-owned tools from configured external servers.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct McpServer {
     pub name: String,
     pub source: String,
 }
 
-/// A registered hook invocation whose answer belongs to the hook owner.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct HookCallback {
     pub callback_id: String,
@@ -396,7 +346,6 @@ pub struct HookCallback {
     pub tool_use_id: Option<String>,
 }
 
-/// An MCP server's request for user input. Recordings do not exercise this declared shape.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Elicitation {
     pub mcp_server_name: String,
@@ -407,7 +356,6 @@ pub struct Elicitation {
     pub requested_schema: Option<Value>,
 }
 
-/// Reverse controls retain their application-owned request bodies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ControlRequest {
     CanUseTool(CanUseTool),
@@ -445,7 +393,6 @@ impl ControlRequest {
     }
 }
 
-/// Stdout data or a control request that the crate cannot turn into a typed message.
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
     #[error("Claude control request has no string request_id")]

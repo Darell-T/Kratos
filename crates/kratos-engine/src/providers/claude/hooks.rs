@@ -37,7 +37,6 @@ pub(super) fn initialize(report_format: Option<ReportFormat>) -> Initialize {
     }
 }
 
-/// Asking here routes CLI allow rules through Kratos. In plan mode the CLI decides direct edits in its plans directory.
 fn pre_tool(hook: &HookCallback, home: Option<&Path>) -> Value {
     if home.is_some_and(|home| edits_in_plan_directory(hook, home)) {
         return json!({ "continue": true });
@@ -142,11 +141,13 @@ impl Actor {
             let _ = control.answer(pre_tool(&hook, home));
             return;
         }
-        if let Some(thread) = self.threads.get_mut(thread_id)
-            && thread.run.is_some()
+        if let Some(turn) = self
+            .threads
+            .get_mut(thread_id)
+            .and_then(super::threads::ThreadState::running_turn_mut)
             && let Some(item) = item(&hook)
         {
-            thread.changes.record(&item);
+            turn.changes.record(&item);
         }
         let _ = control.answer(json!({ "continue": true }));
     }

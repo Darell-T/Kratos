@@ -1,7 +1,3 @@
-//! Claude's usage limits (D38, D39, D41, L6): what its rate limit events and `get_usage` reads
-//! store, and the scheduler continuing a turn that stopped at the limit, on a clock the test moves
-//! by hand, over a real store, driving the scripted `fake-claude`.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -15,7 +11,6 @@ use serde_json::{Value, json};
 use crate::clock::{HOUR, MINUTE, ManualClock, RESET, at};
 use crate::harness::{A, B, C, Harness, Launch, Options, message_id, text_input};
 
-/// `RESET + seconds` in the form `get_usage` measured: ISO 8601 with microseconds and an offset.
 fn measured(seconds: u64) -> String {
     let stamp = Timestamp::at(at(seconds)).unwrap();
     format!("{}.000000+00:00", &stamp.as_str()[..19])
@@ -28,14 +23,12 @@ pub(crate) fn options(clock: &std::sync::Arc<ManualClock>) -> Options {
     }
 }
 
-/// The frame the CLI sends when the server answers a request with its verdict on a limit.
 pub(crate) fn rate_limit_event(status: &str, kind: &str, resets_at: u64) -> Value {
     json!({ "type": "rate_limit_event", "uuid": "00000000-0000-4000-8000-0000000000e1",
             "session_id": "00000000-0000-4000-8000-0000000000e2",
             "rate_limit_info": { "status": status, "rateLimitType": kind, "resetsAt": resets_at } })
 }
 
-/// The result of a turn that stopped because the account ran out of usage.
 pub(crate) fn limit_failure() -> Value {
     json!({ "subtype": "error_during_execution", "is_error": true,
             "errors": ["Claude usage limit reached"] })
@@ -67,7 +60,6 @@ fn unified_percents(usage: &AccountUsage) -> (Option<i32>, Option<i32>) {
     )
 }
 
-/// Waits until the tracker's Claude snapshot is one `wanted` picks, and returns it.
 async fn wait_for_usage(harness: &Harness, wanted: impl Fn(&AccountUsage) -> bool) -> AccountUsage {
     let deadline = tokio::time::Instant::now() + crate::harness::WAIT;
     loop {
@@ -85,8 +77,6 @@ async fn wait_for_usage(harness: &Harness, wanted: impl Fn(&AccountUsage) -> boo
     }
 }
 
-/// Sets what the process answers a `get_usage` with: the five-hour window at `five` percent
-/// resetting at `resets_at`, and a weekly window with room.
 async fn read_says(harness: &Harness, launch: &Launch, five: u64, resets_at: u64) {
     harness
         .call(
@@ -130,7 +120,6 @@ async fn continuation(harness: &Harness, id: &ContinuationId) -> Continuation {
         .1
 }
 
-/// The text of every user message the process was written, oldest first.
 async fn written_texts(harness: &Harness, launch: &Launch) -> Vec<String> {
     harness
         .received(launch)
@@ -146,7 +135,6 @@ async fn written_texts(harness: &Harness, launch: &Launch) -> Vec<String> {
         .collect()
 }
 
-/// Waits until the process has been written `count` user messages, and returns their texts.
 async fn wait_for_written(harness: &Harness, launch: &Launch, count: usize) -> Vec<String> {
     let deadline = tokio::time::Instant::now() + crate::harness::WAIT;
     loop {
@@ -166,9 +154,6 @@ fn is_continuation(text: &str) -> bool {
     text.starts_with("Continue the task")
 }
 
-/// Starts the turn of message A on the first process, lets the first usage read land, then has the
-/// server reject `kind` until `RESET` and the turn fail. The process still reads the lagging
-/// usage endpoint: five percent used.
 pub(crate) async fn stop_at_the_limit(harness: &mut Harness, kind: &str) -> Launch {
     let launch = harness.begin(A, 1).await;
     wait_for_usage(harness, |usage| usage.allowance == Allowance::Allowed).await;
@@ -186,8 +171,6 @@ fn usage_limit_pause(reason: &PauseReason) -> bool {
 
 #[tokio::test]
 async fn the_recorded_rate_limit_event_stores_both_windows_and_allows_the_account() {
-    // Catches the event's fractions kept as fractions, its Unix-second resets read as
-    // milliseconds, or an allowed event left without an allowance.
     let harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
     wait_for_usage(&harness, |usage| {
@@ -230,8 +213,6 @@ async fn the_recorded_rate_limit_event_stores_both_windows_and_allows_the_accoun
 
 #[tokio::test]
 async fn a_rejected_turn_pauses_at_the_limit_and_continues_once_after_a_read_that_says_it_may() {
-    // Catches a continuation sent before the reset, on a read that still says the window is spent,
-    // on a lagging read that contradicts the server's refusal, or sent twice (D39).
     let clock = ManualClock::starting_at(at(RESET - 2 * MINUTE));
     let mut harness = Harness::start(options(&clock)).await;
     harness.start_scheduler().await;
@@ -287,8 +268,6 @@ fn api_retry(attempt: u32) -> Value {
             "session_id": "00000000-0000-4000-8000-0000000000e2" })
 }
 
-/// A turn the CLI waits out: the server rejects, the CLI retries by itself, and the turn goes on
-/// to succeed. The thread has no pause and no continuation.
 async fn wait_out_the_rejection(harness: &Harness, launch: &Launch) {
     wait_for_usage(harness, |usage| usage.allowance == Allowance::Allowed).await;
     harness
@@ -300,8 +279,6 @@ async fn wait_out_the_rejection(harness: &Harness, launch: &Launch) {
 
 #[tokio::test]
 async fn a_turn_the_cli_waits_out_and_finishes_sends_nothing_at_the_reset_or_after() {
-    // Catches Kratos reading the rejection alone as a stop and sending a second message into a turn
-    // the CLI resumed and finished by itself (D39).
     let clock = ManualClock::starting_at(at(RESET - 2 * MINUTE));
     let mut harness = Harness::start(options(&clock)).await;
     harness.start_scheduler().await;
@@ -331,8 +308,6 @@ async fn a_turn_the_cli_waits_out_and_finishes_sends_nothing_at_the_reset_or_aft
 
 #[tokio::test]
 async fn an_engine_that_restarts_after_a_stop_continues_once_and_after_a_wait_sends_nothing() {
-    // Catches a restart that loses the plan (L6) and never continues, one that continues twice,
-    // and one that sends into a turn the CLI was still waiting out when the engine died.
     let clock = ManualClock::starting_at(at(RESET - 2 * MINUTE));
     let mut stopped = Harness::start(options(&clock)).await;
     stopped.start_scheduler().await;
@@ -371,8 +346,6 @@ async fn an_engine_that_restarts_after_a_stop_continues_once_and_after_a_wait_se
 
 #[tokio::test]
 async fn a_restart_while_the_cli_waits_out_a_rejection_leaves_no_continuation_to_send() {
-    // Catches a continuation made from a rejection event alone, which a restart would then send
-    // into a turn the CLI may have finished.
     let clock = ManualClock::starting_at(at(RESET - 2 * MINUTE));
     let mut running = Harness::start(options(&clock)).await;
     running.start_scheduler().await;
@@ -399,8 +372,6 @@ async fn a_restart_while_the_cli_waits_out_a_rejection_leaves_no_continuation_to
 
 #[tokio::test]
 async fn a_weekly_rejection_waits_for_the_user_and_the_users_go_sends_at_the_reset() {
-    // Catches Kratos resuming on its own after a wait longer than the five-hour window (D41), and
-    // a go from the user that is ignored at the reset.
     let clock = ManualClock::starting_at(at(RESET - 2 * MINUTE));
     let mut harness = Harness::start(options(&clock)).await;
     let scheduler: SchedulerHandle = harness.start_scheduler().await;
@@ -431,9 +402,38 @@ async fn a_weekly_rejection_waits_for_the_user_and_the_users_go_sends_at_the_res
 }
 
 #[tokio::test]
+async fn a_turn_claude_runs_at_the_reset_holds_the_box_checked_until_it_ends() {
+    let clock = ManualClock::starting_at(at(RESET - 2 * MINUTE));
+    let mut harness = Harness::start(options(&clock)).await;
+    harness.start_scheduler().await;
+    let launch = stop_at_the_limit(&mut harness, "five_hour").await;
+    let scheduled = next_continuation(&mut harness).await;
+    clock.wait_for_wake_up_at(at(RESET)).await;
+    crate::own_turns::background_task_ends(&harness, &launch).await;
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::TurnStarted { .. }))
+        .await;
+
+    read_says(&harness, &launch, 5, RESET + 5 * HOUR).await;
+    clock.advance_to(at(RESET));
+    clock.wait_for_wake_up_at(at(RESET + 5 * MINUTE)).await;
+    assert_eq!(
+        continuation(&harness, &scheduled.id).await.state,
+        ContinuationState::Scheduled
+    );
+    harness.assert_written(&launch, &[A]).await;
+
+    harness.finish(&launch, &[], json!({})).await;
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
+        .await;
+    clock.advance_to(at(RESET + 5 * MINUTE));
+    let texts = wait_for_written(&harness, &launch, 2).await;
+    assert!(is_continuation(&texts[1]), "{texts:?}");
+}
+
+#[tokio::test]
 async fn a_failure_without_a_rejection_is_an_ordinary_failure_and_not_a_limit_stop() {
-    // Catches a logged-out account (L6) or any error read as a usage stop, which would schedule a
-    // continuation that sends a message into an account that cannot run.
     let mut harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
     harness.send(B, "next").await;
@@ -459,8 +459,6 @@ async fn a_failure_without_a_rejection_is_an_ordinary_failure_and_not_a_limit_st
 
 #[tokio::test]
 async fn a_rejection_the_server_later_allowed_is_not_a_stop() {
-    // Catches the latest event of the turn ignored: a rejection followed by an allowed event means
-    // the limit lifted, so a failure after it is not the limit's.
     let mut harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
     wait_for_usage(&harness, |usage| usage.allowance == Allowance::Allowed).await;
@@ -484,9 +482,7 @@ async fn a_rejection_the_server_later_allowed_is_not_a_stop() {
 }
 
 #[tokio::test]
-async fn a_cli_without_get_usage_leaves_the_allowance_unavailable_and_the_decision_to_the_user() {
-    // Catches a missing answer counted as permission: with no read the scheduler must ask three
-    // times, then hand the continuation to the user and never send.
+async fn a_cli_without_get_usage_leaves_the_allowance_unavailable_and_keeps_checking() {
     let clock = ManualClock::starting_at(at(RESET - 2 * MINUTE));
     let mut harness = Harness::start(options(&clock)).await;
     harness.start_scheduler().await;
@@ -512,25 +508,22 @@ async fn a_cli_without_get_usage_leaves_the_allowance_unavailable_and_the_decisi
     );
     clock.wait_for_wake_up_at(at(RESET)).await;
     clock.advance_to(at(RESET));
-    for check in 1..=2 {
+    for check in 1..=3 {
         let next = RESET + 300 * check;
         clock.wait_for_wake_up_at(at(next)).await;
         clock.advance_to(at(next));
     }
 
-    let handed = next_continuation(&mut harness).await;
-    assert!(
-        matches!(handed.state, ContinuationState::AwaitingUser { ref why }
-            if why == "Claude did not say whether the account may run"),
-        "{handed:?}"
+    clock.wait_for_wake_up_at(at(RESET + 1_200)).await;
+    assert_eq!(
+        continuation(&harness, &scheduled.id).await.state,
+        ContinuationState::Scheduled
     );
     harness.assert_written(&launch, &[A]).await;
 }
 
 #[tokio::test]
 async fn a_session_that_ends_after_a_limit_stop_keeps_the_pause_and_the_continuation() {
-    // Catches the exit path cleaning away the pending resume (L6): the CLI ending while the thread
-    // waits for the reset must leave the pause and the plan, and the continuation still sends.
     let clock = ManualClock::starting_at(at(RESET - 2 * MINUTE));
     let mut harness = Harness::start(options(&clock)).await;
     harness.start_scheduler().await;
@@ -555,8 +548,6 @@ async fn a_session_that_ends_after_a_limit_stop_keeps_the_pause_and_the_continua
 
 #[tokio::test]
 async fn a_different_plan_at_initialize_drops_a_usage_read_still_in_flight() {
-    // Catches a read made under the old account landing after a switch, which would let the
-    // scheduler send on the strength of another account's quota (D24, D38).
     let harness = Harness::start(Options::default()).await;
     let first = harness.begin(A, 1).await;
     wait_for_usage(&harness, |usage| {
@@ -612,8 +603,6 @@ async fn a_different_plan_at_initialize_drops_a_usage_read_still_in_flight() {
 
 #[tokio::test]
 async fn a_rejection_an_earlier_process_saw_does_not_decide_a_later_turn() {
-    // Catches a rejection outliving its process: the CLI died mid-turn, and the next process's
-    // first failure, which has nothing to do with the limit, would be read as the limit's.
     let mut harness = Harness::start(Options::default()).await;
     let first = harness.begin(A, 1).await;
     wait_for_usage(&harness, |usage| usage.allowance == Allowance::Allowed).await;
@@ -643,8 +632,6 @@ async fn a_rejection_an_earlier_process_saw_does_not_decide_a_later_turn() {
 
 #[tokio::test]
 async fn a_rejection_while_extra_usage_pays_is_not_a_limit_stop() {
-    // Catches a turn that fails for another reason while overage pays, with every event saying
-    // rejected, being paused as a usage limit and continued at the reset nobody asked for.
     let mut harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
     wait_for_usage(&harness, |usage| usage.allowance == Allowance::Allowed).await;
@@ -669,8 +656,6 @@ async fn a_rejection_while_extra_usage_pays_is_not_a_limit_stop() {
 
 #[tokio::test]
 async fn an_event_with_a_reset_that_cannot_be_a_time_leaves_the_provider_serving() {
-    // Catches a CLI that sends milliseconds, or any huge reset, killing the Claude actor: every
-    // thread would then answer "stopped" and the running turn would never end.
     let harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
     wait_for_usage(&harness, |usage| usage.allowance == Allowance::Allowed).await;
@@ -694,8 +679,6 @@ async fn an_event_with_a_reset_that_cannot_be_a_time_leaves_the_provider_serving
 
 #[tokio::test]
 async fn a_turn_the_user_stopped_is_never_a_limit_stop_whatever_its_result_says() {
-    // Catches the user's Stop becoming an automatic continuation: the CLI answers the interrupt
-    // with a failed result after a rejection, and Kratos would send the work again at the reset.
     let mut harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
     wait_for_usage(&harness, |usage| usage.allowance == Allowance::Allowed).await;
@@ -726,9 +709,7 @@ async fn a_turn_the_user_stopped_is_never_a_limit_stop_whatever_its_result_says(
 }
 
 #[tokio::test]
-async fn a_provider_that_is_not_running_tells_the_scheduler_and_the_user_why() {
-    // Catches the scheduler's own list of providers losing the reason a provider is missing: the
-    // user would read "not running" where the engine knows "not installed".
+async fn a_provider_that_is_not_running_keeps_the_box_checked_and_checking() {
     let clock = ManualClock::starting_at(at(RESET - 2 * MINUTE));
     let mut stopped = Harness::start(options(&clock)).await;
     stopped.start_scheduler().await;
@@ -743,28 +724,21 @@ async fn a_provider_that_is_not_running_tells_the_scheduler_and_the_user_why() {
     };
     restarted.start_scheduler_with(providers).await;
     clock.advance_to(at(RESET));
-    for check in 1..=2 {
+    for check in 1..=3 {
         let next = RESET + 300 * check;
         clock.wait_for_wake_up_at(at(next)).await;
         clock.advance_to(at(next));
     }
 
-    let deadline = tokio::time::Instant::now() + crate::harness::WAIT;
-    loop {
-        let state = continuation(&restarted, &scheduled.id).await.state;
-        if let ContinuationState::AwaitingUser { why } = state {
-            assert_eq!(why, "Claude Code is not installed");
-            return;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "still {state:?}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    clock.wait_for_wake_up_at(at(RESET + 1_200)).await;
+    assert_eq!(
+        continuation(&restarted, &scheduled.id).await.state,
+        ContinuationState::Scheduled
+    );
 }
 
 #[tokio::test]
 async fn a_session_of_an_account_that_was_signed_out_no_longer_writes_usage() {
-    // Catches an old session, still open when another subscription signs in, writing its events
-    // and reads over the new account's numbers, so the scheduler would decide on the wrong account.
     let harness = Harness::start(Options::default()).await;
     let old = harness.begin(A, 1).await;
     wait_for_usage(&harness, |usage| {
@@ -808,7 +782,6 @@ async fn a_session_of_an_account_that_was_signed_out_no_longer_writes_usage() {
     assert_eq!(unified_percents(&usage), (Some(19), Some(7)));
 }
 
-/// Plays a second turn on the first process: message B is written, accepted, and in progress.
 pub(crate) async fn second_turn(harness: &Harness, launch: &Launch) {
     harness.send(B, B).await;
     harness.wait_written(launch, &[A, B]).await;
@@ -817,10 +790,6 @@ pub(crate) async fn second_turn(harness: &Harness, launch: &Launch) {
 
 #[tokio::test]
 async fn a_rejection_seen_before_a_turn_is_accepted_does_not_decide_that_turn() {
-    // Catches an event the CLI wrote before it accepted the turn's first message deciding how that
-    // turn ended, whether it came while the thread was idle or after Kratos wrote the message and
-    // before the CLI echoed it. The next turn fails for its own reason and would be continued at
-    // a reset nobody asked for.
     let mut harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
     harness.finish(&launch, &[A], json!({})).await;
@@ -863,10 +832,48 @@ async fn a_rejection_seen_before_a_turn_is_accepted_does_not_decide_that_turn() 
 }
 
 #[tokio::test]
+async fn a_rejection_seen_while_idle_does_not_decide_a_turn_that_claudes_reply_starts() {
+    let mut harness = Harness::start(Options::default()).await;
+    let launch = harness.begin(A, 1).await;
+    harness.finish(&launch, &[A], json!({})).await;
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
+        .await;
+    harness
+        .emit(&launch, rate_limit_event("rejected", "five_hour", RESET))
+        .await;
+
+    harness.send(B, B).await;
+    harness.wait_written(&launch, &[A, B]).await;
+    harness
+        .emit(
+            &launch,
+            json!({ "type": "assistant", "uuid": "u-b", "session_id": "s",
+                    "user_message_uuids": [B],
+                    "message": { "id": "msg_b", "model": "claude-test",
+                                 "content": [{ "type": "text", "text": "working" }] } }),
+        )
+        .await;
+    harness.finish(&launch, &[B], limit_failure()).await;
+
+    harness
+        .wait_for(|event| {
+            matches!(event, ThreadEventBody::TurnCompleted { turn_id, .. } if turn_id.as_str() == B)
+        })
+        .await;
+    assert!(
+        !matches!(
+            harness.details().await.paused,
+            Some(PauseReason::UsageLimit { .. })
+        ),
+        "{:?}",
+        harness.details().await.paused
+    );
+    assert!(harness.stops.as_mut().unwrap().try_recv().is_err());
+}
+
+#[tokio::test]
 async fn a_stop_lost_in_a_restart_waits_for_the_user_with_the_pauses_reset() {
-    // Catches the user's go refused after a restart: the recovered continuation waits for the user,
-    // as D41 says missing evidence must, but without the reset the pause recorded, so "resume at
-    // the reset" had no time to resume at.
     let clock = ManualClock::starting_at(at(RESET - 2 * MINUTE));
     let mut stopped = Harness::start(options(&clock)).await;
     stop_at_the_limit(&mut stopped, "five_hour").await;
@@ -904,8 +911,6 @@ async fn a_stop_lost_in_a_restart_waits_for_the_user_with_the_pauses_reset() {
 
 #[tokio::test]
 async fn a_retry_frame_the_crate_cannot_read_leaves_no_error_on_the_running_turn() {
-    // Catches a renamed field in a frame Kratos only watches reaching the log as a provider error
-    // on the turn that is running.
     let mut harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
 
@@ -931,8 +936,6 @@ async fn a_retry_frame_the_crate_cannot_read_leaves_no_error_on_the_running_turn
 
 #[tokio::test]
 async fn a_report_reads_claude_through_an_open_session_and_never_starts_one() {
-    // Catches a usage report that starts a CLI only to ask, or that keeps showing an old reading
-    // while a session is open to ask (D38).
     let harness = Harness::start(Options {
         idle_close: Duration::from_millis(300),
         ..Options::default()

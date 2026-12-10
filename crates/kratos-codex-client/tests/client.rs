@@ -1,6 +1,3 @@
-//! The client against fake-codex: the handshake, requests and their deadlines, notifications,
-//! server requests and their answers, exit, and close.
-
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -100,8 +97,6 @@ fn question(thread_id: &str) -> Value {
 
 #[tokio::test]
 async fn completes_the_handshake_before_returning_the_handle() {
-    // Catches a handle returned before the `initialized` notification, which the fake, like Codex,
-    // requires before it serves any other request.
     let (codex, _incoming) = connect_fake().await;
 
     codex
@@ -113,9 +108,6 @@ async fn completes_the_handshake_before_returning_the_handle() {
 
 #[tokio::test]
 async fn the_fake_answers_each_request_it_models_in_the_generated_shape() {
-    // Catches a fake reply that lacks a field the committed schema requires, which an engine test
-    // would otherwise report as an unreadable answer far from the fake. Turn requests, command
-    // runs, and rate limit reads are left out because a test supplies those answers.
     let (codex, _incoming) = connect_fake().await;
     let folder = std::env::temp_dir().display().to_string();
 
@@ -307,8 +299,6 @@ async fn answers_a_server_request_under_its_own_id() {
 
 #[tokio::test]
 async fn refuses_to_send_an_answer_to_another_kind_of_request() {
-    // Catches a command decision sent as the answer to a question, which Codex would read as a
-    // reply of the wrong shape.
     let (codex, mut incoming) = connect_fake().await;
     control_request(
         &codex,
@@ -553,8 +543,6 @@ async fn close_ends_the_process_tree_and_later_requests_fail() {
 
 #[tokio::test]
 async fn close_returns_while_a_full_queue_waits_for_a_consumer_that_stopped_reading() {
-    // Catches close waiting on the reader, which waits for room in the queue and so never
-    // reports the exit.
     let mut quick_close = launch(&[]);
     quick_close.close_timeout = Duration::from_millis(100);
     let (codex, unread) = connect(quick_close, capabilities()).await.unwrap();

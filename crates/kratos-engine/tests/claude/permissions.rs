@@ -3,7 +3,6 @@ use serde_json::{Value, json};
 
 use crate::harness::{A, Harness, Launch, Options};
 
-/// Makes the fake send the provider `request` under `id`, and returns the answer.
 async fn ask(harness: &Harness, launch: &Launch, id: &str, request: Value) -> Value {
     harness
         .call(
@@ -68,8 +67,6 @@ async fn a_hook_server_or_request_kratos_never_registered_runs_nothing() {
 
 #[tokio::test]
 async fn full_access_does_not_launch_a_mode_that_skips_the_ask() {
-    // Catches a thread with full access launched in bypass mode, which would let Claude write
-    // anywhere with no rule between it and the disk.
     let (harness, launch) = running(Options {
         settings: ThreadSettings {
             permission: Permission::FullAccess,

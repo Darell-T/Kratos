@@ -3770,6 +3770,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "loose-state-check"
+version = "0.1.0"
+dependencies = [
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4501,6 +4508,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "no-comments-check"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
 ]
 
 [[package]]

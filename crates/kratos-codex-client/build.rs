@@ -1,5 +1,3 @@
-//! Generates the Codex protocol types from the JSON Schema bundle Codex exports.
-
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -27,9 +25,6 @@ fn main() {
         .expect("OUT_DIR is writable");
 }
 
-/// The bundle keeps most types under `definitions.v2`, referenced as `#/definitions/v2/<Name>`.
-/// Typify wants one flat map. The two names defined at both levels, `AbsolutePathBuf` and
-/// `RequestId`, accept the same values at each.
 fn flatten(text: &str) -> Value {
     let mut bundle: Value =
         serde_json::from_str(&text.replace("#/definitions/v2/", "#/definitions/"))
@@ -48,8 +43,6 @@ fn flatten(text: &str) -> Value {
     bundle
 }
 
-/// A property schema of `true` accepts any value, as `{}` does. Typify only merges the object
-/// form: on `McpServerElicitationRequestParams` the `true` form makes it panic.
 fn objects_for_true(node: &mut Value) {
     let Value::Object(map) = node else {
         if let Value::Array(items) = node {

@@ -1,6 +1,3 @@
-//! A thread's events as the short lines `read_thread` returns: who said what, which commands ran,
-//! and what the thread waits on.
-
 use kratos_protocol::{
     AgentItem, CappedText, MessageInput, MessageOrigin, PauseReason, ThreadEventBody, TurnOutcome,
 };
@@ -132,8 +129,6 @@ mod tests {
 
     #[test]
     fn a_transcript_names_how_a_turn_ended_and_why_a_thread_waits_in_words() {
-        // Catches the JSON object of a tagged enum, such as {"outcome":"completed"}, printed where
-        // the reading agent expects a word, and an error left out of a failed turn's line.
         let ended = |outcome| ThreadEventBody::TurnCompleted {
             turn_id: TurnId::new("turn".to_owned()),
             outcome,

@@ -1,15 +1,3 @@
-//! The evidence rules. They decide which findings Kratos believes before the implementer sees them.
-//!
-//! A reviewer's word is not evidence. A bug counts only when its command ran in the reviewer's
-//! worktree and exited non-zero. A requirement or constraint counts only when its quote appears in
-//! a source the task owns. A location counts only when it names a line that exists. Everything here
-//! is a pure function of what the engine observed, and the engine does the reading and the running.
-//!
-//! The order of those rules is itself a rule, because a command must never run for a finding whose
-//! location is made up. So the order is written once, here, as a two-call protocol: `start_check`
-//! answers from what is already known or asks for one command, and `finish_check` judges that
-//! command's result.
-
 use std::time::Duration;
 
 use kratos_protocol::CommandResult;
@@ -19,16 +7,12 @@ use crate::diff::Diff;
 use crate::paths::{RepoPath, RepoPathError, repo_path};
 use crate::reports::{FindingReport, Kind, Location};
 
-/// How long the engine lets an evidence command run. A timeout proves nothing.
 pub(crate) const EVIDENCE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// A quote shorter than this cannot be told apart from a coincidence.
 pub(crate) const MIN_QUOTE_LEN: usize = 12;
 
-/// The tail of a command's output that the record keeps.
 const OUTPUT_TAIL_CHARS: usize = 4000;
 
-/// Why a finding's location is refused. The text is written for the reviewer.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LocationProblem {
     #[error(transparent)]
@@ -39,8 +23,6 @@ pub enum LocationProblem {
     NoSuchLine { path: String, line: u32, lines: u32 },
 }
 
-/// `None` when the location names a real line of a file in the reviewed commit. `file_text` is the
-/// file at that commit, or `None` if it does not exist there.
 pub fn location_problem(location: &Location, file_text: Option<&str>) -> Option<LocationProblem> {
     let path = match RepoPath::new(&location.path) {
         Ok(path) => path,
@@ -58,7 +40,6 @@ pub fn location_problem(location: &Location, file_text: Option<&str>) -> Option<
     })
 }
 
-/// A final newline ends the last line. It does not start another.
 fn line_count(text: &str) -> u32 {
     let breaks = text.matches('\n').count();
     let lines = if text.is_empty() || text.ends_with('\n') {
@@ -69,8 +50,6 @@ fn line_count(text: &str) -> u32 {
     u32::try_from(lines).unwrap_or(u32::MAX)
 }
 
-/// Whether `quote` is long enough to mean something and appears in a source, ignoring how
-/// whitespace wraps. Case matters.
 pub fn quote_appears(quote: &str, sources: &[&str]) -> bool {
     let wanted = collapse_whitespace(quote);
     wanted.chars().count() >= MIN_QUOTE_LEN
@@ -83,24 +62,13 @@ fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// What a finished evidence command shows about a bug.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandJudgment {
-    Fails {
-        output: String,
-    },
-    Passes {
-        output: String,
-    },
-    /// A timeout or a refusal. Neither shows a bug, and neither shows its absence.
-    Inconclusive {
-        why: DropWhy,
-        output: String,
-    },
+    Fails { output: String },
+    Passes { output: String },
+    Inconclusive { why: DropWhy, output: String },
 }
 
-/// Only a command that ran and exited non-zero shows a bug. `output` is the tail of stdout then
-/// stderr, cut so that a noisy command cannot flood the record.
 pub fn judge_command(result: &CommandResult) -> CommandJudgment {
     match result {
         CommandResult::Exited {
@@ -146,7 +114,6 @@ pub enum DropWhy {
 }
 
 impl DropWhy {
-    /// Plain words for the record and for the reviewer.
     pub(crate) fn explanation(self) -> &'static str {
         match self {
             DropWhy::Location => "the location does not exist",
@@ -158,20 +125,15 @@ impl DropWhy {
     }
 }
 
-/// Why a finding never reached the implementer. It stays in the record, and the user can read it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DropReason {
     pub why: DropWhy,
     pub detail: String,
 }
 
-/// The result of checking one finding that could block.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EvidenceCheck {
-    /// `inside_new_diff` is false for a real problem in lines this round did not change. It was
-    /// missed earlier, so the user reads it and no round starts for it. `output` is the failing
-    /// command's tail, which becomes the probe's "output that showed the bug".
     Confirmed {
         inside_new_diff: bool,
         output: Option<String>,
@@ -181,8 +143,6 @@ pub enum EvidenceCheck {
     },
 }
 
-/// Kratos's own rerun of an open bug's command on a new commit. The exit code decides, not the
-/// reviewer's word.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rerun {
     pub verdict: RerunVerdict,
@@ -194,7 +154,6 @@ pub struct Rerun {
 pub enum RerunVerdict {
     Fails,
     Passes,
-    /// The command could not run. Only then does the reviewer's `still_open` decide.
     Inconclusive,
 }
 
@@ -207,37 +166,23 @@ pub fn rerun(result: &CommandResult) -> Rerun {
     Rerun { verdict, output }
 }
 
-/// A reviewer's untracked file, copied into the record before anything can delete it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeCapture {
     pub path: String,
-    /// `None` for a binary file, or once the review's probe budget is spent.
     pub content: Option<String>,
     pub truncated: bool,
 }
 
-/// What the engine has already observed for one finding.
 pub struct Seen<'a> {
-    /// The cited file at the reviewed commit, or `None` if it does not exist there.
     pub file_text: Option<&'a str>,
-    /// Every text a requirement quote may come from. `CheckStep::sources` supplies them. They are
-    /// the task, the user's constraints and directions, the approved plan, and the three rules
-    /// files.
     pub sources: &'a [&'a str],
-    /// The diff since the last standard review. `None` in the first standard review and in the
-    /// other passes, where every confirmed finding counts as inside the diff.
     pub diff: Option<&'a Diff>,
 }
 
-/// The first half of a check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Start {
-    /// Decided without running anything, from a bad location or a quote.
     Done(EvidenceCheck),
-    /// A bug whose location is real. The engine runs this command in the reviewer's reset worktree
-    /// within `EVIDENCE_TIMEOUT` and calls `finish_check` with the result.
     RunCommand(String),
-    /// A nit, a pre-existing problem, or a design opinion. It is listed and never checked.
     NothingToCheck,
 }
 
@@ -254,8 +199,6 @@ fn inside_new_diff(location: &Location, diff: Option<&Diff>) -> bool {
     diff.is_none_or(|diff| diff.touches(&repo_path(&location.path), location.line))
 }
 
-/// Applies the location rule, then the quote rule for a requirement or constraint, or asks for the
-/// command of a bug.
 pub fn start_check(finding: &FindingReport, seen: &Seen<'_>) -> Start {
     if !finding.can_block() {
         return Start::NothingToCheck;
@@ -276,8 +219,6 @@ pub fn start_check(finding: &FindingReport, seen: &Seen<'_>) -> Start {
     })
 }
 
-/// The second half. A command that exited non-zero confirms the bug. A pass, a timeout, or a
-/// refusal drops the finding with that reason.
 pub fn finish_check(
     finding: &FindingReport,
     result: &CommandResult,

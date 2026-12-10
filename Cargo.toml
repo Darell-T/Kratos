@@ -22,7 +22,7 @@ kratos-process = { path = "crates/kratos-process" }
 kratos-protocol = { path = "crates/kratos-protocol" }
 kratos-store = { path = "crates/kratos-store" }
 
-# The client token's 256 random bits (D19). The version uuid already uses.
+# The client token's 256 random bits. The version uuid already uses.
 getrandom = "0.4.3"
 # GPUI from Darell-T/zui: Zeron's zui 15ee708 plus a device-loss recovery that retries for 30 s, hover fades,
 # fade-out on removal, and Tab focus rings.
@@ -69,15 +69,19 @@ uuid = { version = "1.28.0", features = ["v4", "v7"] }
 [workspace.lints.rust]
 unsafe_code = "deny"
 
+# A struct or fn with two or more bools, or an `unreachable!`, often marks a state the types should
+# rule out. The limits are in clippy.toml. An allowed case says why in `#[expect(..., reason)]`.
 [workspace.lints.clippy]
 await_holding_lock = "warn"
 cloned_instead_of_copied = "warn"
 dbg_macro = "warn"
 explicit_iter_loop = "warn"
+fn_params_excessive_bools = "warn"
 implicit_clone = "warn"
 inefficient_to_string = "warn"
 large_futures = "warn"
 redundant_else = "warn"
+struct_excessive_bools = "warn"
 todo = "warn"
-undocumented_unsafe_blocks = "warn"
 unimplemented = "warn"
+unreachable = "warn"

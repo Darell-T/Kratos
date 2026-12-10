@@ -1,8 +1,10 @@
-//! What a turn changed, counted from its finished items the same way for every provider.
-
 use kratos_protocol::{AgentItem, FileChangeKind, ItemStatus, TurnChanges};
 
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a turn can run a command, edit after its last command, both, or neither"
+)]
 pub(crate) struct ChangesRecorder {
     files: Vec<String>,
     edited_since_command: bool,
@@ -76,8 +78,6 @@ mod tests {
 
     #[test]
     fn a_turn_reports_each_edited_file_once_including_a_move_destination() {
-        // Catches a recorder that misses a rename's destination, repeats a file edited twice, or
-        // keeps reporting an edit as unchecked after a later command ran.
         let mut changes = ChangesRecorder::default();
         changes.record(&patch("a.rs", Some("b.rs")));
         changes.record(&patch("a.rs", None));

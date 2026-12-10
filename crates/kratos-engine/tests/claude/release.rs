@@ -1,6 +1,3 @@
-//! The installed Claude Code release: the oldest one Kratos starts, the newest one on the feed, and
-//! the update Kratos runs for the user.
-
 use std::time::Duration;
 
 use kratos_engine::providers::ProviderError;
@@ -19,8 +16,6 @@ fn release(installed: &str, update: CliUpdate) -> CliRelease {
 
 #[tokio::test]
 async fn a_cli_older_than_kratos_runs_starts_no_session_and_the_thread_names_the_release() {
-    // Catches Kratos driving a CLI too old for its control requests, and a refusal that hides
-    // which release to update from.
     let harness = Harness::start(Options::default()).await;
     std::fs::write(harness.root.path().join("release"), "2.1.200").unwrap();
 
@@ -41,9 +36,6 @@ async fn a_cli_older_than_kratos_runs_starts_no_session_and_the_thread_names_the
 
 #[tokio::test]
 async fn an_update_installs_the_newest_release_and_the_next_message_resumes_on_it() {
-    // Catches an update that is offered but never runs, an updater run while a session still
-    // uses the CLI's files (the fake's updater refuses then), and a thread that cannot resume
-    // after the update.
     let mut harness = Harness::start(Options {
         exit_delay: Duration::from_millis(500),
         ..Options::default()
@@ -107,8 +99,6 @@ async fn update_waits_for_a_session_already_retiring_after_a_model_change() {
 
 #[tokio::test]
 async fn a_failed_update_says_why_leaves_the_release_and_lets_the_thread_go_on() {
-    // Catches an updater's failure reported as success or without its reason, and a hold on new
-    // sessions that outlives an update that never happened.
     let mut harness = Harness::start(Options {
         update_to: "fail",
         ..Options::default()
@@ -143,8 +133,6 @@ async fn a_failed_update_says_why_leaves_the_release_and_lets_the_thread_go_on()
 
 #[tokio::test]
 async fn an_update_waits_for_the_user_while_a_thread_works() {
-    // Catches an updater run under a running turn, which would replace files its CLI still loads,
-    // and an update that closes a working thread's session to make way.
     let mut harness = Harness::start(Options::default()).await;
     let first = harness.begin(A, 1).await;
 
@@ -215,8 +203,6 @@ async fn an_update_waits_while_a_thread_runs_a_background_command() {
 
 #[tokio::test]
 async fn a_cli_another_manager_installed_is_never_updated_under_its_running_sessions() {
-    // Catches Kratos running npm's or WinGet's updater, which replaces files a running CLI still
-    // loads, and a refusal that hides which manager to update with.
     let harness = Harness::start(Options {
         install: "npm",
         ..Options::default()

@@ -1,5 +1,3 @@
-//! The engine binary driving a Claude thread over its API, through the scripted `fake-claude`.
-
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::Path;
@@ -11,7 +9,6 @@ use serde_json::{Value, json};
 
 use crate::running_engine::{RunningEngine, WAIT};
 
-/// The frames the engine wrote to the first fake-claude it started, once it has started.
 fn first_process_received(log: &Path) -> Vec<Value> {
     let deadline = Instant::now() + WAIT;
     let port = loop {
@@ -49,9 +46,6 @@ fn first_process_received(log: &Path) -> Vec<Value> {
 
 #[test]
 fn a_claude_thread_takes_messages_through_the_agent_routes_and_a_stop_reaches_its_process() {
-    // Catches the routes still answering a Claude thread from Codex or from R2's plain log once
-    // Claude can run: the message must reach the CLI as a queued message (201 with a message, not
-    // an event), a stop must reach the CLI, and a setting the CLI cannot honor must be refused.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start_with_answering_claude(home.path());
     let log = engine.fake_claude_log();
@@ -114,7 +108,6 @@ fn claude_control(log: &Path, method: &str, params: Value) -> Value {
 
 #[test]
 fn claude_approval_and_question_routes_answer_their_owner_and_repeat_the_recorded_outcome() {
-    // Catches Claude requests routed to Codex, losing a second device's recorded outcome, or answers never reaching Claude.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start_with_answering_claude(home.path());
     let client = engine.client();

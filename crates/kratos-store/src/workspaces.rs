@@ -6,9 +6,6 @@ use crate::columns::{timestamp_column, timestamp_now};
 use crate::{Store, StoreError};
 
 impl Store {
-    /// Records a workspace with a new UUID and `created_at = now`. The route has already checked
-    /// that the path names an existing absolute directory; the store records the trimmed text as
-    /// sent.
     pub fn create_workspace(&self, request: &CreateWorkspace) -> Result<Workspace, StoreError> {
         let workspace = Workspace {
             id: WorkspaceId::new(Uuid::new_v4().to_string()),
@@ -28,7 +25,6 @@ impl Store {
         Ok(workspace)
     }
 
-    /// Every workspace, oldest first (by `created_at`, then insertion order).
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>, StoreError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, name, path, created_at FROM workspaces ORDER BY created_at, rowid",
@@ -39,7 +35,6 @@ impl Store {
 }
 
 impl Store {
-    /// The workspace with this id. `Err(UnknownWorkspace)` when there is none.
     pub fn workspace(&self, id: &WorkspaceId) -> Result<Workspace, StoreError> {
         self.connection
             .query_row(
@@ -52,7 +47,6 @@ impl Store {
     }
 }
 
-/// A row selected as `id, name, path, created_at`.
 fn workspace_from_row(row: &Row<'_>) -> rusqlite::Result<Workspace> {
     Ok(Workspace {
         id: WorkspaceId::new(row.get(0)?),

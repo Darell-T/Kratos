@@ -1,6 +1,5 @@
 use std::process::{Command, Output};
 
-/// Nothing listens on port 9, so a command that reached the network would exit 1, not 2.
 const NOWHERE: &str = "http://127.0.0.1:9";
 
 fn kratos_client(arguments: &[&str]) -> Output {
@@ -13,8 +12,6 @@ fn kratos_client(arguments: &[&str]) -> Output {
 
 #[test]
 fn a_mistyped_command_line_is_a_usage_error_and_sends_nothing() {
-    // Catches a lane that silently runs a different request after a typo: an unknown command or
-    // option, a missing argument, or a number that is not one.
     let mistakes: [&[&str]; 8] = [
         &[],
         &["nope"],
@@ -38,8 +35,6 @@ fn a_mistyped_command_line_is_a_usage_error_and_sends_nothing() {
 
 #[test]
 fn create_thread_settings_must_be_json_before_anything_is_sent() {
-    // Catches a Claude thread created without the model or permission a lane asked for because
-    // its settings were not read, and settings that are valid JSON never reaching the engine.
     let create = |settings: &str| {
         kratos_client(&[
             "create-thread",
@@ -65,8 +60,6 @@ fn create_thread_settings_must_be_json_before_anything_is_sent() {
 
 #[test]
 fn an_unreachable_engine_exits_1_with_a_json_error() {
-    // Catches a client that prints nothing, or exits 0, when the engine is down, so a lane would
-    // read a dead engine as a pass.
     let output = kratos_client(&["health"]);
 
     assert_eq!(output.status.code(), Some(1));
@@ -82,8 +75,6 @@ fn an_unreachable_engine_exits_1_with_a_json_error() {
 
 #[test]
 fn bench_turns_runs_against_the_session_url_like_every_other_command() {
-    // Catches bench-turns taking the engine URL as its own argument and ignoring --url, so a lane
-    // that sets --url or KRATOS_URL benchmarks a different engine than the rest of its commands.
     let output = kratos_client(&["bench-turns", "no-control-file"]);
 
     assert_eq!(output.status.code(), Some(1));
@@ -96,7 +87,6 @@ fn bench_turns_runs_against_the_session_url_like_every_other_command() {
     );
 }
 
-/// Serves `body` once to whoever connects, as the engine's JSON reply, and returns the URL.
 fn serve_once(body: serde_json::Value) -> (String, std::thread::JoinHandle<()>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -122,8 +112,6 @@ fn serve_once(body: serde_json::Value) -> (String, std::thread::JoinHandle<()>) 
 
 #[test]
 fn usage_prints_the_claude_accounts_two_windows_next_to_codexs() {
-    // Checks that the client prints every account the engine reports, with both windows of each,
-    // in one line. That the engine reports the Claude account is the engine's test.
     let window = |minutes: i64, used: i32| {
         serde_json::json!({ "usedPercent": used, "windowMinutes": minutes,
                             "resetsAt": "2100-01-01T05:00:00.000Z" })

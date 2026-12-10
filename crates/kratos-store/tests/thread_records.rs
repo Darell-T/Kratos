@@ -1,17 +1,16 @@
-//! The records R3 adds: the message queue, approvals, questions, continuations, thread state, and
-//! the migration backup the plan asks to restore.
-
-use std::fs;
 use std::path::Path;
 
 use kratos_protocol::{
     Approval, ApprovalDecision, ApprovalId, ApprovalOutcome, ApprovalRequest, AskReason,
     ContextLimit, Continuation, ContinuationId, ContinuationState, CreateThread, CreateWorkspace,
     ExtraAccess, MessageId, MessageInput, MessageOrigin, MessageStatus, PauseReason, Permission,
-    Provider, Question, QuestionId, QuestionOutcome, ReportFormat, RequiredText, Seq,
-    ThreadEventBody, ThreadId, ThreadSettings, TurnChanges, TurnId, TurnOutcome, UsageWait,
+    Provider, Question, QuestionId, QuestionOutcome, ReportFormat, RequiredText, Seq, ThreadId,
+    ThreadSettings, TurnChanges, TurnId, TurnOutcome, UsageWait,
 };
-use kratos_store::{Enqueued, NewPlace, QueuePlace, Settle, Store, StoreError, restore};
+use kratos_store::{
+    ContinuationNotSendable, ContinueCheckbox, Enqueued, NewPlace, QueuePlace, Settle, Store,
+    StoreError,
+};
 use rusqlite::Connection;
 use serde_json::json;
 use tempfile::TempDir;
@@ -118,8 +117,6 @@ fn approval(name: &str) -> Approval {
 
 #[test]
 fn a_full_queue_refuses_a_new_message_and_a_resent_id_stores_nothing_new() {
-    // Catches a limit checked outside the write that stores the message, which lets an eleventh
-    // message in (D85), and a client retry that queues the same message twice.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     for n in 0..MAX_PENDING {
@@ -151,8 +148,6 @@ fn a_full_queue_refuses_a_new_message_and_a_resent_id_stores_nothing_new() {
 
 #[test]
 fn a_delivered_message_leaves_room_and_a_continuation_goes_ahead_of_the_waiting_ones() {
-    // Catches a limit that counts delivered messages, which would refuse work forever, and a
-    // continuation queued behind the messages written after the turn it carries on.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     for message in ["a", "b", "c"] {
@@ -171,8 +166,6 @@ fn a_delivered_message_leaves_room_and_a_continuation_goes_ahead_of_the_waiting_
 
 #[test]
 fn a_message_whose_delivery_is_uncertain_is_never_queued_again() {
-    // Catches a store that lets a caller resend a message the provider may already have acted on
-    // (D11). Only the provider's history or the user may settle it.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     enqueue(&mut store, &thread, "m", QueuePlace::Back);
@@ -204,9 +197,69 @@ fn a_message_whose_delivery_is_uncertain_is_never_queued_again() {
 }
 
 #[test]
+fn a_stop_takes_the_queue_back_as_drafts_that_leave_room_and_go_to_the_back_when_sent() {
+    let home = home();
+    let (mut store, thread) = store_with_thread(home.path());
+    for message in ["sending", "b", "c"] {
+        enqueue(&mut store, &thread, message, QueuePlace::Back);
+    }
+    set_status(&mut store, &thread, "sending", MessageStatus::Submitting).unwrap();
+
+    let mut write = store.write_thread(&thread).unwrap();
+    let drafted = write.draft_queued_messages().unwrap();
+    write.commit().unwrap();
+
+    let drafted: Vec<_> = drafted
+        .iter()
+        .map(|m| (m.id.to_string(), m.status.clone()))
+        .collect();
+    assert_eq!(
+        drafted,
+        [
+            ("b".to_owned(), MessageStatus::Draft),
+            ("c".to_owned(), MessageStatus::Draft)
+        ]
+    );
+    assert_eq!(queue(&store, &thread), ["sending"]);
+    let drafts: Vec<_> = store
+        .thread_details(&thread)
+        .unwrap()
+        .drafts
+        .into_iter()
+        .map(|m| m.id.to_string())
+        .collect();
+    assert_eq!(drafts, ["b", "c"]);
+    for n in 0..MAX_PENDING - 2 {
+        enqueue(&mut store, &thread, &format!("m{n}"), QueuePlace::Back);
+    }
+
+    let mut write = store.write_thread(&thread).unwrap();
+    let sent = write.send_draft(&id("c"), MAX_PENDING).unwrap();
+    write.commit().unwrap();
+    assert_eq!(sent.map(|m| m.status), Some(MessageStatus::Queued));
+    assert_eq!(queue(&store, &thread).last().map(String::as_str), Some("c"));
+    let mut write = store.write_thread(&thread).unwrap();
+    let full = write.send_draft(&id("b"), MAX_PENDING).unwrap();
+    let not_a_draft = write.send_draft(&id("c"), MAX_PENDING);
+    drop(write);
+
+    assert_eq!(full, None);
+    assert!(
+        matches!(
+            not_a_draft,
+            Err(StoreError::MessageTransition {
+                from: MessageStatus::Queued,
+                ..
+            })
+        ),
+        "{not_a_draft:?}"
+    );
+    set_status(&mut store, &thread, "b", MessageStatus::Cancelled).unwrap();
+    assert!(store.thread_details(&thread).unwrap().drafts.is_empty());
+}
+
+#[test]
 fn a_write_that_fails_halfway_leaves_neither_its_change_nor_its_event() {
-    // Catches a compound write that commits its first step before a later one fails, which would
-    // leave an event that reports a change the records do not hold, or the reverse.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
 
@@ -230,8 +283,6 @@ fn a_write_that_fails_halfway_leaves_neither_its_change_nor_its_event() {
 
 #[test]
 fn the_first_decision_on_an_approval_counts_and_a_later_one_gets_it_back() {
-    // Catches a second device overwriting the first decision, or getting an error instead of the
-    // recorded outcome (D83), and a close that reopens a decided request.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     let mut write = store.write_thread(&thread).unwrap();
@@ -270,8 +321,6 @@ fn the_first_decision_on_an_approval_counts_and_a_later_one_gets_it_back() {
 
 #[test]
 fn an_approval_of_another_thread_is_unknown_to_this_one() {
-    // Catches a decision routed through the wrong thread, which would record it in that thread's
-    // log.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     let workspace = store.list_workspaces().unwrap().remove(0);
@@ -303,8 +352,6 @@ fn an_approval_of_another_thread_is_unknown_to_this_one() {
 
 #[test]
 fn a_damaged_stored_time_fails_the_read_naming_its_column_and_value() {
-    // Catches a time that is not a timestamp being read as if it were one, to be replaced by a
-    // default later.
     for (table, column) in [("threads", "created_at"), ("thread_events", "at")] {
         let home = home();
         let (mut store, thread) = store_with_thread(home.path());
@@ -334,7 +381,6 @@ fn a_damaged_stored_time_fails_the_read_naming_its_column_and_value() {
 
 #[test]
 fn a_damaged_time_in_a_stored_pause_fails_the_read() {
-    // Catches an invalid reset time in JSON entering the scheduler as a valid pause reason.
     let home = home();
     let (store, thread) = store_with_thread(home.path());
     let pause = json!({"reason": "usageLimit", "turnId": "turn-1", "resetsAt": "last tuesday"});
@@ -350,7 +396,6 @@ fn a_damaged_time_in_a_stored_pause_fails_the_read() {
 
 #[test]
 fn a_damaged_time_in_a_stored_event_fails_the_read() {
-    // Catches invalid nested timestamps in event bodies being replayed as valid protocol values.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     enqueue(&mut store, &thread, "hello", QueuePlace::Back);
@@ -372,7 +417,6 @@ fn a_damaged_time_in_a_stored_event_fails_the_read() {
 
 #[test]
 fn an_answered_question_keeps_no_answer_text() {
-    // Catches answers written to the records, where a secret answer (a password) would stay.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     let question = Question {
@@ -420,9 +464,6 @@ fn continuation(name: &str, state: ContinuationState) -> Continuation {
 
 #[test]
 fn a_thread_has_one_open_continuation_and_sending_it_queues_its_message_once() {
-    // Catches two schedulers' timers each planning a continuation for one stop, and a send that
-    // queues the message but leaves the continuation open, so a restart would send it again
-    // (D39).
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     enqueue(&mut store, &thread, "later", QueuePlace::Back);
@@ -460,8 +501,12 @@ fn a_thread_has_one_open_continuation_and_sending_it_queues_its_message_once() {
     let second_send = send(&mut store);
 
     assert!(matches!(second, Err(StoreError::Sqlite(_))), "{second:?}");
-    assert!(matches!(first_send, Some(Enqueued::Added(_))));
-    assert_eq!(second_send, None, "a sent continuation sends nothing more");
+    assert!(matches!(first_send, Ok(Enqueued::Added(_))));
+    assert_eq!(
+        second_send,
+        Err(ContinuationNotSendable::NotScheduled),
+        "a sent continuation sends nothing more"
+    );
     assert_eq!(queue(&store, &thread), ["continue", "later"]);
     let message = store.message(&thread, &id("continue")).unwrap().unwrap();
     assert_eq!(
@@ -538,13 +583,24 @@ fn a_continuation_cannot_send_after_its_source_pause_changes() {
         let (mut store, thread) = store_with_thread(home.path());
         let mut write = store.write_thread(&thread).unwrap();
         write
+            .pause(PauseReason::UsageLimit {
+                turn_id: TurnId::new("turn-1".into()),
+                resets_at: None,
+            })
+            .unwrap();
+        write
             .add_continuation(continuation("c-1", ContinuationState::Scheduled))
             .unwrap();
-        if let Some(pause) = pause {
-            write.pause(pause.clone()).unwrap();
+        match pause {
+            Some(pause) => {
+                write.pause(pause.clone()).unwrap();
+            }
+            None => {
+                write.resume().unwrap();
+            }
         }
         write.commit().unwrap();
-        let before = store.provider_thread(&thread).unwrap().paused;
+        let before = store.thread_details(&thread).unwrap().paused;
 
         let mut write = store.write_thread(&thread).unwrap();
         assert_eq!(
@@ -556,18 +612,239 @@ fn a_continuation_cannot_send_after_its_source_pause_changes() {
                     MAX_PENDING
                 )
                 .unwrap(),
-            None
+            Err(ContinuationNotSendable::NotScheduled)
         );
         assert!(write.commit().unwrap().is_empty());
         assert!(queue(&store, &thread).is_empty());
-        assert_eq!(store.provider_thread(&thread).unwrap().paused, before);
+        assert_eq!(store.thread_details(&thread).unwrap().paused, before);
     }
 }
 
 #[test]
+fn a_pause_change_moves_the_open_continuation_off_its_stop_in_the_same_write() {
+    let paused_elsewhere = ContinuationState::AwaitingUser {
+        why: "The thread is paused for another reason; resume it yourself".into(),
+    };
+    let replaced = ContinuationState::Cancelled {
+        reason: "A later usage-limit stop replaced it".into(),
+    };
+    let resumed = ContinuationState::AwaitingUser {
+        why: "The thread is no longer paused at the usage limit".into(),
+    };
+    for (new_pause, expected) in [
+        (Some(PauseReason::Interrupted), paused_elsewhere),
+        (
+            Some(PauseReason::UsageLimit {
+                turn_id: TurnId::new("turn-2".into()),
+                resets_at: None,
+            }),
+            replaced,
+        ),
+        (None, resumed),
+    ] {
+        let home = home();
+        let (mut store, thread) = store_with_thread(home.path());
+        let mut write = store.write_thread(&thread).unwrap();
+        write
+            .pause(PauseReason::UsageLimit {
+                turn_id: TurnId::new("turn-1".into()),
+                resets_at: None,
+            })
+            .unwrap();
+        write
+            .add_continuation(continuation("c-1", ContinuationState::Scheduled))
+            .unwrap();
+        write.commit().unwrap();
+
+        let mut write = store.write_thread(&thread).unwrap();
+        match new_pause.clone() {
+            Some(pause) => assert!(write.pause(pause).unwrap()),
+            None => assert!(write.resume().unwrap()),
+        }
+        write.commit().unwrap();
+
+        let (_, saved) = store
+            .continuation(&ContinuationId::new("c-1".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.state, expected, "{new_pause:?}");
+    }
+}
+
+#[test]
+fn the_user_s_go_cannot_schedule_a_continuation_whose_thread_left_its_stop() {
+    let home = home();
+    let (mut store, thread) = store_with_thread(home.path());
+    let mut write = store.write_thread(&thread).unwrap();
+    write
+        .pause(PauseReason::UsageLimit {
+            turn_id: TurnId::new("turn-1".into()),
+            resets_at: None,
+        })
+        .unwrap();
+    let waiting = ContinuationState::AwaitingUser {
+        why: "The wait is longer than the five-hour window".into(),
+    };
+    write
+        .add_continuation(continuation("c-1", waiting))
+        .unwrap();
+    write.pause(PauseReason::Interrupted).unwrap();
+    write.commit().unwrap();
+
+    let mut write = store.write_thread(&thread).unwrap();
+    let go = write.update_continuation(
+        &ContinuationId::new("c-1".into()),
+        None,
+        ContinuationState::Scheduled,
+    );
+
+    assert!(
+        matches!(&go, Err(StoreError::ContinuationNotAtItsStop(refused)) if refused.as_str() == "c-1"),
+        "{go:?}"
+    );
+    drop(write);
+    let (_, saved) = store
+        .continuation(&ContinuationId::new("c-1".into()))
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(saved.state, ContinuationState::AwaitingUser { .. }),
+        "{saved:?}"
+    );
+}
+
+#[test]
+fn the_continue_checkbox_toggles_at_the_stop_and_is_refused_both_ways_after_it() {
+    let home = home();
+    let (mut store, thread) = store_with_thread(home.path());
+    let id = ContinuationId::new("c-1".into());
+    let mut write = store.write_thread(&thread).unwrap();
+    write
+        .pause(PauseReason::UsageLimit {
+            turn_id: TurnId::new("turn-1".into()),
+            resets_at: None,
+        })
+        .unwrap();
+    write
+        .add_continuation(continuation("c-1", ContinuationState::Scheduled))
+        .unwrap();
+
+    let unchecked = write
+        .set_continue_checkbox(&id, ContinueCheckbox::Unchecked)
+        .unwrap()
+        .unwrap();
+    let again = write
+        .set_continue_checkbox(&id, ContinueCheckbox::Unchecked)
+        .unwrap();
+    let checked = write
+        .set_continue_checkbox(&id, ContinueCheckbox::Checked)
+        .unwrap()
+        .unwrap();
+    write.commit().unwrap();
+
+    assert!(
+        matches!(unchecked.state, ContinuationState::AwaitingUser { .. }),
+        "{unchecked:?}"
+    );
+    assert_eq!(again, Some(unchecked));
+    assert_eq!(checked.state, ContinuationState::Scheduled);
+    let changes = kinds(&store, &thread)
+        .into_iter()
+        .filter(|kind| kind == "continuation.changed")
+        .count();
+    assert_eq!(
+        changes, 3,
+        "added, unchecked, checked: nothing for the repeat"
+    );
+
+    let mut write = store.write_thread(&thread).unwrap();
+    write.pause(PauseReason::Interrupted).unwrap();
+    for checkbox in [ContinueCheckbox::Checked, ContinueCheckbox::Unchecked] {
+        let refused = write.set_continue_checkbox(&id, checkbox);
+        assert!(
+            matches!(&refused, Err(StoreError::ContinuationNotAtItsStop(_))),
+            "{checkbox:?}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn an_open_continuation_cannot_be_recorded_away_from_its_stop() {
+    for pause in [
+        None,
+        Some(PauseReason::Interrupted),
+        Some(PauseReason::UsageLimit {
+            turn_id: TurnId::new("turn-2".into()),
+            resets_at: None,
+        }),
+    ] {
+        let home = home();
+        let (mut store, thread) = store_with_thread(home.path());
+        let mut write = store.write_thread(&thread).unwrap();
+        if let Some(pause) = pause.clone() {
+            write.pause(pause).unwrap();
+        }
+
+        let added = write.add_continuation(continuation("c-1", ContinuationState::Scheduled));
+
+        assert!(
+            matches!(&added, Err(StoreError::ContinuationNotAtItsStop(refused)) if refused.as_str() == "c-1"),
+            "{pause:?}: {added:?}"
+        );
+        drop(write);
+        assert!(
+            store
+                .continuation(&ContinuationId::new("c-1".into()))
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn a_pause_change_records_the_pause_before_the_continuation_change_it_causes_once() {
+    let home = home();
+    let (mut store, thread) = store_with_thread(home.path());
+    let mut write = store.write_thread(&thread).unwrap();
+    write
+        .pause(PauseReason::UsageLimit {
+            turn_id: TurnId::new("turn-1".into()),
+            resets_at: None,
+        })
+        .unwrap();
+    write
+        .add_continuation(continuation("c-1", ContinuationState::Scheduled))
+        .unwrap();
+    write.commit().unwrap();
+    let kinds = |events: Vec<kratos_protocol::ThreadEvent>| -> Vec<String> {
+        events
+            .into_iter()
+            .map(|event| {
+                serde_json::to_value(event.event).unwrap()["kind"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    };
+
+    let mut write = store.write_thread(&thread).unwrap();
+    write.pause(PauseReason::Interrupted).unwrap();
+    let first = kinds(write.commit().unwrap());
+    let mut write = store.write_thread(&thread).unwrap();
+    write
+        .pause(PauseReason::Unavailable {
+            error: "codex keeps exiting".into(),
+        })
+        .unwrap();
+    let second = kinds(write.commit().unwrap());
+
+    assert_eq!(first, ["thread.paused", "continuation.changed"]);
+    assert_eq!(second, ["thread.paused"]);
+}
+
+#[test]
 fn a_thread_cannot_send_another_threads_continuation() {
-    // Catches a continuation planned for one thread queueing its message on a thread that is
-    // paused at the same turn id, which a timer or a stale request could name.
     let home = home();
     let (mut store, owner) = store_with_thread(home.path());
     let workspace_id = store.provider_thread(&owner).unwrap().thread.workspace_id;
@@ -618,8 +895,6 @@ fn a_thread_cannot_send_another_threads_continuation() {
 
 #[test]
 fn a_thread_stored_with_a_blank_model_still_loads_with_the_default_model() {
-    // Catches a thread written before the engine checked every provider's settings becoming
-    // unreadable, which would take its details and its events out of reach.
     let home = home();
     let (store, thread) = store_with_thread(home.path());
     drop(store);
@@ -640,9 +915,6 @@ fn a_thread_stored_with_a_blank_model_still_loads_with_the_default_model() {
 
 #[test]
 fn the_largest_context_limit_is_stored_and_read_back_unchanged() {
-    // Catches a limit above what the column holds answering 500 on insert, and a stored limit
-    // that reads back changed or not at all. The API refuses this limit for every provider now,
-    // so only the store can prove the round trip of the largest legal value.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let workspace: CreateWorkspace =
@@ -676,8 +948,6 @@ fn the_largest_context_limit_is_stored_and_read_back_unchanged() {
 
 #[test]
 fn settings_pauses_and_running_turns_survive_reopening() {
-    // Catches state kept only in memory: after a restart the engine must know a turn was running
-    // (L1), why the queue waits, and what the next turn runs with (D87).
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     let settings = ThreadSettings {
@@ -717,7 +987,7 @@ fn settings_pauses_and_running_turns_survive_reopening() {
     let mut store = Store::open(home.path()).unwrap();
     let saved = store.provider_thread(&thread).unwrap();
     assert_eq!(saved.settings, settings);
-    assert_eq!(saved.paused, Some(reason));
+    assert_eq!(saved.lifecycle.pause_reason(), Some(&reason));
     assert_eq!(
         store.threads_with_running_turns().unwrap(),
         [(thread.clone(), TurnId::new("turn-1".into()))]
@@ -745,7 +1015,7 @@ fn settings_pauses_and_running_turns_survive_reopening() {
     write.commit().unwrap();
 
     assert!(store.threads_with_running_turns().unwrap().is_empty());
-    assert_eq!(store.provider_thread(&thread).unwrap().paused, None);
+    assert_eq!(store.thread_details(&thread).unwrap().paused, None);
     assert_eq!(
         kinds(&store, &thread),
         [
@@ -756,71 +1026,4 @@ fn settings_pauses_and_running_turns_survive_reopening() {
             "thread.resumed"
         ]
     );
-}
-
-#[test]
-fn a_restored_migration_backup_is_the_database_the_typescript_engine_wrote() {
-    // The plan asks to restore the backup taken before migration 5 and check that the reference
-    // engine opens it. Catches a backup taken after migrating, or one that lost rows, either of
-    // which would leave a user who goes back to the TypeScript engine with a database it refuses
-    // or that is missing work.
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures");
-    let home = home();
-    let live = home.path().join("kratos.db");
-    fs::copy(fixtures.join("typescript-v4.db"), &live).unwrap();
-    let written_by_typescript = dump(&fixtures.join("typescript-v4.db"));
-
-    let mut store = Store::open(home.path()).unwrap();
-    let backup = store.backup_taken().unwrap().clone();
-    let thread = store.list_workspaces().unwrap()[0].id.clone();
-    let thread = store.list_threads(&thread).unwrap()[0].id.clone();
-    let mut write = store.write_thread(&thread).unwrap();
-    write
-        .append(ThreadEventBody::UserMessage {
-            text: "written by migration 5".into(),
-        })
-        .unwrap();
-    write.commit().unwrap();
-    drop(store);
-    restore(home.path(), &backup.id).unwrap();
-
-    assert_eq!(dump(&live), written_by_typescript);
-}
-
-/// The schema text, user_version, and every row, as text.
-fn dump(database: &Path) -> Vec<String> {
-    let connection = Connection::open(database).unwrap();
-    let version: u32 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .unwrap();
-    let mut lines = vec![format!("user_version = {version}")];
-    let tables: Vec<(String, Option<String>)> = connection
-        .prepare("SELECT name, sql FROM sqlite_master ORDER BY type, name")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .map(|row| row.unwrap())
-        .collect();
-    for (name, sql) in tables {
-        lines.push(format!("{name}: {sql:?}"));
-        let Some(sql) = sql else { continue };
-        if !sql.starts_with("CREATE TABLE") {
-            continue;
-        }
-        let mut statement = connection
-            .prepare(&format!("SELECT * FROM {name}"))
-            .unwrap();
-        let width = statement.column_count();
-        let rows = statement
-            .query_map([], |row| {
-                (0..width)
-                    .map(|index| row.get::<_, rusqlite::types::Value>(index))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .unwrap();
-        lines.extend(rows.map(|row| format!("{name} row: {:?}", row.unwrap())));
-    }
-    lines
 }

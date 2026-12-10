@@ -5,7 +5,6 @@ use crate::running_engine::RunningEngine;
 
 #[test]
 fn malformed_path_and_query_extractors_return_json_errors() {
-    // Catches Axum's plain-text extractor rejection escaping the API's JSON error envelope.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -38,10 +37,6 @@ fn malformed_path_and_query_extractors_return_json_errors() {
 
 #[test]
 fn settings_no_provider_can_hold_are_refused_with_400_before_they_are_stored() {
-    // Catches a zero or oversized context limit and a blank model reaching the database: the
-    // blank model was stored, and both limits failed the insert and answered 500. A model's
-    // surrounding blanks are trimmed. No provider accepts a context limit on a new Claude thread,
-    // so the largest limit is covered by `ContextLimit`'s own test.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();

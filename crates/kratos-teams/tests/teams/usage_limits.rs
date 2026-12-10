@@ -1,8 +1,3 @@
-//! Usage limits (D39 to D41). When a provider stops a turn at a limit, the step keeps its identity
-//! and goes to the one usage scheduler. The rules never resend the stopped message and never run a
-//! timer. A long or unknown wait asks the user, and moving a role to another account needs the
-//! user's approval every time.
-
 use kratos_teams::decisions::{Decision, DecisionKind};
 use kratos_teams::facts::{Declined, Ended, Fact, HandoffOutcome, MessageId};
 use kratos_teams::fold::Rejection;
@@ -25,7 +20,6 @@ fn limited_implementer(then: Vec<Ended>) -> Script {
 
 #[test]
 fn a_correction_after_a_continuation_runs_instead_of_waiting_on_the_old_scheduler_hold() {
-    // Catches a completed continuation retaining its scheduled hold on a new correction message.
     for ending in [
         lost(),
         implementer_invalid("Bad JSON."),
@@ -58,7 +52,6 @@ fn a_correction_after_a_continuation_runs_instead_of_waiting_on_the_old_schedule
 
 #[test]
 fn a_verdict_correction_after_a_continuation_runs_after_the_evidence_check() {
-    // Catches scheduler holds leaking through a completed reviewer into evidence-check retries.
     let mut script = script(
         vec![implements(), fix_f1()],
         vec![

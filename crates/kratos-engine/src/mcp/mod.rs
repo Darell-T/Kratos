@@ -1,10 +1,3 @@
-//! `kratos-engine mcp` is the Model Context Protocol server Codex starts for each Kratos thread.
-//! It turns each tool call into requests to the running engine's API with the client token.
-//!
-//! Codex starts it outside the agent's sandbox, so it can read the token that sandboxed commands
-//! cannot. Each request names the agent's thread, and the engine refuses what that thread may not
-//! do (see `server::acting`).
-
 mod tools;
 mod transcript;
 mod wait;
@@ -38,7 +31,6 @@ threads, start new ones, send them messages, wait for their turns, and answer wh
 receiver of a message answers in its own thread, so read the answer with wait_for_turn or \
 read_thread.";
 
-/// How Codex starts this server: the engine's own binary, told the engine's data folder and port.
 #[derive(Clone, Debug)]
 pub struct McpServer {
     pub program: PathBuf,
@@ -47,8 +39,6 @@ pub struct McpServer {
 }
 
 impl McpServer {
-    /// The command, arguments, and environment that start the server for `thread_id`, as Codex's
-    /// `mcp_servers` entry spells them.
     pub fn launch(&self, thread_id: &ThreadId) -> Value {
         json!({
             "command": self.program,
@@ -73,13 +63,11 @@ impl Caller {
     }
 }
 
-/// One request being answered, and whether Codex has cancelled it.
 struct Call<'a> {
     caller: &'a Caller,
     cancelled: &'a AtomicBool,
 }
 
-/// A JSON-RPC message from Codex. One without an id is a notification, which gets no answer.
 #[derive(Deserialize)]
 struct RpcRequest {
     id: Option<RequestId>,
@@ -94,8 +82,6 @@ struct Cancelled {
     request_id: RequestId,
 }
 
-/// Serves until `input` ends. Each request is answered on its own thread, so a long
-/// `wait_for_turn` holds up no other call, and `notifications/cancelled` ends the wait it names.
 pub fn serve(caller: &Caller, input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
     let output = Mutex::new(output);
     let running = Running::default();
@@ -118,7 +104,6 @@ pub fn serve(caller: &Caller, input: impl BufRead, output: impl Write + Send) ->
                 }
             };
             if request.method == "notifications/cancelled" {
-                // A notification gets no answer, so one naming no request is dropped.
                 if let Ok(Cancelled { request_id }) = serde_json::from_value(request.params) {
                     running.cancel(&request_id);
                 }
@@ -136,7 +121,6 @@ pub fn serve(caller: &Caller, input: impl BufRead, output: impl Write + Send) ->
                 };
                 let answer = answer(&call, request);
                 running.finish(&id);
-                // A closed stdout means Codex has gone, and the loop above ends at its EOF.
                 let _ = write(output, &answer);
             });
         }
@@ -144,7 +128,6 @@ pub fn serve(caller: &Caller, input: impl BufRead, output: impl Write + Send) ->
     })
 }
 
-/// The requests being answered, by their JSON-RPC id.
 #[derive(Default)]
 struct Running(Mutex<HashMap<RequestId, Arc<AtomicBool>>>);
 
@@ -206,8 +189,6 @@ mod tests {
 
     #[test]
     fn a_request_of_the_wrong_shape_answers_a_json_rpc_error() {
-        // Catches a tools/call without a tool name run as a call to the tool named "", and a
-        // message with no method answered as a call to an unknown method.
         let client = Client::new("http://127.0.0.1:9").unwrap();
         let caller = Caller::new(client, ThreadId::new("t".to_owned())).unwrap();
         let input = [

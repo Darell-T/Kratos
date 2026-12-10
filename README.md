@@ -38,7 +38,6 @@ Kratos is under active development and has no desktop app yet. Clients talk to t
 - Git. Install the GitHub CLI (`gh`) and run `gh auth login` if you want Kratos to open pull requests.
 - Codex CLI. Install it with `npm install -g @openai/codex`, then sign in with `codex login`.
 - Claude Code 2.1.303 or newer, installed and signed in. An older release pauses its thread and names both releases.
-- Node.js 24, needed only for the legacy TypeScript engine and its checks in `packages/`.
 
 Kratos looks for `codex` and `claude` on your PATH. To point at another install, set `CODEX_EXE` or `CLAUDE_EXE` to its full path.
 
@@ -72,7 +71,7 @@ Before Kratos opens a Codex thread on Windows, the engine checks that the elevat
 
 ### Manage the data folder
 
-Only one engine can use a data folder at a time. The Rust engine locks `kratos.lock` in `<KRATOS_HOME>`, so a second engine on the same folder exits with an error. The legacy TypeScript engine takes no lock, so do not run both engines on one folder.
+Only one engine can use a data folder at a time. The Rust engine locks `kratos.lock` in `<KRATOS_HOME>`, so a second engine on the same folder exits with an error.
 
 Before the engine migrates an older database, it writes a consistent copy to `backups/kratos-v<version>-<id>.db` and prints the path. Run `kratos-engine restore <backup-id>` to make a backup live again. Restore saves the replaced database as another backup and refuses to run while an engine uses the folder. If `kratos.db` is missing while `kratos.db-wal` or `kratos.db-shm` remains, restore refuses and leaves those files untouched. Confirm that no SQLite process holds the folder, move those leftover files aside, and retry.
 
@@ -160,19 +159,6 @@ lizard -l rust -C 11 -w -x "crates/kratos-command-safety/*" crates tools
 
 The workspace tests drive fake Codex and Claude Code binaries in `tools/fake-agents`, so you do not need either real CLI installed to run them. The ignored `real_codex` integration tests require Codex 0.159.1 and a provisioned Windows sandbox home, and run in the Windows CI job.
 
-## Legacy TypeScript engine
-
-`packages/` holds the earlier TypeScript engine until the Rust migration replaces every piece of it. It serves the storage API and has a Codex client that the chat API never wired up.
-
-```sh
-npm install
-npm run build
-npm run engine
-npm run check
-```
-
-`npm run build` bundles the engine into `packages/engine/dist`. `npm run engine` starts it at `http://127.0.0.1:4200`. `npm run check` runs formatting, lint, typechecking, and tests for `packages/**`.
-
 ## Packages
 
 | Package                        | Purpose                                                                                                      |
@@ -188,6 +174,3 @@ npm run check
 | `crates/kratos-api-client`     | HTTP and WebSocket client shared by `kratos-engine mcp`, `kratos-client`, and integration tests              |
 | `tools/kratos-client`          | Command-line client that drives the engine and prints JSON lines                                             |
 | `tools/fake-agents`            | Fake Codex, Claude Code, git, and `gh` binaries used by tests                                                |
-| `packages/engine`              | Legacy TypeScript engine                                                                                     |
-| `packages/protocol`            | Types and schemas for the legacy TypeScript API                                                              |
-| `packages/codex`               | Legacy TypeScript client for `codex app-server`                                                              |

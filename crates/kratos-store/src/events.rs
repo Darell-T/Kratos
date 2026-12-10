@@ -5,30 +5,18 @@ use crate::columns::timestamp_column;
 use crate::{Store, StoreError};
 
 impl Store {
-    /// The seq of the thread's latest event, or [`Seq::BEFORE_FIRST`] when it has none.
-    /// `Err(UnknownThread)` when no thread has this id.
     pub fn last_seq(&self, thread_id: &ThreadId) -> Result<Seq, StoreError> {
         last_seq_of(&self.connection, thread_id)?
             .map(Seq::new)
             .ok_or_else(|| StoreError::UnknownThread(thread_id.clone()))
     }
 
-    /// One page of the thread's events after `after`, in order.
-    ///
-    /// Events join the page until the next one would take the page's stored size past `max_bytes`.
-    /// The first event always joins, however large, so a caller that loops on pages always moves
-    /// forward. `max_bytes = usize::MAX` reads the rest of the log. An unknown thread has no
-    /// events.
-    ///
-    /// An event that does not parse is `Err(UnreadableEvent)`, never skipped: a follower must not
-    /// miss one.
     pub fn events_after(
         &self,
         thread_id: &ThreadId,
         after: Seq,
         max_bytes: usize,
     ) -> Result<Vec<ThreadEvent>, StoreError> {
-        // A seq above SQLite's INTEGER range has no events, and clamping it says so.
         let after = i64::try_from(after.get()).unwrap_or(i64::MAX);
         let mut statement = self.connection.prepare_cached(
             "SELECT seq, at, event FROM thread_events WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq",
@@ -48,7 +36,6 @@ impl Store {
     }
 }
 
-/// The seq of the thread's latest event, 0 when it has none, or `None` when no thread has this id.
 pub(crate) fn last_seq_of(
     connection: &Connection,
     thread_id: &ThreadId,

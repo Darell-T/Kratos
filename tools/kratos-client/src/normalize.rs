@@ -3,10 +3,6 @@ use serde_json::Value;
 const UUID_SHAPE: &str = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx";
 const TIMESTAMP_SHAPE: &str = "9999-99-99T99:99:99.999Z";
 
-/// Replaces ids and times so the output of two runs, or of two engines, compares with a plain diff.
-///
-/// Each distinct id becomes `id-1`, `id-2`, and so on, in order of first appearance, so a swapped
-/// id still shows as a difference. Each time becomes `<time>`.
 #[derive(Default)]
 pub struct Normalizer {
     ids: Vec<String>,
@@ -39,8 +35,6 @@ impl Normalizer {
     }
 }
 
-/// True when `text` has the length of `shape` and matches it character by character: `x` is a hex
-/// digit, `9` is a digit, and anything else stands for itself.
 fn has_shape(text: &str, shape: &str) -> bool {
     text.len() == shape.len()
         && text

@@ -1,6 +1,3 @@
-//! What Kratos asks of Codex on every launch, thread, and turn, so the sandbox and the approval
-//! rules hold whatever Codex's own configuration says (D84, D93).
-
 use std::path::PathBuf;
 
 use kratos_engine::mcp::McpServer;
@@ -34,8 +31,6 @@ fn from_thread(sender: ThreadId, permission: Permission, plan_mode: bool) -> Mes
 
 #[tokio::test]
 async fn every_turn_runs_untrusted_with_the_permission_s_own_profile() {
-    // Catches a turn that inherits the user's Codex configuration, such as `never` or a looser
-    // sandbox, instead of the permission the thread shows.
     let mut harness = Harness::start(settings(Permission::ApproveForMe, false)).await;
 
     harness.send("a", "first").await;
@@ -53,7 +48,6 @@ async fn every_turn_runs_untrusted_with_the_permission_s_own_profile() {
 
 #[tokio::test]
 async fn plan_mode_runs_the_read_only_profile_whatever_the_permission() {
-    // Catches plan mode that only changes the agent's instructions, which leaves it free to write.
     let mut harness = Harness::start(settings(Permission::FullAccess, true)).await;
 
     harness.send("a", "first").await;
@@ -65,9 +59,6 @@ async fn plan_mode_runs_the_read_only_profile_whatever_the_permission() {
 
 #[tokio::test]
 async fn another_thread_s_message_runs_with_the_narrower_of_the_two_threads_settings() {
-    // Catches a Full access thread that runs an Approve for me sender's request with no sandbox, a
-    // sender whose wider permission widens the receiver's, and a planning sender's request that
-    // writes.
     for (receiver, (permission, plan_mode), profile, mode) in [
         (
             Permission::FullAccess,
@@ -109,9 +100,6 @@ async fn another_thread_s_message_runs_with_the_narrower_of_the_two_threads_sett
 
 #[tokio::test]
 async fn the_thread_keeps_the_sender_s_permission_until_the_user_raises_it() {
-    // Catches a limit that ends with the turn, so the user's next message runs with Full access
-    // while the agent still remembers the other thread's request, a lowered permission the thread
-    // does not show, and one the user cannot raise again.
     let mut harness = Harness::start(settings(Permission::FullAccess, false)).await;
     let sender = harness.another_thread("sender").await;
     let origin = from_thread(sender, Permission::AskMe, false);
@@ -141,9 +129,6 @@ async fn the_thread_keeps_the_sender_s_permission_until_the_user_raises_it() {
 
 #[tokio::test]
 async fn the_thread_opens_untrusted_and_the_launch_defines_every_profile() {
-    // Catches a launch that leaves a profile undefined, which Codex rejects at the first turn, or
-    // a profile that lets agents read Kratos's data folder and its client token (D19), or a
-    // Claude-only profile that widens writes beyond what Codex allows at the same level.
     let mut harness = Harness::start(settings(Permission::AskMe, false)).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;
@@ -185,9 +170,6 @@ async fn the_thread_opens_untrusted_and_the_launch_defines_every_profile() {
 
 #[tokio::test]
 async fn each_thread_starts_the_kratos_mcp_server_for_its_own_id() {
-    // Catches a thread whose agent gets no Kratos tools, tools that speak for another thread,
-    // tools Codex would ask about before each call, which Kratos answers by cancelling the call,
-    // and a tool timeout that ends a wait before the tool answers it.
     let server = McpServer {
         program: PathBuf::from("kratos-engine"),
         home: PathBuf::from("kratos-home"),
@@ -219,7 +201,6 @@ async fn each_thread_starts_the_kratos_mcp_server_for_its_own_id() {
 
 #[tokio::test]
 async fn a_thread_with_a_model_starts_codex_on_that_model() {
-    // Catches the thread's model setting ignored when Codex opens the thread.
     let mut options = settings(Permission::AskMe, false);
     options.settings.model = RequiredText::new("other-model");
     let mut harness = Harness::start(options).await;
@@ -234,9 +215,6 @@ async fn a_thread_with_a_model_starts_codex_on_that_model() {
 
 #[tokio::test]
 async fn only_writable_sandbox_threads_receive_the_temp_npm_cache() {
-    // Catches leaking `%TEMP%/kratos-npm-cache` into the app-server process or Full access
-    // threads, which would let a prompt-injected sandboxed thread poison packages that an
-    // unsandboxed thread later executes.
     let sandbox_cache = std::env::temp_dir()
         .join("kratos-npm-cache")
         .to_string_lossy()
@@ -280,8 +258,6 @@ async fn only_writable_sandbox_threads_receive_the_temp_npm_cache() {
 
 #[tokio::test]
 async fn switching_between_sandboxed_and_full_access_updates_the_thread_npm_cache() {
-    // Catches a thread upgraded from Approve for me to Full access retaining the sandboxed
-    // temp npm cache on later turns, or downgraded back to Ask me losing its writable cache.
     let sandbox_cache = std::env::temp_dir()
         .join("kratos-npm-cache")
         .to_string_lossy()
