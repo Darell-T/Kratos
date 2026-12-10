@@ -1,8 +1,3 @@
-//! HTTP written and read by hand, so a request reaches the engine exactly as a lane wrote it.
-//!
-//! An HTTP library would repair a foreign Host, an oversized body, or a missing header, and those
-//! are the requests the engine's checks exist to refuse.
-
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
@@ -12,8 +7,6 @@ use serde_json::Value;
 
 use crate::ClientError;
 
-/// A lane's largest request is a few MiB sent over loopback, so this is only a guard against a
-/// hung engine.
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
@@ -34,8 +27,6 @@ impl ApiRequest {
         }
     }
 
-    /// Adds a header exactly as given. The value is not checked, so a lane can send a malformed
-    /// one.
     pub fn header(mut self, name: &str, value: &str) -> ApiRequest {
         self.headers.push((name.to_owned(), value.to_owned()));
         self
@@ -59,7 +50,6 @@ impl ApiRequest {
             .any(|(given, _)| given.eq_ignore_ascii_case(name))
     }
 
-    /// `Connection: close` lets the client read the reply to the end of the stream.
     pub(crate) fn encode(
         &self,
         authority: &str,
@@ -94,7 +84,6 @@ impl ApiRequest {
     }
 }
 
-/// A body that is not JSON is kept as a JSON string, and an empty one is `null`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApiReply {
     pub status: u16,
@@ -114,8 +103,6 @@ pub(crate) fn exchange(authority: &str, bytes: &[u8]) -> Result<ApiReply, Client
     })?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    // The engine may answer, a 413 for example, before it has read the whole body. A client that
-    // stopped at the failed write would never see the status, so the reply is read either way.
     let written = stream.write_all(bytes);
     let mut reply = Vec::new();
     let read = stream.read_to_end(&mut reply);

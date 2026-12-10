@@ -5,9 +5,6 @@ use serde_json::error::Category;
 
 use super::{ApiError, MAX_BODY_BYTES};
 
-/// Reads a request body of at most [`MAX_BODY_BYTES`] and parses it into `T`. Answers 413 "Request
-/// body is too large", 400 "Request body must be valid JSON" for a syntax error or an empty body,
-/// and 400 naming the field for valid JSON of the wrong shape. `Content-Type` is ignored.
 pub(crate) async fn read_json<T: DeserializeOwned>(body: Body) -> Result<T, ApiError> {
     let bytes = read_capped(body).await?;
     parse_json(&bytes).map_err(|error| match error {
@@ -16,17 +13,11 @@ pub(crate) async fn read_json<T: DeserializeOwned>(body: Body) -> Result<T, ApiE
     })
 }
 
-/// Reads `body` to its end and throws it away, for a request refused before its body matters. See
-/// [`read_capped`] for why the body is read at all.
 pub(super) async fn discard(body: Body) {
     let mut chunks = body.into_data_stream();
     while let Some(Ok(_)) = chunks.next().await {}
 }
 
-/// An oversized body is read to its end and thrown away before the 413 goes out. Answering at once
-/// would let the connection close while the client is still writing, and on Windows that resets the
-/// connection, so the client never sees the status. Memory stays constant; the cost is time spent
-/// on bytes that are discarded.
 async fn read_capped(body: Body) -> Result<Vec<u8>, ApiError> {
     let mut chunks = body.into_data_stream();
     let mut kept = Vec::new();
@@ -46,9 +37,7 @@ async fn read_capped(body: Body) -> Result<Vec<u8>, ApiError> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum JsonError {
-    /// Not JSON at all, or JSON with something after the value.
     Invalid,
-    /// JSON of the wrong shape. The text names the field, for example `text: must not be blank`.
     Shape(String),
 }
 
@@ -66,8 +55,6 @@ fn json_error(error: serde_path_to_error::Error<serde_json::Error>) -> JsonError
     }
 }
 
-/// serde_json ends a message with " at line L column C", which says nothing a client can use
-/// about a request this small.
 fn describe(error: &serde_path_to_error::Error<serde_json::Error>) -> String {
     let message = error.inner().to_string();
     let message = message

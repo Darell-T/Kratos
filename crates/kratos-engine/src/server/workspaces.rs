@@ -11,7 +11,6 @@ use kratos_protocol::{CreateWorkspace, WorkspaceId};
 use super::json::read_json;
 use super::{ApiError, ServerState, json_reply, path};
 
-/// `GET /api/workspaces`: 200 with every workspace, oldest first.
 pub(super) async fn list_workspaces(
     State(state): State<ServerState>,
 ) -> Result<Response, ApiError> {
@@ -19,8 +18,6 @@ pub(super) async fn list_workspaces(
     Ok(json_reply(StatusCode::OK, &workspaces))
 }
 
-/// `POST /api/workspaces`: 201 with the workspace. Body (413 or 400), then the path check (400),
-/// then the insert.
 pub(super) async fn create_workspace(
     State(state): State<ServerState>,
     body: Body,
@@ -34,9 +31,6 @@ pub(super) async fn create_workspace(
     Ok(json_reply(StatusCode::CREATED, &workspace))
 }
 
-/// `GET /api/workspaces/{id}/worktrees`: 200 with the worktrees of the project's repository other
-/// than the project folder, for a new thread to work in. 404 for an unknown workspace, and 400 when
-/// the project folder is not the top folder of a git repository.
 pub(super) async fn list_worktrees(
     State(state): State<ServerState>,
     id: Result<Path<WorkspaceId>, PathRejection>,
@@ -53,8 +47,6 @@ pub(super) async fn list_worktrees(
     Ok(json_reply(StatusCode::OK, &worktrees))
 }
 
-/// On Windows `Path::is_absolute` refuses `\folder` and `/folder`, which Node accepts as absolute
-/// but which depend on the engine's current drive.
 async fn require_directory(path: &str) -> Result<(), ApiError> {
     let is_directory = FilePath::new(path).is_absolute()
         && tokio::fs::metadata(path)

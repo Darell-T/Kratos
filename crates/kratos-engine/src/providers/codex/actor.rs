@@ -10,7 +10,6 @@ use kratos_protocol::{
 use kratos_store::{StoreError, ThreadWrite};
 use tokio::sync::{mpsc, oneshot};
 
-use super::approvals::Requests;
 use super::connection::StartError;
 use super::profiles::NpmCache;
 use super::servers::{ServerKey, Servers};
@@ -46,11 +45,6 @@ pub(super) enum Command {
         message_id: MessageId,
         reply: Reply<Message>,
     },
-    Discard {
-        thread_id: ThreadId,
-        message_id: MessageId,
-        reply: Reply<Message>,
-    },
     Stop {
         thread_id: ThreadId,
         reply: Reply<()>,
@@ -72,12 +66,10 @@ pub(super) enum Command {
         thread_id: ThreadId,
         reply: Reply<AccessLimit>,
     },
-    /// Whether the thread still runs a background command, which outlives its turns.
     RunsBackgroundWork {
         thread_id: ThreadId,
         reply: Reply<bool>,
     },
-    /// Ends the thread's process and answers once it exited. Sent for an archived thread only.
     Close {
         thread_id: ThreadId,
         reply: Reply<()>,
@@ -93,19 +85,7 @@ pub(super) enum Command {
         limit: Option<AccessLimit>,
         reply: Reply<QuestionOutcome>,
     },
-    Skills {
-        thread_id: ThreadId,
-        reply: Reply<Vec<Skill>>,
-    },
-    Run {
-        thread_id: ThreadId,
-        command: Vec<String>,
-        timeout: Duration,
-        reply: Reply<CommandResult>,
-    },
-    RefreshUsage {
-        reply: Reply<()>,
-    },
+    Deferrable(DeferrableCommand),
     Continue {
         thread_id: ThreadId,
         continuation_id: ContinuationId,
@@ -116,21 +96,38 @@ pub(super) enum Command {
     },
 }
 
-impl Command {
-    pub(super) fn fail_deferred(self, error: ProviderError) {
+pub(super) enum DeferrableCommand {
+    Discard {
+        thread_id: ThreadId,
+        message_id: MessageId,
+        reply: Reply<Message>,
+    },
+    RefreshUsage {
+        reply: Reply<()>,
+    },
+    Skills {
+        thread_id: ThreadId,
+        reply: Reply<Vec<Skill>>,
+    },
+    Run {
+        thread_id: ThreadId,
+        command: Vec<String>,
+        timeout: Duration,
+        reply: Reply<CommandResult>,
+    },
+}
+
+impl DeferrableCommand {
+    pub(super) fn fail(self, error: ProviderError) {
         match self {
-            Command::Discard { reply, .. } => drop(reply.send(Err(error))),
-            Command::RefreshUsage { reply } => drop(reply.send(Err(error))),
-            Command::Skills { reply, .. } => drop(reply.send(Err(error))),
-            Command::Run { reply, .. } => drop(reply.send(Err(error))),
-            _ => {
-                unreachable!("only discard, refresh usage, skills and run commands wait for Codex")
-            }
+            Self::Discard { reply, .. } => drop(reply.send(Err(error))),
+            Self::RefreshUsage { reply } => drop(reply.send(Err(error))),
+            Self::Skills { reply, .. } => drop(reply.send(Err(error))),
+            Self::Run { reply, .. } => drop(reply.send(Err(error))),
         }
     }
 }
 
-/// Finished work that changes actor state, fenced by its process generation in `Completion`.
 pub(super) enum Done {
     Connected {
         result: Result<(Codex, mpsc::Receiver<Incoming>), StartError>,
@@ -143,7 +140,6 @@ pub(super) enum Done {
     },
     Attached {
         thread_id: ThreadId,
-        /// The context limit the thread was loaded with (D76).
         context_limit: Option<ContextLimit>,
         access: AccessLimit,
         npm_cache: NpmCache,
@@ -153,8 +149,6 @@ pub(super) enum Done {
         request: StartRequest,
         result: Result<Box<types::Turn>, RequestError>,
     },
-    /// The history read after an uncertain `turn/start` or `turn/steer`: the turn that took the
-    /// message, if any.
     DeliveryChecked {
         thread_id: ThreadId,
         message_id: MessageId,
@@ -191,9 +185,9 @@ pub(super) enum Done {
 }
 
 pub(super) struct Completion {
-    key: ServerKey,
-    generation: u64,
-    done: Done,
+    pub(super) key: ServerKey,
+    pub(super) generation: u64,
+    pub(super) done: Done,
 }
 
 impl Completion {
@@ -217,7 +211,7 @@ fn process_exited() -> ProviderError {
 }
 
 impl Done {
-    async fn discard_stale(self) {
+    pub(super) async fn discard_stale(self) {
         match self {
             Done::Connected {
                 result: Ok((codex, _)),
@@ -255,17 +249,12 @@ pub(crate) struct Actor {
     pub(super) servers: Servers,
     pub(super) frames: mpsc::Receiver<Frame>,
     pub(super) frame_sender: mpsc::Sender<Frame>,
-    /// Each model's own context window, as Codex reported it with no setting of Kratos's in force
-    /// (D76).
     pub(super) windows: HashMap<String, u64>,
-    /// The plan that pays for the running server's account (D24).
     pub(super) plan: Option<String>,
     pub(super) threads: HashMap<ThreadId, ThreadState>,
-    pub(super) requests: Requests,
     pub(super) reconcile: Vec<ThreadId>,
     pub(super) done: mpsc::UnboundedSender<Completion>,
     pub(super) completions: mpsc::UnboundedReceiver<Completion>,
-    /// Where usage-limit stops go: the scheduler owns continuation (D39).
     pub(super) limit_stops: mpsc::UnboundedSender<crate::usage::LimitStop>,
 }
 
@@ -315,7 +304,6 @@ impl Actor {
         let key = key.clone();
         let generation = self.servers.generation(&key);
         tokio::spawn(async move {
-            // The actor holds the receiver for as long as it runs.
             let _ = done.send(Completion {
                 key,
                 generation,
@@ -324,7 +312,7 @@ impl Actor {
         });
     }
 
-    // #lizard forgives: one arm per kind of completion, each a call.
+    // #lizard forgives
     async fn on_done(&mut self, key: ServerKey, done: Done) {
         match done {
             Done::Connected { result } => self.on_connected(key, result).await,
@@ -402,8 +390,6 @@ impl Actor {
         .await
     }
 
-    /// Runs `job` as one write to the thread's records. A write that fails stops Codex rather
-    /// than let it run unrecorded (L2), and the caller gets the error.
     pub(super) async fn write<T, F>(
         &mut self,
         thread_id: &ThreadId,

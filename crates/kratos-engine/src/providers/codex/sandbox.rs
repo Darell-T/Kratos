@@ -1,6 +1,3 @@
-//! No thread is exposed to Codex until its Windows sandbox is ready. The elevated implementation
-//! supports the denied read paths that protect Kratos's client credential; unelevated does not.
-
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -84,7 +81,6 @@ async fn wait_for_setup(
                     "Windows sandbox setup is still running",
                 );
             }
-            // No threads exist yet. Startup warnings cannot change the readiness result.
             Incoming::Notification(_) => {}
         }
     }
@@ -103,8 +99,6 @@ mod tests {
 
     #[test]
     fn the_app_server_starts_with_the_sandbox_that_setup_prepares() {
-        // Catches a launch argument that names another implementation, or spells the elevated
-        // one differently from the text Codex's config reads.
         assert_eq!(
             launch_arguments(),
             [

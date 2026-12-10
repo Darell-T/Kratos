@@ -1,7 +1,3 @@
-//! Security triggers decide which changes get a security review. A match selects review, and no
-//! match is not proof of safety. Ported from `teams-evidence.test.ts`, with Rust process, network,
-//! filesystem, and permission cases added.
-
 use kratos_teams::diff::{Diff, DiffFile};
 use kratos_teams::security_triggers::{
     DEFAULT_PATTERNS, LineProblem, MAX_HIT_LINE, MAX_HITS, Trigger, TriggerError, TriggerHit,
@@ -26,7 +22,6 @@ fn code_trigger(pattern: &str) -> Trigger {
 
 #[test]
 fn invalid_security_triggers_are_refused_when_the_task_started_fact_is_read() {
-    // Catches unchecked stored patterns surviving until the later security scan.
     let task = crate::support::Task::two().script(Default::default());
     for (kind, field, pattern) in [("path", "glob", "src/[a"), ("code", "pattern", "spawn(")] {
         let mut fact = serde_json::to_value(&task.log()[0].fact).unwrap();
@@ -41,7 +36,6 @@ fn invalid_security_triggers_are_refused_when_the_task_started_fact_is_read() {
 
 #[test]
 fn stored_security_triggers_keep_their_wire_shape_and_match_after_reading() {
-    // Catches compiled trigger state leaking into facts or changing stored regex whitespace.
     let task = crate::support::Task::two().script(Default::default());
     let mut fact = serde_json::to_value(&task.log()[0].fact).unwrap();
     let triggers = serde_json::json!([
@@ -215,8 +209,6 @@ fn a_star_stays_inside_one_folder_and_two_stars_cross_folders() {
     assert_eq!(hits("**/.env.*", "config/.env.local"), 1);
 }
 
-/// Each default code pattern, a line only it matches, and a neighbouring line it must leave alone.
-/// Removing a pattern, or weakening it, fails the row for it.
 const FIXTURES: [(usize, &str, &str); 14] = [
     (
         0,
@@ -465,8 +457,6 @@ fn long_benign_lines_and_disabled_triggers_still_select_no_review() {
 
 #[test]
 fn a_pattern_that_runs_out_of_budget_on_a_line_counts_as_a_hit_instead_of_hanging_or_failing() {
-    // The look-ahead inside the loop forces the backtracking engine, and the two ways to match `a`
-    // make it try every split of the line.
     let evil = code_trigger(r"^(?:(a|aa)(?!b))+$");
     let line = format!("{}b", "a".repeat(200));
 
@@ -477,7 +467,6 @@ fn a_pattern_that_runs_out_of_budget_on_a_line_counts_as_a_hit_instead_of_hangin
 
 #[test]
 fn a_trigger_that_cannot_compile_is_refused_at_construction_and_names_the_pattern() {
-    // Catches invalid programmatically created triggers bypassing fact deserialization.
     assert!(
         matches!(Trigger::code("spawn("), Err(TriggerError::Invalid { trigger, .. }) if trigger == "spawn(")
     );

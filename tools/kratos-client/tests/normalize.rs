@@ -16,8 +16,6 @@ fn run(workspace: &str, thread: &str, at: &str) -> Value {
 
 #[test]
 fn two_runs_compare_equal_and_a_swapped_id_still_differs() {
-    // Catches a normalizer that blanks every id, which would hide an engine that links a thread to
-    // the wrong workspace, and one that numbers ids by run instead of by first appearance.
     let first = run(
         "11111111-1111-4111-8111-111111111111",
         "22222222-2222-4222-8222-222222222222",
@@ -40,8 +38,6 @@ fn two_runs_compare_equal_and_a_swapped_id_still_differs() {
 
 #[test]
 fn leaves_other_text_alone() {
-    // Catches a normalizer that rewrites anything near the shape of an id or a time, such as a
-    // title.
     let text = json!({
         "title": "11111111-1111-4111-8111-11111111111",
         "other": "2030-01-01T00:00:01Z",

@@ -1,10 +1,3 @@
-//! The commands, as a table: adding a command is adding a row.
-//!
-//! Every command prints its answer as JSON lines on stdout. A reply prints as
-//! `{"status":201,"body":{…}}` even when the status is 4xx or 5xx, because lanes assert on
-//! refusals. The create commands send their arguments unchecked, so a lane can send blank or
-//! relative values.
-
 use std::str::FromStr;
 use std::thread;
 use std::time::Duration;
@@ -45,6 +38,7 @@ usage: kratos-client [--url <url>] [--normalize] <command>
   approve <approval-id> <decision>
   answer <question-id> <answers-json>
   schedule <continuation-id>
+  unschedule <continuation-id>
   usage
   claude-cli
   update-claude-cli
@@ -73,13 +67,10 @@ times out; claude-cli then shows the release installed.
 socket-send sends one message of exactly <bytes> bytes and reports whether the engine closed
 the socket.";
 
-/// `subscribe` gives up when the engine sends nothing for this long.
 const SUBSCRIBE_WAIT: Duration = Duration::from_secs(60);
-/// `socket-send` waits this long to learn whether the engine closes the socket.
 const SOCKET_SEND_WAIT: Duration = Duration::from_secs(2);
 
 pub(crate) enum Failure {
-    /// The command line is wrong. Nothing was sent.
     Usage(String),
     Client(ClientError),
     Bench(BenchError),
@@ -109,7 +100,7 @@ struct Command {
 }
 
 #[rustfmt::skip]
-const COMMANDS: [Command; 31] = [
+const COMMANDS: [Command; 32] = [
     Command { name: "health", positional: 0, options: &[], run: health },
     Command { name: "workspaces", positional: 0, options: &[], run: workspaces },
     Command { name: "create-workspace", positional: 2, options: &[], run: create_workspace },
@@ -138,6 +129,7 @@ const COMMANDS: [Command; 31] = [
     Command { name: "approve", positional: 2, options: &[], run: approve },
     Command { name: "answer", positional: 2, options: &[], run: answer },
     Command { name: "schedule", positional: 1, options: &[], run: schedule },
+    Command { name: "unschedule", positional: 1, options: &[], run: unschedule },
     Command { name: "usage", positional: 0, options: &[], run: usage_report },
     Command { name: "claude-cli", positional: 0, options: &[], run: claude_cli },
     Command { name: "update-claude-cli", positional: 0, options: &[], run: update_claude_cli },
@@ -177,7 +169,6 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), Failure> {
 #[derive(Default)]
 struct Args {
     positional: Vec<String>,
-    /// `--name value` pairs in the order given, so `--header` may repeat.
     options: Vec<(String, String)>,
     normalize: bool,
 }
@@ -323,7 +314,6 @@ fn post(session: &mut Session, args: &Args) -> Result<(), Failure> {
     session.post(&path, &json!({ "text": args.positional[1] }))
 }
 
-/// Text alone goes as `text`; with attachments, as `input` parts, the text first (D86).
 fn send(session: &mut Session, args: &Args) -> Result<(), Failure> {
     let path = routes::thread_messages(&thread_id(args));
     let text = &args.positional[1];
@@ -441,6 +431,13 @@ fn schedule(session: &mut Session, args: &Args) -> Result<(), Failure> {
     session.post(&path, &json!({}))
 }
 
+fn unschedule(session: &mut Session, args: &Args) -> Result<(), Failure> {
+    let path = routes::continuation_schedule(&ContinuationId::new(args.positional[0].clone()));
+    let reply = session.client.delete(&path)?;
+    session.print_reply(reply);
+    Ok(())
+}
+
 fn usage_report(session: &mut Session, _: &Args) -> Result<(), Failure> {
     session.get(routes::USAGE)
 }
@@ -528,8 +525,6 @@ fn socket_send(session: &mut Session, args: &Args) -> Result<(), Failure> {
         headers.push(split_header(header)?);
     }
     let mut socket = session.client.connect_events(&headers)?;
-    // The engine may close the socket before it has read the whole message, which fails the send.
-    // What the socket does next is the answer, so the send's own result is not.
     let _ = socket.send_text(padded_message(size)?);
     let line = match socket.next_incoming(SOCKET_SEND_WAIT) {
         Ok(Some(Incoming::Closed(code))) => json!({ "socket": "closed", "code": code }),
@@ -558,7 +553,6 @@ fn split_header(header: &str) -> Result<(&str, &str), Failure> {
     }
 }
 
-/// A JSON body of exactly `size` bytes, `{"text":"xxx…"}`, for probing the engine's body cap.
 fn filler_body(size: usize) -> Result<Vec<u8>, Failure> {
     const EMPTY: &str = r#"{"text":""}"#;
     let Some(padding) = size.checked_sub(EMPTY.len()) else {
@@ -567,8 +561,6 @@ fn filler_body(size: usize) -> Result<Vec<u8>, Failure> {
     Ok(format!(r#"{{"text":"{}"}}"#, "x".repeat(padding)).into_bytes())
 }
 
-/// An `unsubscribe` message padded with spaces to exactly `size` bytes. It stays valid JSON that
-/// the engine accepts and ignores, so only its size can get it refused.
 fn padded_message(size: usize) -> Result<String, Failure> {
     const MESSAGE: &str = r#"{"type":"unsubscribe","threadId":"padding"}"#;
     let Some(padding) = size.checked_sub(MESSAGE.len()) else {

@@ -1,13 +1,10 @@
-//! What a CLI sends: messages become thread events and live updates, and controls reach Kratos
-//! permission, question, hook, and MCP handlers.
-
 use std::time::Instant;
 
 use kratos_claude_client::{Assistant, Incoming, IterationTokens, StreamEvent, StreamMessage};
 use kratos_protocol::{LiveUpdate, ThreadEventBody, ThreadId, TurnId};
 
 use super::actor::{Actor, SessionEvent};
-use super::threads::ThreadState;
+use super::threads::{ProcessProgress, ThreadState};
 use super::{ends, wire};
 
 impl Actor {
@@ -22,7 +19,6 @@ impl Actor {
             .get(&thread_id)
             .is_some_and(|thread| thread.epoch == epoch && thread.open().is_some());
         if !current {
-            // A request dropped here is answered with an error, so the old CLI is not left waiting.
             return;
         }
         if let Some(open) = self
@@ -36,8 +32,9 @@ impl Actor {
             Incoming::Message(message) => self.on_message(&thread_id, message).await,
             Incoming::Control(control) => self.on_control(&thread_id, control).await,
             Incoming::Cancelled { id } => {
-                self.close_requests(&thread_id, Some(&id), "Claude no longer needs an answer")
-                    .await
+                let _ = self
+                    .close_requests(&thread_id, Some(&id), "Claude no longer needs an answer")
+                    .await;
             }
             Incoming::Oversized { bytes } => {
                 let why = format!("Claude sent a line of {bytes} bytes, more than Kratos reads");
@@ -54,22 +51,23 @@ impl Actor {
     async fn on_message(&mut self, thread_id: &ThreadId, message: StreamMessage) {
         match message {
             StreamMessage::Init(_) => {
-                self.mark_started(thread_id);
-                if self.threads[thread_id].pending.is_empty() {
+                self.note_turn_began(thread_id);
+                let nothing_in_flight = self.threads[thread_id]
+                    .open()
+                    .is_some_and(|open| !open.work.has_in_flight());
+                if nothing_in_flight {
                     self.start_background_turn(thread_id).await;
                 }
             }
 
             StreamMessage::Replay { uuid } => {
-                self.mark_started(thread_id);
+                self.note_turn_began(thread_id);
                 self.on_replay(thread_id, &uuid).await;
             }
             StreamMessage::Assistant(assistant) => self.on_assistant(thread_id, &assistant).await,
             StreamMessage::StreamEvent(stream) => self.on_stream(thread_id, &stream),
             StreamMessage::Result(result) => self.on_result(thread_id, result).await,
             StreamMessage::RateLimit(event) => self.on_rate_limit(thread_id, event).await,
-            // The CLI retries by itself and Kratos sends nothing for it, but the user sees why the
-            // turn is waiting.
             StreamMessage::ApiRetry(retry) => {
                 let status = retry
                     .error_status
@@ -88,25 +86,27 @@ impl Actor {
         }
     }
 
-    /// Claude has begun a turn, so a message it was sent is no longer certain to be unseen.
-    fn mark_started(&mut self, thread_id: &ThreadId) {
+    fn note_turn_began(&mut self, thread_id: &ThreadId) {
         if let Some(open) = self
             .threads
             .get_mut(thread_id)
             .and_then(|thread| thread.open_mut())
+            && open.progress == ProcessProgress::Fresh
         {
-            open.started = true;
+            open.progress = ProcessProgress::BeganTurn;
         }
     }
 
-    /// Saves each reply and tool call of a completed assistant message (D88).
     async fn on_assistant(&mut self, thread_id: &ThreadId, assistant: &Assistant) {
         let ids = assistant.user_message_uuids.as_deref().unwrap_or_default();
         let turn = self.assistant_turn(thread_id, ids).await;
-        if let Some(thread) = self.threads.get_mut(thread_id)
+        if let Some(turn) = self
+            .threads
+            .get_mut(thread_id)
+            .and_then(ThreadState::running_turn_mut)
             && let Some(model) = assistant.message["model"].as_str()
         {
-            thread.answering_model = Some(model.to_owned());
+            turn.answering_model = Some(model.to_owned());
         }
         let Some(turn_id) = turn else { return };
         let items = wire::assistant_items(assistant);
@@ -146,8 +146,6 @@ impl Actor {
         None
     }
 
-    /// Shows a reply as it is written, and the context each request fills as it starts and ends
-    /// (D76), to the clients following the thread.
     fn on_stream(&mut self, thread_id: &ThreadId, stream: &StreamEvent) {
         let Some((turn_id, window)) = self
             .threads
@@ -174,20 +172,15 @@ impl Actor {
         }
     }
 
-    /// Closes a CLI that wrote a line Kratos could not read. The line may have been a request the
-    /// CLI now waits on or the result that ends the turn, and with no turn deadline nothing else
-    /// would end the wait. The exit ends the turn, with `why` as its reason.
     async fn close_unread(&mut self, thread_id: &ThreadId, why: String) {
         self.provider_error(thread_id, why.clone()).await;
         self.close_session(thread_id, &why);
     }
 
-    /// Records trouble Claude's output caused in the running turn. Outside a turn it only logs.
     pub(super) async fn provider_error(&mut self, thread_id: &ThreadId, message: String) {
         self.append_provider_error(thread_id, message, false).await;
     }
 
-    /// Records a failed request that Claude retries by itself.
     async fn provider_retrying(&mut self, thread_id: &ThreadId, message: String) {
         self.append_provider_error(thread_id, message, true).await;
     }

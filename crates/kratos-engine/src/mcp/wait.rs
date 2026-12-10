@@ -1,6 +1,3 @@
-//! `wait_for_turn`'s wait: from a thread's details, then its events, until the thread needs
-//! nothing from the waiting agent's turn to go on.
-
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -13,7 +10,6 @@ use serde::Serialize;
 
 use super::Call;
 
-/// How often a wait checks whether Codex cancelled the call.
 const CANCEL_CHECK: Duration = Duration::from_secs(1);
 
 #[derive(Serialize)]
@@ -40,7 +36,6 @@ pub(crate) enum WaitOutcome {
     },
 }
 
-/// Waits from `details` until the thread settles, Codex cancels the call, or `timeout` passes.
 pub(super) fn wait(
     call: &Call,
     thread_id: ThreadId,
@@ -138,7 +133,7 @@ mod tests {
             "place": { "kind": "projectFolder" },
             "settings": { "model": null, "permission": "askMe", "planMode": false,
                           "contextLimitTokens": null },
-            "runningTurn": "turn", "paused": null, "queue": [], "approvals": [],
+            "runningTurn": "turn", "paused": null, "queue": [], "drafts": [], "approvals": [],
             "questions": [], "lastSeq": 10
         }))
         .unwrap()

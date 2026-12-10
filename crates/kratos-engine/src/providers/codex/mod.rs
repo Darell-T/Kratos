@@ -1,5 +1,3 @@
-//! Each thread has its own Codex process. An uncertain delivery waits for history or an explicit user decision.
-
 mod account;
 mod actor;
 mod approvals;
@@ -41,44 +39,26 @@ use crate::usage::{LimitStop, UsageTracker};
 pub use profiles::ProtectedFolders;
 pub(crate) use profiles::{resolve_destination, sandbox_may_write};
 
-/// How the provider starts Codex and how long it waits on it.
 #[derive(Clone, Debug)]
 pub struct CodexSettings {
-    /// The Codex binary, `codex.exe` on Windows, never the npm shim (D2).
     pub program: PathBuf,
-    /// Arguments placed before Kratos's own, such as a test's `-c` model provider settings.
     pub extra_args: Vec<std::ffi::OsString>,
-    /// Variables set for the app-server, such as `CODEX_HOME` in tests.
     pub env_set: Vec<(std::ffi::OsString, std::ffi::OsString)>,
-    /// The app-server's own working folder, empty and Kratos's, so a legacy policy that makes the
-    /// server's folder writable exposes nothing.
     pub server_folder: PathBuf,
     pub protected: ProtectedFolders,
     pub stop_timeout: Duration,
-    /// The deadline of an ordinary request to Codex.
     pub request_timeout: Duration,
     pub platform: DangerousCommandPlatform,
     pub mcp: Option<McpServer>,
 }
 
-/// The handle to the Codex actor. Clones share it.
 #[derive(Clone)]
 pub struct CodexProvider {
     commands: mpsc::Sender<actor::Command>,
 }
 
-/// Commands that may wait for the actor. A burst of requests waits for room instead of growing
-/// without bound.
 const QUEUED_COMMANDS: usize = 64;
 
-/// Starts the actor. It first settles what an earlier engine left unfinished (L1): turns shown
-/// running end as interrupted, messages being sent become uncertain, and waiting approvals and
-/// questions close. Codex itself starts only when a thread needs it (L5), or in the background to
-/// let its history settle a message whose delivery the restart left uncertain.
-///
-/// Every turn that stops at a usage limit goes to the scheduler through `limit_stops`. The channel
-/// is unbounded so the actor never waits on the scheduler, which waits on the actor. A turn stops
-/// at a limit at most once, so it holds at most one entry per turn.
 pub async fn start(
     settings: CodexSettings,
     hub: Hub,
@@ -106,8 +86,6 @@ impl CodexProvider {
         result.await.map_err(|_| ProviderError::Stopped)?
     }
 
-    /// Queues a message, then starts it when the thread is free (D85). A message id the client
-    /// already sent returns that message.
     pub async fn send(
         &self,
         thread_id: ThreadId,
@@ -125,7 +103,6 @@ impl CodexProvider {
         .await
     }
 
-    /// Adds a queued message to the running turn instead of waiting for it to end.
     pub async fn steer(
         &self,
         thread_id: ThreadId,
@@ -139,7 +116,6 @@ impl CodexProvider {
         .await
     }
 
-    /// Removes a queued or failed message.
     pub async fn remove(
         &self,
         thread_id: ThreadId,
@@ -153,7 +129,6 @@ impl CodexProvider {
         .await
     }
 
-    /// Queues a message Codex refused before acting on it again.
     pub async fn retry(
         &self,
         thread_id: ThreadId,
@@ -167,35 +142,31 @@ impl CodexProvider {
         .await
     }
 
-    /// Settles a message whose delivery is uncertain: accepted when Codex's history has it,
-    /// cancelled when it does not. Never sends it again (D11).
     pub async fn discard(
         &self,
         thread_id: ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
-        self.ask(|reply| actor::Command::Discard {
-            thread_id,
-            message_id,
-            reply,
+        self.ask(|reply| {
+            actor::Command::Deferrable(actor::DeferrableCommand::Discard {
+                thread_id,
+                message_id,
+                reply,
+            })
         })
         .await
     }
 
-    /// Stops the running turn. Returns once Codex accepted the stop; the turn's end arrives as an
-    /// event.
     pub async fn stop(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
         self.ask(|reply| actor::Command::Stop { thread_id, reply })
             .await
     }
 
-    /// Lets a paused queue run again. Refused while a message failed or its delivery is uncertain.
     pub async fn resume(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
         self.ask(|reply| actor::Command::Resume { thread_id, reply })
             .await
     }
 
-    /// Replaces the thread's settings from its next turn (D87).
     pub async fn set_settings(
         &self,
         thread_id: ThreadId,
@@ -209,8 +180,6 @@ impl CodexProvider {
         .await
     }
 
-    /// Refuses settings a new thread could not run with, by the checks [`Self::set_settings`]
-    /// applies.
     pub(crate) async fn check_settings(
         &self,
         settings: ThreadSettings,
@@ -219,26 +188,21 @@ impl CodexProvider {
             .await
     }
 
-    /// The current or last turn's access, or the settings before the first turn starts.
     pub async fn access(&self, thread_id: ThreadId) -> Result<AccessLimit, ProviderError> {
         self.ask(|reply| actor::Command::Access { thread_id, reply })
             .await
     }
 
-    /// Whether the thread still runs a background command, which outlives its turns.
     pub async fn runs_background_work(&self, thread_id: ThreadId) -> Result<bool, ProviderError> {
         self.ask(|reply| actor::Command::RunsBackgroundWork { thread_id, reply })
             .await
     }
 
-    /// Ends an archived thread's process. Returns once it exited.
     pub async fn close_archived(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
         self.ask(|reply| actor::Command::Close { thread_id, reply })
             .await
     }
 
-    /// Records the first decision on an approval and sends it to Codex. A later decision gets the
-    /// recorded outcome (D83).
     pub async fn decide(
         &self,
         approval_id: ApprovalId,
@@ -267,37 +231,37 @@ impl CodexProvider {
         .await
     }
 
-    /// The skills Codex reports for the thread's folder (D97, L11).
     pub async fn skills(&self, thread_id: ThreadId) -> Result<Vec<Skill>, ProviderError> {
-        self.ask(|reply| actor::Command::Skills { thread_id, reply })
-            .await
+        self.ask(|reply| {
+            actor::Command::Deferrable(actor::DeferrableCommand::Skills { thread_id, reply })
+        })
+        .await
     }
 
-    /// Runs `command` in the thread's folder inside the sandbox of the thread's permission, through
-    /// Codex's command runner. Used where Kratos itself, not an agent, runs a command (R4, R8).
     pub async fn run_command(
         &self,
         thread_id: ThreadId,
         command: Vec<String>,
         timeout: Duration,
     ) -> Result<CommandResult, ProviderError> {
-        self.ask(|reply| actor::Command::Run {
-            thread_id,
-            command,
-            timeout,
-            reply,
+        self.ask(|reply| {
+            actor::Command::Deferrable(actor::DeferrableCommand::Run {
+                thread_id,
+                command,
+                timeout,
+                reply,
+            })
         })
         .await
     }
 
-    /// Asks Codex for the account's usage now, for the scheduler (D38).
     pub async fn refresh_usage(&self) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::RefreshUsage { reply })
-            .await
+        self.ask(|reply| {
+            actor::Command::Deferrable(actor::DeferrableCommand::RefreshUsage { reply })
+        })
+        .await
     }
 
-    /// Queues a continuation's message ahead of the thread's waiting messages and lets the queue
-    /// run (D39). Called by the usage scheduler only.
     pub(crate) async fn continue_thread(
         &self,
         thread_id: ThreadId,
@@ -311,7 +275,6 @@ impl CodexProvider {
         .await
     }
 
-    /// Closes Codex and ends the actor. Waiting requests close.
     pub async fn shutdown(&self) {
         let (reply, done) = oneshot::channel();
         if self

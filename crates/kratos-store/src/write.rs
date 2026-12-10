@@ -5,13 +5,6 @@ use crate::columns::{timestamp_now, to_column};
 use crate::events::last_seq_of;
 use crate::{Store, StoreError};
 
-/// One `BEGIN IMMEDIATE` transaction over one thread's records: its events, queue, approvals,
-/// questions, continuations, and the thread's own state. Nothing it writes is visible until
-/// [`ThreadWrite::commit`], and dropping it rolls everything back, so a step that fails halfway
-/// leaves no event without the change it reports, and no change without its event.
-///
-/// Every event of one write shares one `at`, read with the write lock held, so `at` never goes
-/// backwards along a thread's log.
 pub struct ThreadWrite<'a> {
     pub(crate) transaction: Transaction<'a>,
     thread_id: ThreadId,
@@ -21,10 +14,6 @@ pub struct ThreadWrite<'a> {
 }
 
 impl Store {
-    /// Begins a write to `thread_id`'s records. `Err(UnknownThread)` when no thread has this id.
-    ///
-    /// The engine calls this only through its hub, which wakes the thread's followers once the
-    /// write commits.
     pub fn write_thread(&mut self, thread_id: &ThreadId) -> Result<ThreadWrite<'_>, StoreError> {
         let transaction = self
             .connection
@@ -73,8 +62,6 @@ impl ThreadWrite<'_> {
         Ok(self.appended.last().expect("an event was just appended"))
     }
 
-    /// Commits, synced to disk before this returns, and hands back the events the write appended.
-    /// When it appended any, the thread's `updated_at` becomes their `at`.
     pub fn commit(self) -> Result<Vec<ThreadEvent>, StoreError> {
         if !self.appended.is_empty() {
             self.transaction.execute(

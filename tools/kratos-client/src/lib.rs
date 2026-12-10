@@ -1,7 +1,3 @@
-//! The measuring and comparing tools behind the `kratos-client` command: the turn latency
-//! benchmark and the output normalizer. The engine's tests run the benchmark too. The engine
-//! itself never links this crate, because the turn benchmark steers `fake-codex`.
-
 mod bench;
 mod bench_turns;
 mod normalize;
@@ -20,7 +16,6 @@ pub enum BenchError {
     Failed(String),
 }
 
-/// A local failure, such as an unreadable control file, reads as the client's I/O error did.
 impl From<std::io::Error> for BenchError {
     fn from(error: std::io::Error) -> BenchError {
         BenchError::Client(ClientError::Io(error))

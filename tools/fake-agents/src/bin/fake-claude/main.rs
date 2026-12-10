@@ -1,6 +1,5 @@
 mod scripted;
 
-/// Answers a release command and returns true, or returns false for a session.
 fn release(command: &str) -> bool {
     let file = std::env::var_os("FAKE_CLAUDE_RELEASE");
     let installed = file
@@ -46,8 +45,6 @@ fn release(command: &str) -> bool {
     true
 }
 
-/// A scripted session from `FAKE_CLAUDE_LOG` that is still running. Its files are in use, so the
-/// fake's updater refuses, as Windows refuses to replace a running program.
 fn live_session() -> Option<u32> {
     let log = std::fs::read_to_string(std::env::var_os("FAKE_CLAUDE_LOG")?).ok()?;
     log.lines()
@@ -275,8 +272,6 @@ impl Fake {
     }
 }
 
-/// The initialize answer the default recording holds: a Claude Pro login, no email. The command
-/// list is the fake's own, so a test can tell a built-in from a defined command and see aliases.
 fn initialize_response() -> Value {
     let row = DEFAULT_RECORDING
         .lines()
@@ -298,10 +293,6 @@ fn initialize_response() -> Value {
     response
 }
 
-/// A `get_usage` answer in the shape the CLI measured: a whole percent and an ISO 8601 reset with
-/// microseconds and an offset, beside null keys the crate ignores. `window` fields `fiveHour` and
-/// `sevenDay` hold `{ utilization, resetsAt }` or null; `subscriptionType` and `available` override
-/// the plan and whether plan limits apply.
 fn usage_answer(window: &Value) -> Value {
     let pick = |key: &str, default: Value| {
         window.get(key).map_or(default.clone(), |given| {
@@ -330,7 +321,6 @@ fn usage_answer(window: &Value) -> Value {
     })
 }
 
-/// Models a CLI that finishes its own shutdown after stdout closes: it flushes a marker, then exits.
 fn close_stdout_then_exit(request: &Value) -> ! {
     close_stdout();
     std::thread::sleep(std::time::Duration::from_millis(
@@ -350,7 +340,6 @@ fn close_stdout_then_exit(request: &Value) -> ! {
 fn close_stdout() {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     let handle = std::io::stdout().as_raw_handle();
-    // SAFETY: this process owns its inherited stdout handle and never writes to it afterwards.
     drop(unsafe { OwnedHandle::from_raw_handle(handle) });
 }
 
@@ -361,7 +350,6 @@ fn close_stdout() {
 )]
 fn close_stdout() {
     use std::os::fd::{FromRawFd, OwnedFd};
-    // SAFETY: descriptor 1 is this process's inherited stdout, and nothing writes to it afterwards.
     drop(unsafe { OwnedFd::from_raw_fd(1) });
 }
 

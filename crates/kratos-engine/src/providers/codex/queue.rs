@@ -1,8 +1,3 @@
-//! A thread's queue of messages: sending, removing, retrying, and discarding them, settling
-//! uncertain ones from Codex's history, resuming a paused queue, and continuing after a usage limit
-//! (D11, D39, D85). What holds or pauses the queue is written inside the write of the step that
-//! needs it.
-
 use kratos_codex_client::{RequestError, types};
 use kratos_protocol::{
     ContinuationId, Message, MessageId, MessageInput, MessageOrigin, MessageStatus, PauseReason,
@@ -10,13 +5,13 @@ use kratos_protocol::{
 };
 use kratos_store::{Enqueued, QueuePlace};
 
-use super::actor::{Actor, Command, Done, Reply};
+use super::actor::{Actor, DeferrableCommand, Done, Reply};
 use super::servers::ServerKey;
-use super::threads::{Link, Turn};
+use super::threads::ThreadLink;
 use super::turns::read_history;
 use super::{Continued, MAX_PENDING_MESSAGES, ProviderError, Sent, wire};
 use crate::providers::queue::{
-    continuation_write, pause_if_waiting, resume_queue, resume_when_settled,
+    continuation_write, pause_if_waiting, resume_queue, resume_when_settled, send_again,
 };
 
 impl Actor {
@@ -55,10 +50,10 @@ impl Actor {
         let message = self.message(thread_id, &message_id).await?;
         if !matches!(
             message.status,
-            MessageStatus::Queued | MessageStatus::Failed { .. }
+            MessageStatus::Queued | MessageStatus::Draft | MessageStatus::Failed { .. }
         ) {
             return Err(ProviderError::Conflict(
-                "Only a queued or failed message can be removed".into(),
+                "Only a queued, draft, or failed message can be removed".into(),
             ));
         }
         self.write(thread_id, move |write| {
@@ -76,21 +71,20 @@ impl Actor {
     ) -> Result<Message, ProviderError> {
         self.load(thread_id).await?;
         let message = self.message(thread_id, &message_id).await?;
-        if !matches!(message.status, MessageStatus::Failed { .. }) {
+        if !matches!(
+            message.status,
+            MessageStatus::Draft | MessageStatus::Failed { .. }
+        ) {
             return Err(ProviderError::Conflict(
-                "Only a message Codex refused before acting on it can be sent again".into(),
+                "Only a draft or a message Codex refused before acting on it can be sent again"
+                    .into(),
             ));
         }
-        self.write(thread_id, move |write| {
-            let queued = write.set_message_status(&message_id, MessageStatus::Queued)?;
-            resume_when_settled(write)?;
-            Ok(queued)
-        })
-        .await
+        self.write(thread_id, move |write| send_again(write, &message))
+            .await?
+            .map_err(ProviderError::Conflict)
     }
 
-    /// Settles an uncertain message from Codex's history. Needs the thread loaded and idle, so the
-    /// history is complete.
     pub(super) async fn discard(
         &mut self,
         thread_id: ThreadId,
@@ -101,18 +95,20 @@ impl Actor {
         let native_id = match ready {
             Ok(Some(native_id)) => native_id,
             Ok(None) => {
-                // This runs again once Codex has loaded the thread, or once Codex has started.
-                let thread = self.threads.get_mut(&thread_id).expect("loaded above");
-                if matches!(thread.link, Link::Attaching) {
-                    thread.discards.push((message_id, reply));
+                if let Some(ThreadLink::Attaching { discards }) = self
+                    .threads
+                    .get_mut(&thread_id)
+                    .map(|thread| &mut thread.link)
+                {
+                    discards.push((message_id, reply));
                 } else {
                     let key = ServerKey::Thread(thread_id.clone());
-                    let deferred = Command::Discard {
+                    let command = DeferrableCommand::Discard {
                         thread_id,
                         message_id,
                         reply,
                     };
-                    self.servers.slot(&key).deferred.push(deferred);
+                    self.servers.defer(&key, command);
                 }
                 return;
             }
@@ -122,11 +118,12 @@ impl Actor {
             }
         };
         let key = ServerKey::Thread(thread_id.clone());
-        let codex = self
-            .servers
-            .codex(&key)
-            .expect("an attached thread's server is up");
-        let pending_request = self.servers.request_guard(&key);
+        let Some((codex, pending_request)) = self.servers.codex_for_request(&key) else {
+            let _ = reply.send(Err(ProviderError::Unavailable(
+                "Codex is not running".into(),
+            )));
+            return;
+        };
         self.spawn(&key, async move {
             let _guard = pending_request;
             let result = read_history(&codex, &native_id).await.map(Box::new);
@@ -151,8 +148,7 @@ impl Actor {
                 "Only a message whose delivery is uncertain can be discarded".into(),
             ));
         }
-        let thread = &self.threads[thread_id];
-        if !matches!(thread.turn, Turn::Idle) || !thread.steering.is_empty() {
+        if self.threads[thread_id].is_busy() {
             return Err(ProviderError::Conflict(
                 "Stop the turn before discarding a message".into(),
             ));
@@ -197,7 +193,6 @@ impl Actor {
     ) {
         let settled = self
             .write(thread_id, move |write| {
-                // Discarding prevents a replay; it cannot undo work Codex may have done.
                 let status = match found {
                     Some(turn_id) => MessageStatus::Accepted { turn_id },
                     None => MessageStatus::Cancelled,
@@ -211,14 +206,12 @@ impl Actor {
         self.dispatch(thread_id).await;
     }
 
-    /// Lets a paused queue run again. See [`resume_queue`].
     pub(super) async fn resume(&mut self, thread_id: &ThreadId) -> Result<(), ProviderError> {
         self.load(thread_id).await?;
         let resumed = self.write(thread_id, resume_queue).await?;
         resumed.map_err(ProviderError::Conflict)
     }
 
-    /// Queues the continuation's message and lets the queue run. See [`continuation_write`].
     pub(super) async fn continue_thread(
         &mut self,
         thread_id: &ThreadId,
@@ -241,7 +234,6 @@ impl Actor {
             .ok_or_else(|| ProviderError::UnknownMessage(message_id.clone()))
     }
 
-    /// Pauses waiting work while keeping any existing pause and its continuation.
     pub(super) async fn pause_unavailable_if_waiting(
         &mut self,
         thread_id: &ThreadId,
@@ -249,7 +241,7 @@ impl Actor {
     ) {
         let _ = self
             .write(thread_id, move |write| {
-                if write.provider_thread()?.paused.is_none() {
+                if write.provider_thread()?.lifecycle.pause_reason().is_none() {
                     pause_if_waiting(write, PauseReason::Unavailable { error })?;
                 }
                 Ok(())

@@ -1,7 +1,3 @@
-//! A clock the tests move by hand, so a limit that resets in hours is reached without waiting. It
-//! is the clock of `tests/codex/usage/scheduler.rs`, copied because each test binary has its own
-//! harness.
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,7 +8,6 @@ use tokio::sync::watch;
 
 use crate::harness::WAIT;
 
-/// When the spent window resets, in seconds since the epoch: 2100-01-01.
 pub const RESET: u64 = 4_102_444_800;
 pub const MINUTE: u64 = 60;
 pub const HOUR: u64 = 3_600;
@@ -21,7 +16,6 @@ pub fn at(seconds: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
 }
 
-/// A clock that moves only when the test moves it, and remembers every wake-up asked of it.
 pub struct ManualClock {
     now: watch::Sender<SystemTime>,
     asked: Mutex<Vec<SystemTime>>,

@@ -1,21 +1,3 @@
-//! A fake `codex app-server`: JSON-RPC over stdio, one JSON object per line.
-//!
-//! It answers the protocol requests Kratos sends from a small in-memory model of Codex's threads,
-//! and it holds turn requests until a test settles them, so a test decides when and how each turn
-//! starts. Tests steer it with `test/*` requests. A reply to a request the fake sent the client is
-//! reported back as `test/answered` and `test/answeredWithId` notifications.
-//!
-//! Flags: `--hang-initialize` never answers `initialize`; `--bad-initialize` answers it with `{}`;
-//! `--fail-resume` answers every `thread/resume` with an error; `--sleep` makes the process sleep
-//! for an hour, for `test/spawnChild`; `--exit-delay-ms <n>` waits `n` milliseconds after its
-//! input closes before it exits, as a Codex that cleans up does; `--control-file <path>` also
-//! takes `test/*` requests on a localhost TCP port, written to `<path>`, for a test whose client
-//! under test owns stdio; `--state-file <path>` starts with the `threads` and `rateLimits` of the
-//! JSON object in `<path>`, as a Codex restarted on an existing history does. The variables
-//! `FAKE_CODEX_EXIT_DELAY_MS`, `FAKE_CODEX_CONTROL_FILE`, and `FAKE_CODEX_STATE_FILE` stand in for
-//! those three flags when the fake is started by an engine, which passes its own variables on but
-//! not its own flags.
-
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -86,8 +68,6 @@ fn flag_or_variable(arguments: &[String], flag: &str, variable: &str) -> Option<
         })
 }
 
-/// Takes `test/*` requests on a localhost port and answers each on its own connection. What they
-/// make the fake send its client still goes to stdout.
 fn serve_control(fake: Arc<Mutex<Fake>>, path: &str) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a localhost port is free");
     let port = listener.local_addr().expect("the port is known").port();
@@ -128,7 +108,6 @@ fn lock(fake: &Mutex<Fake>) -> std::sync::MutexGuard<'_, Fake> {
     fake.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A message the fake sends: to its client on stdout, or as the answer to whoever asked.
 enum Out {
     Client(Value),
     Caller(Value),
@@ -155,6 +134,10 @@ impl InitializeMode {
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is a separate test switch or fact a test can combine freely"
+)]
 struct Fake {
     turn_observer: Option<TcpStream>,
     initialize: InitializeMode,
@@ -162,13 +145,10 @@ struct Fake {
     closing_on_resume: bool,
     fail_next_fork: bool,
     initialized: bool,
-    /// Every held request, in arrival order, for `test/turnRequests`.
     held_log: Vec<Value>,
-    /// Requests not yet settled, in arrival order.
     held: Vec<Held>,
     background_terminals: Vec<Value>,
     background_terminal_lists: u64,
-    /// Every `thread/start`, `thread/resume`, and `thread/unsubscribe`, for `test/threadRequests`.
     thread_log: Vec<Value>,
     threads: BTreeMap<String, Value>,
     threads_started: u32,
@@ -178,11 +158,8 @@ struct Fake {
     sandbox_setup: Value,
     sandbox_log: Vec<Value>,
     pending_sandbox_mode: Option<Value>,
-    /// Every answer the client gave to a request the fake sent, for `test/answers`.
     answers: Vec<Value>,
-    /// What handling the current message sends, in order.
     outbox: Vec<Out>,
-    /// The file holding the control port, which `test/exit` removes so no reader finds a dead one.
     control_file: Option<PathBuf>,
 }
 
@@ -193,7 +170,6 @@ struct Held {
     received_at: String,
 }
 
-/// Requests the fake keeps until `test/settleTurn` answers them.
 const HELD_METHODS: [&str; 4] = ["turn/start", "turn/steer", "turn/interrupt", "command/exec"];
 
 impl Fake {
@@ -207,7 +183,6 @@ impl Fake {
         std::mem::take(&mut self.outbox)
     }
 
-    /// Answers the request being handled, to whoever sent it.
     fn reply(&mut self, id: &Value, result: Value) {
         self.outbox
             .push(Out::Caller(json!({ "id": id, "result": result })));
@@ -223,7 +198,6 @@ impl Fake {
         self.outbox.push(Out::Client(message));
     }
 
-    /// The client answered a request the fake sent it.
     fn answered(&mut self, message: &Value) {
         let (result, error) = (&message["result"], &message["error"]);
         self.send(json!({ "method": "test/answered", "params": answer(result, error) }));
@@ -233,7 +207,7 @@ impl Fake {
         self.send(json!({ "method": "test/answeredWithId", "params": with_id }));
     }
 
-    // #lizard forgives: one arm for each protocol method the fake answers, each a line or two.
+    // #lizard forgives
     fn request(&mut self, id: Value, method: &str, params: &Value) {
         if method.starts_with("test/") {
             return self.control(&id, method, params);
@@ -433,13 +407,19 @@ impl Fake {
         self.reply(id, pages.get(page).cloned().unwrap_or(Value::Null));
     }
 
+    // #lizard forgives
     fn control(&mut self, id: &Value, method: &str, params: &Value) {
         match method {
             "test/observeTurns" => {
-                let port =
-                    u16::try_from(params["port"].as_u64().expect("an observer port")).unwrap();
-                let observer = TcpStream::connect(("127.0.0.1", port)).unwrap();
-                observer.set_nodelay(true).unwrap();
+                let port = params["port"]
+                    .as_u64()
+                    .and_then(|port| u16::try_from(port).ok())
+                    .expect("the observer port is a TCP port number");
+                let observer = TcpStream::connect(("127.0.0.1", port))
+                    .expect("the turn observer is listening");
+                observer
+                    .set_nodelay(true)
+                    .expect("the observer socket accepts nodelay");
                 self.turn_observer = Some(observer);
                 self.reply(id, json!({}));
             }
@@ -542,7 +522,6 @@ impl Fake {
             }
             "test/spawnChild" => self.reply(id, json!(spawn_sleeper())),
             "test/exit" => self.exit(params["code"].as_i64().unwrap_or(0) as i32),
-            // Never answers, so the client has a request in flight when the process goes away.
             "test/hang" => {}
             method => self.fail(id, -32601, &format!("Method not found: {method}")),
         }
@@ -575,7 +554,6 @@ impl Fake {
         }));
     }
 
-    /// Answers the oldest held request with this method and thread, with `result` or with an error.
     fn settle(&mut self, id: &Value, params: &Value) {
         let method = params["method"].as_str().unwrap_or_default();
         let thread_id = &params["threadId"];
@@ -596,13 +574,10 @@ impl Fake {
                 json!({ "id": held.id, "result": params["result"].clone() })
             }
         };
-        // Answers a request the client sent earlier, such as a held turn/start.
         self.outbox.push(Out::Client(reply));
         self.reply(id, Value::Null);
     }
 
-    /// Records a started or steered message in the thread's history, as Codex does, so a later
-    /// `thread/read` finds it by its client id.
     fn remember_input(&mut self, held: &Held, result: &Value) {
         let thread_id = held.params["threadId"].as_str().unwrap_or_default();
         let Some(thread) = self.threads.get_mut(thread_id) else {
@@ -641,7 +616,6 @@ impl Fake {
         }
     }
 
-    /// Sends a notification. A `turn/completed` also finishes that turn in the thread's history.
     fn emit(&mut self, params: &Value) {
         if params["method"] == "turn/completed" {
             let completed = &params["params"]["turn"];
@@ -688,7 +662,6 @@ fn new_thread(thread_id: &str, cwd: Option<&str>) -> Value {
     })
 }
 
-/// The answer to `thread/start` and `thread/resume`, with every field Codex's schema requires.
 fn thread_reply(thread: &Value) -> Value {
     json!({
         "thread": thread,
@@ -718,8 +691,6 @@ fn plugins(params: &Value) -> Value {
     }] }] })
 }
 
-/// Starts a copy of this fake that sleeps, outside any wait, and returns its process id. The client
-/// must end it when it closes the fake, because the fake never does.
 #[allow(
     clippy::zombie_processes,
     reason = "the sleeper must outlive this call; the client under test ends it"
@@ -755,7 +726,6 @@ fn answer(result: &Value, error: &Value) -> Value {
 }
 
 fn send(message: &Value) {
-    // `test/noise` sends a bare string, which goes out as its text: a line that is not JSON.
     match message.as_str() {
         Some(text) => write_line(text),
         None => write_line(&message.to_string()),
@@ -764,7 +734,6 @@ fn send(message: &Value) {
 
 fn write_line(line: &str) {
     let mut stdout = std::io::stdout().lock();
-    // A closed stdout means the client is gone, and the fake exits when its stdin closes.
     let _ = writeln!(stdout, "{line}");
     let _ = stdout.flush();
 }
