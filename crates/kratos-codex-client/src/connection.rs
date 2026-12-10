@@ -36,7 +36,9 @@ pub struct Launch {
     pub max_line_bytes: usize,
 }
 
+const HISTORY_REPLY_CODEX_SENT_FOR_A_13_MB_SESSION: usize = 3_195_219;
 pub const MAX_LINE_BYTES: usize = 256 * 1024 * 1024;
+const _: () = assert!(MAX_LINE_BYTES > HISTORY_REPLY_CODEX_SENT_FOR_A_13_MB_SESSION);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
