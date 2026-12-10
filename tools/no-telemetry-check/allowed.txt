@@ -1,0 +1,5 @@
+# Outside hosts and other tools' sign-in file names that Kratos code may name, and why.
+# Format: host or file name: why Kratos needs it
+
+downloads.claude.ai: Claude Code's release feed, read to check for and install a Claude Code update the user asks for
+github.com: the sign-in page that the gh CLI's device flow prints, and the profile pictures on the pull request page

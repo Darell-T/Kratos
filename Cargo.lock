@@ -4005,6 +4005,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "no-telemetry-check"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+]
+
+[[package]]
 name = "no_std_io2"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

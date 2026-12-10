@@ -121,3 +121,6 @@ jobs:
       # tools/loose-state-check/allowed.txt does not list with a reason.
       - run: cargo run -p loose-state-check --locked
       - run: cargo run -p no-comments-check --locked
+      # Fails when Rust code names an outside address or another tool's sign-in file that
+      # tools/no-telemetry-check/allowed.txt does not list with a reason.
+      - run: cargo run -p no-telemetry-check --locked
