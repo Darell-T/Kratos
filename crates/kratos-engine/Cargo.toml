@@ -26,6 +26,12 @@ tokio = { workspace = true, features = ["io-util", "process", "time"] }
 tokio-stream = { workspace = true, features = ["sync"] }
 uuid = { workspace = true, features = ["v5"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+] }
+
 # Tests run the real kratos-engine binary as a child process.
 [dev-dependencies]
 fake-agents.workspace = true

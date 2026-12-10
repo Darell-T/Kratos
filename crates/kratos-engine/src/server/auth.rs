@@ -22,7 +22,7 @@ impl ClientToken {
         let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let partial = home.join(format!("{CLIENT_TOKEN_FILE}.partial"));
         let _ = std::fs::remove_file(&partial);
-        let mut file = private_file(&partial)?;
+        let mut file = super::private_file::create(&partial)?;
         file.write_all(token.as_bytes())?;
         file.sync_all()?;
         drop(file);
@@ -39,24 +39,6 @@ impl ClientToken {
                 .fold(0u8, |difference, (a, b)| difference | (a ^ b))
                 == 0
     }
-}
-
-#[cfg(unix)]
-fn private_file(path: &Path) -> io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn private_file(path: &Path) -> io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
 }
 
 pub(super) async fn require_client_token(
