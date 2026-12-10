@@ -343,7 +343,7 @@ fn rejects_a_workspace_path_that_is_a_file() {
 #[cfg(windows)]
 #[test]
 fn a_folder_named_without_its_drive_is_refused_because_it_depends_on_the_current_drive() {
-    let home = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let engine = RunningEngine::start(home.path());
     let full = home.path().to_str().unwrap();
     let without_drive = &full[full.find('\\').unwrap()..];
