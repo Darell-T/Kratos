@@ -1,31 +1,19 @@
-//! Claude Code 2.1.322 can silently ignore malformed structured output schemas. Kratos checks new schemas before dispatch.
-
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// The requested shape of a final reply. A provider can finish without returning structured output.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ReportFormat(Map<String, Value>);
 
 impl ReportFormat {
-    /// Checks `schema` and wraps it.
-    ///
-    /// # Errors
-    /// Returns where and why the schema is not one the providers can follow: the root must be an
-    /// object schema, and each keyword below it the providers read must have its JSON Schema shape.
     pub fn new(schema: Map<String, Value>) -> Result<ReportFormat, ReportFormatError> {
         let format = Self(schema);
         format.validate()?;
         Ok(format)
     }
 
-    /// Checks whether this schema can be used for a new turn.
-    ///
-    /// # Errors
-    /// Returns the offending JSON pointer for an unsupported schema.
     pub fn validate(&self) -> Result<(), ReportFormatError> {
         if self.0.get("type").and_then(Value::as_str) != Some("object") {
             return Err(ReportFormatError::at(
@@ -55,10 +43,8 @@ impl From<ReportFormat> for Map<String, Value> {
     }
 }
 
-/// Why a report format was refused, and where in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReportFormatError {
-    /// A JSON pointer to the offending value, empty for the root.
     pub pointer: String,
     pub problem: &'static str,
 }

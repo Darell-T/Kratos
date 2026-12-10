@@ -1,6 +1,3 @@
-//! What Kratos asks Codex for itself: the skills in a thread's folder, and a command run in the
-//! thread's sandbox (D97, L11).
-
 use std::time::Duration;
 
 use kratos_protocol::{CommandResult, Permission, ThreadSettings};
@@ -10,7 +7,6 @@ use crate::harness::{Harness, Options};
 
 #[tokio::test]
 async fn skills_are_listed_for_the_thread_s_folder() {
-    // Catches skills read from the engine's folder instead of the thread's.
     let harness = Harness::start(Options::default()).await;
 
     let skills = harness
@@ -30,7 +26,6 @@ async fn skills_are_listed_for_the_thread_s_folder() {
 
 #[tokio::test]
 async fn a_command_runs_in_the_thread_s_folder_under_its_permission_s_sandbox() {
-    // Catches a command Kratos runs for itself escaping the sandbox the thread's permission sets.
     let mut harness = Harness::start(Options {
         settings: ThreadSettings {
             permission: Permission::ApproveForMe,
@@ -76,8 +71,6 @@ async fn a_command_runs_in_the_thread_s_folder_under_its_permission_s_sandbox() 
 
 #[tokio::test]
 async fn a_command_sets_the_sandbox_npm_cache_only_for_writable_sandboxes() {
-    // Catches `command/exec` handing `%TEMP%/kratos-npm-cache` to a Full access command, or
-    // failing to pass it to a sandboxed command after removing the process-wide override.
     let sandbox_cache = std::env::temp_dir()
         .join("kratos-npm-cache")
         .to_string_lossy()

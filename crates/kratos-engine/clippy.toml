@@ -3,3 +3,7 @@
 disallowed-methods = [
     { path = "kratos_store::Store::write_thread", reason = "write through Hub::write, which wakes the thread's followers" },
 ]
+
+# Clippy reads only the nearest clippy.toml, so these repeat the workspace limits in ../../clippy.toml.
+max-fn-params-bools = 1
+max-struct-bools = 1

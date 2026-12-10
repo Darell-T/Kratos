@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
@@ -8,26 +9,27 @@ use kratos_protocol::{ContextLimit, MessageStatus, Provider, RequiredText, Threa
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use super::actor::{Actor, Done, Frame, Opened};
+use super::actor::{Actor, Done, Frame, Opened, Reply};
+use super::approvals::WaitingRequests;
 use super::profiles::{NpmCache, Profile, temp_folder};
-use super::recovery::{self, EndReason, EndingTurn, Unfinished};
-use super::servers::{Server, ServerKey, TerminalCheck};
-use super::threads::{Link, ThreadState, Turn};
+use super::recovery::{self, EndReason, Unfinished};
+use super::servers::{CloseReason, RunningServer, ServerKey, ServerState};
+use super::threads::{AttachedThread, ThreadLink, ThreadState};
 use super::{CodexSettings, ProviderError, policy, wire};
 use crate::mcp::{self, McpServer};
 use crate::providers::queue;
 
 const FIRST_RETRY_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_RETRY_WAIT: Duration = Duration::from_secs(60);
-/// An exit sooner than this after the start counts as a failed start.
 const SETTLED_AFTER: Duration = Duration::from_secs(60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+type PendingStarts = HashMap<(ServerKey, u64), Vec<Reply<()>>>;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum StartError {
     #[error(transparent)]
     Connect(#[from] ConnectError),
-    /// The server started, but its sandbox is not ready, so it was closed.
     #[cfg(windows)]
     #[error("Codex did not complete the handshake: {0}")]
     Sandbox(#[source] super::sandbox::SandboxError),
@@ -37,7 +39,6 @@ pub(super) enum StartError {
 pub(super) struct Restarts {
     failures_in_a_row: u32,
     not_before: Option<Instant>,
-    started_at: Option<Instant>,
 }
 
 impl Restarts {
@@ -45,7 +46,6 @@ impl Restarts {
         self.may_start().is_err()
     }
 
-    /// `Err` with the wait left while the last failure's backoff runs.
     pub(super) fn may_start(&self) -> Result<(), Duration> {
         match self.not_before {
             Some(not_before) if Instant::now() < not_before => Err(not_before - Instant::now()),
@@ -53,11 +53,10 @@ impl Restarts {
         }
     }
 
-    fn started(&mut self) {
-        self.started_at = Some(Instant::now());
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
     }
 
-    /// A failed start, or an exit soon after one.
     fn failed(&mut self) {
         let wait = FIRST_RETRY_WAIT
             .saturating_mul(1 << self.failures_in_a_row.min(6))
@@ -66,11 +65,8 @@ impl Restarts {
         self.not_before = Some(Instant::now() + wait);
     }
 
-    fn exited(&mut self) {
-        let settled = self
-            .started_at
-            .is_some_and(|started| started.elapsed() >= SETTLED_AFTER);
-        if settled {
+    fn exited(&mut self, started_at: Instant) {
+        if started_at.elapsed() >= SETTLED_AFTER {
             self.failures_in_a_row = 0;
             self.not_before = None;
         } else {
@@ -79,7 +75,6 @@ impl Restarts {
     }
 }
 
-/// So a `wait_for_turn` answers `timedOut` itself before Codex gives up on the call.
 const MCP_TOOL_TIMEOUT_SECONDS: u64 = mcp::MAX_WAIT_SECONDS + 100;
 
 fn thread_config(
@@ -98,8 +93,6 @@ fn thread_config(
         kratos["tool_timeout_sec"] = json!(MCP_TOOL_TIMEOUT_SECONDS);
         config.insert("mcp_servers".to_owned(), json!({ "kratos": kratos }));
     }
-    // Always write `shell_environment_policy.set` so resuming a previously sandboxed thread under
-    // Full access clears Kratos's temp-folder override while keeping any user config.toml entries.
     let env_set = match npm_cache.path() {
         Some(path) => json!({ "npm_config_cache": path.to_string_lossy() }),
         None => json!({}),
@@ -121,7 +114,6 @@ pub(super) fn launch(settings: &CodexSettings) -> Launch {
         program: settings.program.clone(),
         args,
         cwd: settings.server_folder.clone(),
-        // Codex and the tools it runs get none of Kratos's own settings (L8).
         env_remove: std::env::vars_os()
             .map(|(name, _)| name)
             .filter(|name| is_kratos_variable(name))
@@ -138,8 +130,6 @@ pub(super) fn launch(settings: &CodexSettings) -> Launch {
     }
 }
 
-/// One of Kratos's own variables. Windows ignores the case of a variable's name, so `kratos_x`
-/// is read as `KRATOS_X` there; the check folds case on every system, as Claude's launch does.
 fn is_kratos_variable(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy()
         .to_ascii_uppercase()
@@ -152,26 +142,33 @@ impl Actor {
         key: ServerKey,
         result: Result<(Codex, mpsc::Receiver<Incoming>), StartError>,
     ) {
-        if let Some(waiters) = self.servers.take_closing_start(&key) {
-            self.finish_closing_start(&key, waiters, result);
+        if let Some(waiters) = self.servers.take_starting_then_archived(&key) {
+            self.finish_starting_then_archived(&key, waiters, result);
             return;
         }
+        let generation = self.servers.generation(&key);
+        let slot = self.servers.slot(&key);
+        let deferred = match std::mem::replace(&mut slot.server, ServerState::Down) {
+            ServerState::Starting { deferred } => deferred,
+            ServerState::Down
+            | ServerState::WaitingForRoom { .. }
+            | ServerState::StartingThenArchived { .. }
+            | ServerState::Up(_)
+            | ServerState::Closing { .. }
+            | ServerState::ClosingArchived { .. } => Vec::new(),
+        };
         match result {
             Ok((codex, incoming)) => {
-                let generation = self.servers.generation(&key);
-                let slot = self.servers.slot(&key);
-                slot.restarts.started();
-                slot.server = Server::Up(codex.clone());
-                let deferred = std::mem::take(&mut slot.deferred);
+                slot.server = ServerState::Up(RunningServer::new(codex.clone()));
                 tokio::spawn(forward(
                     key.clone(),
                     generation,
                     incoming,
                     self.frame_sender.clone(),
                 ));
-                self.read_account(&key, codex);
-                for deferred in deferred {
-                    self.on_command(deferred).await;
+                self.read_account(&key);
+                for command in deferred {
+                    self.on_deferrable(command).await;
                 }
                 self.reconcile_waiting().await;
                 if let ServerKey::Thread(thread_id) = &key {
@@ -179,12 +176,10 @@ impl Actor {
                 }
             }
             Err(error) => {
-                let slot = self.servers.slot(&key);
                 slot.restarts.failed();
-                slot.server = Server::Down;
                 let message = error.to_string();
-                for deferred in std::mem::take(&mut slot.deferred) {
-                    deferred.fail_deferred(ProviderError::Unavailable(message.clone()));
+                for command in deferred {
+                    command.fail(ProviderError::Unavailable(message.clone()));
                 }
                 if let ServerKey::Thread(thread_id) = &key {
                     self.pause_unavailable_if_waiting(thread_id, message).await;
@@ -194,17 +189,12 @@ impl Actor {
         }
     }
 
-    fn finish_closing_start(
+    fn finish_starting_then_archived(
         &mut self,
         key: &ServerKey,
-        waiters: Vec<super::actor::Reply<()>>,
+        waiters: Vec<Reply<()>>,
         result: Result<(Codex, mpsc::Receiver<Incoming>), StartError>,
     ) {
-        if let Some(slot) = self.servers.get_mut(key) {
-            for deferred in std::mem::take(&mut slot.deferred) {
-                deferred.fail_deferred(ProviderError::Conflict("The thread is archived".into()));
-            }
-        }
         self.servers.advance_generation(key);
         self.servers.forget_if_unused(key);
         self.admit_waiting();
@@ -218,8 +208,6 @@ impl Actor {
         });
     }
 
-    /// Loads the thread into the running app-server, resuming its Codex thread or starting one for
-    /// a thread that has none. Returns its Codex id once loaded; `None` while that is under way.
     pub(super) async fn attached(
         &mut self,
         thread_id: &ThreadId,
@@ -227,11 +215,14 @@ impl Actor {
     ) -> Result<Option<String>, ProviderError> {
         self.load(thread_id).await?;
         let key = ServerKey::Thread(thread_id.clone());
-        if self
-            .servers
-            .get(&key)
-            .is_some_and(|slot| matches!(slot.server, Server::Closing(_) | Server::ClosingStart(_)))
-        {
+        if self.servers.get(&key).is_some_and(|slot| {
+            matches!(
+                slot.server,
+                ServerState::Closing { .. }
+                    | ServerState::ClosingArchived { .. }
+                    | ServerState::StartingThenArchived { .. }
+            )
+        }) {
             return Ok(None);
         }
         let thread = self.threads.get(thread_id).expect("loaded above");
@@ -242,7 +233,7 @@ impl Actor {
             AttachAction::Wait => return Ok(None),
             AttachAction::Open { reload, access } => (reload, access),
         };
-        let Some(codex) = self.connection(&key)? else {
+        let Some((codex, _)) = self.connection(&key)? else {
             return Ok(None);
         };
         let native_id = self
@@ -254,7 +245,7 @@ impl Actor {
             .await?
             .native_id;
         let thread = self.threads.get_mut(thread_id).expect("loaded above");
-        thread.link = Link::Attaching;
+        thread.link = ThreadLink::attaching();
         let profile = Profile::for_settings(&effective).id().to_owned();
         let context_limit = effective.context_limit_tokens;
         let config = thread_config(
@@ -302,15 +293,16 @@ impl Actor {
         let Some(thread) = self.threads.get_mut(&thread_id) else {
             return;
         };
+        let discards = thread.link.take_discards();
         match result {
             Ok(opened) => {
-                thread.link = Link::Attached {
-                    native_id: opened.native_id.clone(),
-                    model: opened.model.clone(),
+                thread.link = ThreadLink::Attached(Box::new(AttachedThread::new(
+                    opened.native_id.clone(),
+                    opened.model.clone(),
                     context_limit,
                     access,
                     npm_cache,
-                };
+                )));
                 let recorded = if opened.is_new {
                     let plan = self.plan.clone();
                     let native_id = opened.native_id.clone();
@@ -321,11 +313,6 @@ impl Actor {
                 } else {
                     self.reconcile_history(&thread_id, &opened.turns).await
                 };
-                let discards = self
-                    .threads
-                    .get_mut(&thread_id)
-                    .map(|thread| std::mem::take(&mut thread.discards))
-                    .unwrap_or_default();
                 for (message_id, reply) in discards {
                     self.discard(thread_id.clone(), message_id, reply).await;
                 }
@@ -335,35 +322,36 @@ impl Actor {
             }
             Err(error) => {
                 let message = format!("Codex could not load the thread: {error}");
-                thread.link = Link::Detached;
+                thread.link = ThreadLink::Detached;
                 if error.is_missing_rollout() {
-                    for (message_id, reply) in std::mem::take(&mut thread.discards) {
+                    for (message_id, reply) in discards {
                         self.settle_discard(&thread_id, message_id, None, reply)
                             .await;
                     }
                 } else {
-                    fail_discards(thread, &message);
+                    fail_discards(discards, &message);
                 }
                 self.pause_unavailable_if_waiting(&thread_id, message).await;
             }
         }
     }
 
-    /// A fresh session keeps the history but drops approvals granted under wider access.
     pub(super) fn fork_for_access(
         &mut self,
         thread_id: &ThreadId,
         limit: Option<kratos_protocol::AccessLimit>,
     ) -> bool {
-        let thread = self.threads.get_mut(thread_id).expect("thread loaded");
-        let settings = thread.settings.limited_by(limit);
-        let Link::Attached {
-            native_id, access, ..
-        } = &thread.link
+        let key = ServerKey::Thread(thread_id.clone());
+        let (Some(codex), Some(thread)) =
+            (self.servers.codex(&key), self.threads.get_mut(thread_id))
         else {
-            unreachable!("the caller attached this thread");
+            return false;
         };
-        if !needs_access_fork(thread, &settings, *access) {
+        let settings = thread.settings.limited_by(limit);
+        let Some(attached) = thread.attached() else {
+            return false;
+        };
+        if !needs_access_fork(thread, &settings, attached.access) {
             return false;
         }
         let context_limit = settings.context_limit_tokens;
@@ -371,7 +359,7 @@ impl Actor {
         let profile = Profile::for_settings(&settings);
         let npm_cache = NpmCache::for_profile(profile);
         let mut params: types::ThreadForkParams = wire::required(json!({
-            "threadId": native_id, "ephemeral": false, "excludeTurns": true,
+            "threadId": attached.native_id, "ephemeral": false, "excludeTurns": true,
             "deferGoalContinuation": true,
         }));
         params.cwd = Some(thread.folder.clone());
@@ -386,13 +374,8 @@ impl Actor {
             thread_id,
             npm_cache,
         ));
-        let native_id = native_id.clone();
-        thread.link = Link::Attaching;
-        let key = ServerKey::Thread(thread_id.clone());
-        let codex = self
-            .servers
-            .codex(&key)
-            .expect("an attached thread's server is up");
+        let native_id = attached.native_id.clone();
+        thread.link = ThreadLink::attaching();
         let thread_id = thread_id.clone();
         self.spawn(&key, async move {
             let result = codex
@@ -424,8 +407,6 @@ impl Actor {
         true
     }
 
-    /// Loads each thread waiting on Codex's history, starting Codex when it is down. A thread
-    /// keeps its place while Codex starts; a start that fails leaves it for the user to settle.
     pub(super) async fn reconcile_waiting(&mut self) {
         for thread_id in std::mem::take(&mut self.reconcile) {
             let key = ServerKey::Thread(thread_id.clone());
@@ -433,7 +414,7 @@ impl Actor {
                 && (self
                     .servers
                     .get(&key)
-                    .is_some_and(|slot| matches!(slot.server, Server::Starting))
+                    .is_some_and(|slot| matches!(slot.server, ServerState::Starting { .. }))
                     || self.servers.waits(&key));
             if waits_for_codex {
                 self.reconcile.push(thread_id);
@@ -441,10 +422,6 @@ impl Actor {
         }
     }
 
-    /// Settles each message whose delivery was uncertain against Codex's history: a message the
-    /// history holds was accepted. One the history lacks stays uncertain for the user (D11). Once
-    /// nothing uncertain is left, the pause lifts, unless messages wait: the turn that took the
-    /// message ended with the Codex that ran it, so it counts as interrupted.
     pub(super) async fn reconcile_history(
         &mut self,
         thread_id: &ThreadId,
@@ -477,27 +454,24 @@ impl Actor {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
         };
-        thread.link = Link::Detached;
-        fail_discards(thread, &format!("Codex could not load the thread: {error}"));
-        let mut sending = std::mem::take(&mut thread.steering);
-        if let Turn::Starting { message_id, .. } = &thread.turn {
-            sending.insert(message_id.clone());
-        }
-        let mut unfinished = Unfinished {
-            sending: sending.into_iter().collect(),
-            requests: self.requests.close(thread_id, |_| true),
-            ..Unfinished::default()
+        let (sending, running_turn, mut requests) =
+            match std::mem::replace(&mut thread.link, ThreadLink::Detached) {
+                ThreadLink::Detached => (Vec::new(), None, WaitingRequests::default()),
+                ThreadLink::Attaching { discards } => {
+                    fail_discards(
+                        discards,
+                        &format!("Codex could not load the thread: {error}"),
+                    );
+                    (Vec::new(), None, WaitingRequests::default())
+                }
+                ThreadLink::Attached(attached) => attached.into_unsettled(),
+            };
+        requests.append(std::mem::take(&mut thread.requests_outside_turn));
+        let unfinished = Unfinished {
+            running_turn,
+            sending,
+            requests: requests.ids(),
         };
-        if let Some((turn_id, work)) = thread.turn.end_running() {
-            unfinished.running_turn = Some(EndingTurn {
-                id: turn_id,
-                stopped: work.stop_id.is_some(),
-                changes: work.changes.finish(),
-                context: work.context,
-            });
-        }
-        thread.file_items.clear();
-        self.end_start(thread_id);
         let reason = EndReason::Exited(error.to_owned());
         let _ = self
             .write(thread_id, move |write| {
@@ -508,46 +482,136 @@ impl Actor {
 
     pub(super) async fn on_exit(&mut self, key: ServerKey, exit: Exit) {
         self.servers.advance_generation(&key);
+        let place = self.servers.next_waiting_place();
         let slot = self.servers.slot(&key);
-        let ended = std::mem::replace(&mut slot.server, Server::Down);
-        slot.terminals = TerminalCheck::NotAsked;
-        if matches!(ended, Server::Closing(_)) {
-            slot.restarts = Restarts::default();
-        } else {
-            slot.restarts.exited();
-        }
-        if !slot.deferred.is_empty() {
-            self.servers.wait(&key);
+        let ended = std::mem::replace(&mut slot.server, ServerState::Down);
+        let archived = matches!(ended, ServerState::ClosingArchived { .. });
+        let deferred = match ended {
+            ServerState::Closing {
+                reason: CloseReason::Idle | CloseReason::StopTimeout,
+                deferred,
+                ..
+            } => {
+                slot.restarts.reset();
+                deferred
+            }
+            ServerState::ClosingArchived { .. } => {
+                slot.restarts.reset();
+                Vec::new()
+            }
+            ServerState::Closing {
+                reason: CloseReason::WriteFailed,
+                started_at,
+                deferred,
+                ..
+            } => {
+                slot.restarts.exited(started_at);
+                deferred
+            }
+            ServerState::Up(running) => {
+                slot.restarts.exited(running.started_at);
+                Vec::new()
+            }
+            ServerState::Starting { deferred } | ServerState::WaitingForRoom { deferred, .. } => {
+                slot.restarts.failed();
+                deferred
+            }
+            ServerState::Down | ServerState::StartingThenArchived { .. } => {
+                slot.restarts.failed();
+                Vec::new()
+            }
+        };
+        if !deferred.is_empty() {
+            slot.server = ServerState::WaitingForRoom { place, deferred };
         }
         if let ServerKey::Thread(thread_id) = &key {
             self.detach(thread_id, &exit.to_string()).await;
-            self.dispatch(thread_id).await;
+            if !archived {
+                self.dispatch(thread_id).await;
+            }
         }
         self.servers.forget_if_unused(&key);
         self.admit_waiting();
     }
 
     pub(super) async fn stop_server(&mut self, key: &ServerKey, reason: &str) {
-        if let Some(codex) = self.servers.codex(key) {
+        if let Some(codex) = self.servers.begin_close(key, CloseReason::WriteFailed) {
             eprintln!("closing Codex for {key:?}: {reason}");
             tokio::spawn(async move { codex.close().await });
         }
     }
 
     pub(super) async fn close_all(&mut self) {
-        let closes = self.servers.keys().into_iter().filter_map(|key| {
-            match &self.servers.get(&key)?.server {
-                Server::Up(codex) | Server::Closing(codex) => {
-                    let codex = codex.clone();
-                    Some(async move { codex.close().await })
-                }
-                Server::Down | Server::Starting | Server::ClosingStart(_) => None,
-            }
-        });
-        futures_util::future::join_all(closes).await;
+        let (closes, pending_starts) = self.take_servers_for_shutdown();
+        futures_util::future::join_all(closes.into_iter().map(|codex| async move {
+            codex.close().await;
+        }))
+        .await;
+        self.drain_pending_starts(pending_starts).await;
     }
 
-    /// The thread's state, read from the store the first time the actor sees the thread.
+    fn take_servers_for_shutdown(&mut self) -> (Vec<Codex>, PendingStarts) {
+        let mut closes = Vec::new();
+        let mut pending_starts = HashMap::new();
+        for key in self.servers.keys() {
+            let Some(slot) = self.servers.get_mut(&key) else {
+                continue;
+            };
+            let generation = slot.generation;
+            let deferred = match std::mem::replace(&mut slot.server, ServerState::Down) {
+                ServerState::Up(RunningServer { codex, .. })
+                | ServerState::ClosingArchived { codex } => {
+                    closes.push(codex);
+                    Vec::new()
+                }
+                ServerState::Closing {
+                    codex, deferred, ..
+                } => {
+                    closes.push(codex);
+                    deferred
+                }
+                ServerState::Starting { deferred } => {
+                    pending_starts.insert((key, generation), Vec::new());
+                    deferred
+                }
+                ServerState::StartingThenArchived { waiters } => {
+                    pending_starts.insert((key, generation), waiters);
+                    Vec::new()
+                }
+                ServerState::WaitingForRoom { deferred, .. } => deferred,
+                ServerState::Down => Vec::new(),
+            };
+            for command in deferred {
+                command.fail(ProviderError::Stopped);
+            }
+        }
+        (closes, pending_starts)
+    }
+
+    async fn drain_pending_starts(&mut self, mut pending_starts: PendingStarts) {
+        while !pending_starts.is_empty() {
+            let Some(completion) = self.completions.recv().await else {
+                break;
+            };
+            if matches!(completion.done, Done::Connected { .. })
+                && let Some(waiters) =
+                    pending_starts.remove(&(completion.key, completion.generation))
+            {
+                if let Done::Connected {
+                    result: Ok((codex, _)),
+                } = completion.done
+                {
+                    codex.close().await;
+                }
+                for reply in waiters {
+                    let _ = reply.send(Ok(()));
+                }
+            } else {
+                completion.done.discard_stale().await;
+            }
+        }
+    }
+
     pub(super) async fn load(&mut self, thread_id: &ThreadId) -> Result<(), ProviderError> {
         if self.threads.contains_key(thread_id) {
             return Ok(());
@@ -613,49 +677,44 @@ fn needs_access_fork(
     thread.turn_settings.is_some() && !effective.access().covers(session_access)
 }
 
-/// Codex applies a context limit and `shell_environment_policy` only when it loads the thread, so
-/// a thread whose limit or npm cache scope changed is unloaded and loaded again unless a pending
-/// access-reduction fork is about to replace the session.
 fn attach_action(
     thread: &ThreadState,
     effective: &kratos_protocol::ThreadSettings,
     desired_npm_cache: NpmCache,
 ) -> AttachAction {
     match &thread.link {
-        Link::Attached {
-            native_id,
-            context_limit,
-            access,
-            npm_cache,
-            ..
-        } => {
-            let matches =
-                *context_limit == effective.context_limit_tokens && *npm_cache == desired_npm_cache;
-            if needs_access_fork(thread, effective, *access) || matches {
-                AttachAction::Ready(native_id.clone())
+        ThreadLink::Attached(attached) => {
+            let matches = attached.context_limit == effective.context_limit_tokens
+                && attached.npm_cache == desired_npm_cache;
+            if attached.is_busy()
+                || needs_access_fork(thread, effective, attached.access)
+                || matches
+            {
+                AttachAction::Ready(attached.native_id.clone())
             } else {
                 AttachAction::Open {
-                    reload: Some(native_id.clone()),
-                    access: *access,
+                    reload: Some(attached.native_id.clone()),
+                    access: attached.access,
                 }
             }
         }
-        Link::Attaching => AttachAction::Wait,
-        Link::Detached => AttachAction::Open {
+        ThreadLink::Attaching { .. } => AttachAction::Wait,
+        ThreadLink::Detached => AttachAction::Open {
             reload: None,
             access: thread.turn_settings().access(),
         },
     }
 }
 
-fn fail_discards(thread: &mut ThreadState, error: &str) {
-    for (_, reply) in std::mem::take(&mut thread.discards) {
+fn fail_discards(
+    discards: Vec<(kratos_protocol::MessageId, Reply<kratos_protocol::Message>)>,
+    error: &str,
+) {
+    for (_, reply) in discards {
         let _ = reply.send(Err(ProviderError::Unavailable(error.to_owned())));
     }
 }
 
-/// Resumes the Codex thread `native_id`, or starts one in `folder`, with every turn's approvals
-/// routed to Kratos.
 async fn open_thread(
     codex: &Codex,
     native_id: Option<String>,
@@ -739,8 +798,6 @@ mod tests {
 
     #[test]
     fn app_server_launch_does_not_override_npm_config_cache() {
-        // Catches setting `npm_config_cache` process-wide on the Codex app-server, which leaks the
-        // sandbox-writable temp cache into Full access threads and account/MCP processes.
         let settings = CodexSettings {
             program: "codex".into(),
             extra_args: Vec::new(),
@@ -765,5 +822,20 @@ mod tests {
             "launch must not set npm_config_cache: {:?}",
             launched.env_set
         );
+    }
+
+    #[test]
+    fn an_exit_soon_after_its_start_counts_as_a_failed_start() {
+        let mut restarts = Restarts::default();
+        restarts.exited(Instant::now());
+        assert!(restarts.in_backoff());
+    }
+
+    #[test]
+    fn an_exit_long_after_its_start_clears_the_backoff() {
+        let mut restarts = Restarts::default();
+        restarts.failed();
+        restarts.exited(Instant::now() - SETTLED_AFTER);
+        assert!(!restarts.in_backoff());
     }
 }

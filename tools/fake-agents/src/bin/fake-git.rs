@@ -1,7 +1,3 @@
-//! Runs `FAKE_GIT_REAL` with the same arguments and streams. When consecutive arguments match the
-//! whitespace-separated tokens in `FAKE_GIT_HOLD_ON` and `FAKE_GIT_GATE` contains `hold`, the
-//! first matching run renames `hold` to `held` and waits for `open` before starting git.
-
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -48,7 +44,6 @@ fn matches_hold(args: &[OsString], hold_on: &std::ffi::OsStr) -> bool {
 }
 
 fn wait_at(gate: &Path) {
-    // A rename succeeds once, so only the first matching run waits.
     if std::fs::rename(gate.join("hold"), gate.join("held")).is_err() {
         return;
     }

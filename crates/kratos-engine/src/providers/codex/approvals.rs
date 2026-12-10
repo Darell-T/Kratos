@@ -1,9 +1,3 @@
-//! Codex requests that wait on the user, approvals and questions, from their arrival to the answer
-//! Codex gets. Kratos keeps them by its own ids.
-//!
-//! Codex's request ids last only as long as its process, so they never leave the actor. Dropping an
-//! entry drops its `IncomingRequest`, which answers Codex if it still waits.
-
 use std::collections::{BTreeMap, HashMap};
 
 use kratos_codex_client::{IncomingRequest, RequestId, ServerRequest, ServerResponse, types};
@@ -19,19 +13,14 @@ use super::policy::{self, CommandRequest, Verdict};
 use super::servers::ServerKey;
 use super::{ProviderError, wire};
 
-/// A request that waits on the user. `A` is what an approval's answer is built from; a question
-/// needs nothing.
-pub(super) struct Waiting<A = ()> {
-    pub thread_id: ThreadId,
-    pub turn_id: TurnId,
-    pub request: IncomingRequest,
-    pub answer: A,
+pub(super) struct WaitingApproval {
+    request: IncomingRequest,
+    answer: ApprovalAnswer,
 }
 
 pub(super) enum ApprovalAnswer {
     Command,
     FileChange,
-    /// The permissions granted, from what was asked.
     Permissions(types::RequestPermissionProfile),
 }
 
@@ -52,112 +41,76 @@ impl ApprovalAnswer {
 }
 
 #[derive(Default)]
-pub(super) struct Requests {
-    pub approvals: HashMap<ApprovalId, Waiting<ApprovalAnswer>>,
-    pub questions: HashMap<QuestionId, Waiting>,
+pub(super) struct WaitingRequests {
+    approvals: HashMap<ApprovalId, WaitingApproval>,
+    questions: HashMap<QuestionId, IncomingRequest>,
 }
 
-/// The requests a closing step removed, to settle in the records.
 #[derive(Default)]
 pub(super) struct Closed {
     pub approvals: Vec<ApprovalId>,
     pub questions: Vec<QuestionId>,
 }
 
-impl Requests {
-    pub(super) fn close(
-        &mut self,
-        thread_id: &ThreadId,
-        in_turn: impl Fn(&TurnId) -> bool,
-    ) -> Closed {
-        let selected = |waiting_thread: &ThreadId, waiting_turn: &TurnId| {
-            waiting_thread == thread_id && in_turn(waiting_turn)
-        };
+impl WaitingRequests {
+    pub(super) fn is_empty(&self) -> bool {
+        self.approvals.is_empty() && self.questions.is_empty()
+    }
+
+    pub(super) fn ids(&self) -> Closed {
         Closed {
-            approvals: take_where(&mut self.approvals, selected),
-            questions: take_where(&mut self.questions, selected),
+            approvals: self.approvals.keys().cloned().collect(),
+            questions: self.questions.keys().cloned().collect(),
         }
     }
 
-    pub(super) fn awaits_user(&self, thread_id: &ThreadId) -> bool {
-        self.approvals
-            .values()
-            .any(|waiting| &waiting.thread_id == thread_id)
-            || self
-                .questions
-                .values()
-                .any(|waiting| &waiting.thread_id == thread_id)
+    pub(super) fn append(&mut self, other: WaitingRequests) {
+        self.approvals.extend(other.approvals);
+        self.questions.extend(other.questions);
     }
 
-    /// The ids of the request Codex withdrew, or `None` when none of `thread_id`'s waits. Each
-    /// server numbers its own requests, so `thread_id`, the thread of the server that withdrew
-    /// it, picks the request among those of the same number.
-    pub(super) fn withdraw(
-        &mut self,
-        thread_id: &ThreadId,
-        codex_id: &RequestId,
-    ) -> Option<Closed> {
-        let approval = find_id(&self.approvals, thread_id, codex_id);
-        let question = find_id(&self.questions, thread_id, codex_id);
-        if approval.is_none() && question.is_none() {
-            return None;
-        }
-        if let Some(id) = &approval {
-            self.approvals.remove(id);
-        }
-        if let Some(id) = &question {
-            self.questions.remove(id);
-        }
-        Some(Closed {
-            approvals: approval.into_iter().collect(),
-            questions: question.into_iter().collect(),
-        })
+    fn withdraw(&mut self, codex_id: &RequestId, closed: &mut Closed) {
+        self.approvals.retain(|id, waiting| {
+            let withdrawn = &waiting.request.id == codex_id;
+            if withdrawn {
+                closed.approvals.push(id.clone());
+            }
+            !withdrawn
+        });
+        self.questions.retain(|id, request| {
+            let withdrawn = &request.id == codex_id;
+            if withdrawn {
+                closed.questions.push(id.clone());
+            }
+            !withdrawn
+        });
     }
-}
-
-fn take_where<K: Clone + Eq + std::hash::Hash, A>(
-    map: &mut HashMap<K, Waiting<A>>,
-    selected: impl Fn(&ThreadId, &TurnId) -> bool,
-) -> Vec<K> {
-    let ids: Vec<K> = map
-        .iter()
-        .filter(|(_, waiting)| selected(&waiting.thread_id, &waiting.turn_id))
-        .map(|(id, _)| id.clone())
-        .collect();
-    for id in &ids {
-        map.remove(id);
-    }
-    ids
-}
-
-fn find_id<K: Clone, A>(
-    map: &HashMap<K, Waiting<A>>,
-    thread_id: &ThreadId,
-    codex_id: &RequestId,
-) -> Option<K> {
-    map.iter()
-        .find(|(_, waiting)| &waiting.thread_id == thread_id && &waiting.request.id == codex_id)
-        .map(|(id, _)| id.clone())
 }
 
 impl Actor {
-    /// Codex no longer needs an answer: the request closes, and an answer sent later is dropped.
     pub(super) async fn withdraw(&mut self, key: &ServerKey, codex_id: &RequestId) {
         let ServerKey::Thread(thread_id) = key else {
             return;
         };
-        if let Some(closed) = self.requests.withdraw(thread_id, codex_id) {
-            let _ = self
-                .write(thread_id, move |write| {
-                    settle_closed(write, &closed, "Codex no longer needs an answer")
-                })
-                .await;
+        let Some(thread) = self.threads.get_mut(thread_id) else {
+            return;
+        };
+        let mut closed = Closed::default();
+        for requests in thread.waiting_requests_mut() {
+            requests.withdraw(codex_id, &mut closed);
         }
+        if closed.approvals.is_empty() && closed.questions.is_empty() {
+            return;
+        }
+        let _ = self
+            .write(thread_id, move |write| {
+                settle_closed(write, &closed, "Codex no longer needs an answer")
+            })
+            .await;
     }
 
     pub(super) async fn on_request(&mut self, key: &ServerKey, request: IncomingRequest) {
         let Some(thread_id) = self.thread_of(key, request.request.thread_id()) else {
-            // A thread Kratos does not run cannot be granted anything.
             refuse(request);
             return;
         };
@@ -193,7 +146,10 @@ impl Actor {
             }
             ServerRequest::FileChangeApproval(params) => {
                 let thread = &self.threads[&thread_id];
-                let changes = thread.file_items.get(&params.item_id).cloned();
+                let changes = thread
+                    .attached()
+                    .and_then(|attached| attached.file_items.get(&params.item_id))
+                    .cloned();
                 let verdict = policy::decide_patch(
                     thread.turn_settings(),
                     changes.as_deref(),
@@ -242,7 +198,6 @@ impl Actor {
                 let question = wire::question(QuestionId::new(Uuid::new_v4().to_string()), params);
                 self.ask_question(thread_id, request, question).await;
             }
-            // Kratos shows no MCP forms yet, so the tool call that asked is declined.
             ServerRequest::McpElicitation(_) => refuse(request),
         }
     }
@@ -282,15 +237,16 @@ impl Actor {
             refuse(request);
             return;
         }
-        self.requests.approvals.insert(
-            id,
-            Waiting {
-                thread_id,
-                turn_id,
-                request,
-                answer,
-            },
-        );
+        match self.threads.get_mut(&thread_id) {
+            Some(thread) => {
+                let waiting = WaitingApproval { request, answer };
+                thread
+                    .where_request_waits(&turn_id)
+                    .approvals
+                    .insert(id, waiting);
+            }
+            None => refuse(request),
+        }
     }
 
     async fn ask_question(
@@ -308,15 +264,15 @@ impl Actor {
             refuse(request);
             return;
         }
-        self.requests.questions.insert(
-            id,
-            Waiting {
-                thread_id,
-                turn_id,
-                request,
-                answer: (),
-            },
-        );
+        match self.threads.get_mut(&thread_id) {
+            Some(thread) => {
+                thread
+                    .where_request_waits(&turn_id)
+                    .questions
+                    .insert(id, request);
+            }
+            None => refuse(request),
+        }
     }
 
     pub(super) async fn decide(
@@ -324,12 +280,14 @@ impl Actor {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
     ) -> Result<ApprovalOutcome, ProviderError> {
-        let Some(waiting) = self.requests.approvals.remove(&approval_id) else {
+        let Some((thread_id, waiting)) =
+            self.take_waiting(|requests| requests.approvals.remove(&approval_id))
+        else {
             return self.recorded_approval(&approval_id).await;
         };
         let outcome = {
             let approval_id = approval_id.clone();
-            self.write(&waiting.thread_id, move |write| {
+            self.write(&thread_id, move |write| {
                 write.settle_approval(&approval_id, Settle::Decide(decision))
             })
             .await
@@ -338,7 +296,6 @@ impl Actor {
             Ok(ApprovalOutcome::Decided { decision: recorded }) if *recorded == decision => {
                 waiting.request.answer(waiting.answer.response(decision));
             }
-            // Recorded otherwise, or not recorded: dropping the request answers Codex.
             _ => {}
         }
         outcome
@@ -362,15 +319,22 @@ impl Actor {
         answers: BTreeMap<String, Vec<String>>,
         limit: Option<AccessLimit>,
     ) -> Result<QuestionOutcome, ProviderError> {
-        if let (Some(limit), Some(waiting)) = (limit, self.requests.questions.get(&question_id))
-            && !limit.covers(self.threads[&waiting.thread_id].turn_settings().access())
+        let asking_thread = self.threads.values().find(|thread| {
+            thread
+                .waiting_requests()
+                .any(|requests| requests.questions.contains_key(&question_id))
+        });
+        if let (Some(limit), Some(thread)) = (limit, asking_thread)
+            && !limit.covers(thread.turn_settings().access())
         {
             return Err(ProviderError::Forbidden(
                 "A thread cannot answer a question running with more permission than its own."
                     .to_owned(),
             ));
         }
-        let Some(waiting) = self.requests.questions.remove(&question_id) else {
+        let Some((thread_id, request)) =
+            self.take_waiting(|requests| requests.questions.remove(&question_id))
+        else {
             let lookup = question_id.clone();
             return self
                 .store
@@ -380,26 +344,32 @@ impl Actor {
                 .ok_or(ProviderError::UnknownQuestion(question_id));
         };
         let outcome = self
-            .write(&waiting.thread_id, move |write| {
+            .write(&thread_id, move |write| {
                 write.settle_question(&question_id, Settle::Decide(()))
             })
             .await;
         if matches!(outcome, Ok(QuestionOutcome::Answered)) {
-            waiting
-                .request
-                .answer(ServerResponse::UserInput(wire::answers(answers)));
+            request.answer(ServerResponse::UserInput(wire::answers(answers)));
         }
         outcome
     }
+
+    fn take_waiting<T>(
+        &mut self,
+        mut take: impl FnMut(&mut WaitingRequests) -> Option<T>,
+    ) -> Option<(ThreadId, T)> {
+        self.threads.iter_mut().find_map(|(thread_id, thread)| {
+            let taken = thread.waiting_requests_mut().find_map(&mut take)?;
+            Some((thread_id.clone(), taken))
+        })
+    }
 }
 
-/// Answers a request Kratos will not put to the user with the refusal of its kind.
 fn refuse(request: IncomingRequest) {
     let refusal = wire::refusal(&request.request);
     request.answer(refusal);
 }
 
-/// Settles requests a step closed, in the same write as the step.
 pub(super) fn settle_closed(
     write: &mut ThreadWrite<'_>,
     closed: &Closed,

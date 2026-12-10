@@ -1,9 +1,3 @@
-//! The part of a task view the TypeScript rules also had, in the TypeScript's names.
-//!
-//! The reference comparison needs one shape that both implementations print for a fact log: the
-//! phase, the findings, the rounds, and the next step. Rust's view holds more (questions, rulings,
-//! probes, the planner), so this keeps only what the TypeScript `fold` and `plan` can answer too.
-
 use kratos_teams::decisions::{DecisionKind, allowed_decisions};
 use kratos_teams::members::Role;
 use kratos_teams::next_step::{Step, next_step};
@@ -48,7 +42,6 @@ pub fn camel_to_snake(name: &str) -> String {
     out
 }
 
-/// The name of the phase in the TypeScript's words.
 fn phase_name(view: &TaskView) -> &'static str {
     match &view.phase {
         Phase::Active { activity } => match activity {
@@ -75,7 +68,6 @@ fn trouble_name(why: Trouble) -> String {
     snake_to_camel(&tag_of(&why))
 }
 
-/// Why the task is paused, in the TypeScript's words, or `null`.
 fn pause_name(view: &TaskView) -> Value {
     let Phase::Waiting { waiting } = &view.phase else {
         return Value::Null;
@@ -99,7 +91,6 @@ fn status_name(status: &FindingStatus) -> String {
     }
 }
 
-/// The decisions the TypeScript knew, in its names.
 fn allowed_names(view: &TaskView) -> Vec<String> {
     allowed_decisions(view)
         .into_iter()

@@ -1,12 +1,3 @@
-//! Claude's account limits in Kratos's terms (D38): the windows a `rate_limit_event` and a
-//! `get_usage` read report, and whether the account may run.
-//!
-//! The two sources differ. An event states what the server just applied, as a fraction and Unix
-//! seconds. A read reports the usage endpoint's view, as a whole percent and ISO 8601 text, and
-//! that endpoint may lag a refusal the server just made. So the one rule that joins them lives
-//! here, as pure functions: a window an event rejected stays spent in every read until its reset
-//! time has passed (see [`account_from_read`]).
-
 use std::time::{Duration, SystemTime};
 
 use kratos_claude_client::{
@@ -17,15 +8,11 @@ use kratos_protocol::{AccountUsage, Allowance, Provider, Timestamp, UsageBucket,
 
 use crate::usage::timestamp_of_unix;
 
-/// The bucket of the five-hour and weekly windows every Claude plan shares.
 pub(super) const UNIFIED: &str = "unified";
 const FIVE_HOUR_MINUTES: i64 = 300;
 const SEVEN_DAY_MINUTES: i64 = 10_080;
-/// A fraction such as 0.29 times 100 lands just under 29, so a floor needs this much slack.
 const ROUNDING_SLACK: f64 = 1e-6;
 
-/// A whole percent from 0 to 100, or nothing for a value that is not a usage: NaN, infinite, or
-/// negative. Never zero for a value that is missing.
 fn whole_percent(percent: f64) -> Option<i32> {
     if !percent.is_finite() || percent < 0.0 {
         return None;
@@ -33,19 +20,14 @@ fn whole_percent(percent: f64) -> Option<i32> {
     Some((percent + ROUNDING_SLACK).floor().min(100.0) as i32)
 }
 
-/// The percent of an event's fraction: 0.29 is 29, 0.996 is 99, and 1.0 is 100.
 pub(super) fn percent_of_fraction(fraction: f64) -> Option<i32> {
     whole_percent(fraction * 100.0)
 }
 
-/// The percent of a read's utilization, which is already a percent.
 pub(super) fn percent_of_percent(percent: f64) -> Option<i32> {
     whole_percent(percent)
 }
 
-/// A reset a read reports as ISO 8601 with an offset, such as `2030-01-01T05:00:00.123456+00:00`,
-/// written back in the engine's own form, in UTC with milliseconds. `Timestamp` reads only a zero
-/// offset, so any other is applied here.
 pub(super) fn timestamp_of_iso(text: &str) -> Option<Timestamp> {
     let instant = match Timestamp::try_from(text.to_owned()) {
         Ok(parsed) => parsed.instant(),
@@ -82,12 +64,6 @@ fn window_of_read(window: &LimitWindow, minutes: i64) -> Option<UsageWindow> {
     })
 }
 
-/// The account after a full `get_usage` read, with the windows an earlier event rejected kept
-/// spent until their reset has passed at `now`.
-///
-/// The allowance is `Blocked` when a unified window is at 100 percent, `Allowed` when both unified
-/// windows are reported below it, and `Unavailable` otherwise: plan limits do not apply, the read
-/// holds none, or a unified window is missing. Missing information is never permission.
 pub(super) fn account_from_read(
     read: &UsageRead,
     plan: Option<String>,
@@ -180,8 +156,6 @@ fn read_allowance(read: &UsageRead, buckets: &[UsageBucket]) -> Allowance {
     }
 }
 
-/// Puts back every window the earlier snapshot holds as rejected and still spent at `now`. A
-/// window with no reset time is not kept: nothing would ever say it had passed.
 fn keep_rejections(buckets: &mut Vec<UsageBucket>, previous: &AccountUsage, now: SystemTime) {
     let is_kept = |window: &&UsageWindow| {
         window.used_percent >= 100
@@ -221,8 +195,6 @@ fn keep_rejections(buckets: &mut Vec<UsageBucket>, previous: &AccountUsage, now:
     buckets.retain(|bucket| bucket.primary.is_some() || bucket.secondary.is_some());
 }
 
-/// What a `rate_limit_event` states: the allowance the server just applied, and the windows it
-/// names. `rejected` marks the named window spent at 100 percent and the bucket as reached.
 pub(super) fn account_from_event(
     info: &RateLimitInfo,
     plan: Option<String>,
@@ -245,7 +217,6 @@ pub(super) fn account_from_event(
     }
 }
 
-/// The window the event reports on: spent when rejected, else at the event's own utilization.
 fn reported_window(info: &RateLimitInfo, minutes: Option<i64>) -> Option<UsageWindow> {
     let used_percent = if info.status == RateLimitStatus::Rejected {
         100
@@ -259,7 +230,6 @@ fn reported_window(info: &RateLimitInfo, minutes: Option<i64>) -> Option<UsageWi
     })
 }
 
-/// The event's window, with the reset of the unified window it replaces when the event has none.
 fn overlay(unified: Option<UsageWindow>, reported: Option<UsageWindow>) -> Option<UsageWindow> {
     match reported {
         None => unified,
@@ -318,8 +288,6 @@ fn event_buckets(info: &RateLimitInfo) -> Vec<UsageBucket> {
     buckets
 }
 
-/// The bucket of a limit that is not the unified pair. Opus and Sonnet are weekly; an overage or
-/// a limit the crate does not know has no window length, so its plan always waits for the user.
 fn own_bucket(info: &RateLimitInfo, kind: Option<&RateLimitType>) -> Option<UsageBucket> {
     let is_rejected = info.status == RateLimitStatus::Rejected;
     let (name, minutes) = match kind {
@@ -362,8 +330,6 @@ mod tests {
 
     #[test]
     fn an_events_fraction_is_floored_to_a_whole_percent_with_float_slack() {
-        // Catches 0.29 read as 28 because 0.29 times 100 is 28.999999999999996, and 0.996 rounded
-        // up to 100, which would mark a window that still has room as spent.
         assert_eq!(percent_of_fraction(0.29), Some(29));
         assert_eq!(percent_of_fraction(0.53), Some(53));
         assert_eq!(percent_of_fraction(0.996), Some(99));
@@ -374,8 +340,6 @@ mod tests {
 
     #[test]
     fn a_reads_percent_is_clamped_and_a_value_that_is_no_usage_is_missing_not_zero() {
-        // Catches a NaN, a negative, or an infinity counted as 0 percent, which would read a
-        // broken answer as an account with room.
         assert_eq!(percent_of_percent(19.0), Some(19));
         assert_eq!(percent_of_percent(99.9), Some(99));
         assert_eq!(percent_of_percent(100.0), Some(100));
@@ -388,8 +352,6 @@ mod tests {
 
     #[test]
     fn the_measured_reset_text_with_microseconds_and_an_offset_is_read() {
-        // Catches the reset of every get_usage read being dropped because Timestamp reads only
-        // the Z form, which would leave a spent window with no time to wait for.
         let measured = timestamp_of_iso("2030-01-01T05:00:00.123456+00:00").unwrap();
         assert_eq!(measured.as_str(), "2030-01-01T05:00:00.123Z");
         let ahead = timestamp_of_iso("2030-01-01T07:00:00+02:00").unwrap();
@@ -404,8 +366,6 @@ mod tests {
 
     #[test]
     fn a_time_that_cannot_be_represented_is_missing_and_never_a_panic() {
-        // Catches a CLI that sends milliseconds, or any huge number, killing the actor with an
-        // overflow in time arithmetic, which would stop every Claude thread.
         assert_eq!(timestamp_of_unix(u64::MAX), None);
         assert_eq!(timestamp_of_unix(1_792_531_800_000), None);
         assert_eq!(
@@ -420,7 +380,6 @@ mod tests {
 
     #[test]
     fn an_events_unix_seconds_are_seconds_not_milliseconds() {
-        // Catches a reset read as milliseconds, which would put it in January 1970.
         assert_eq!(
             timestamp_of_unix(1_792_531_800).unwrap().as_str(),
             "2026-10-20T21:30:00.000Z"
@@ -464,8 +423,6 @@ mod tests {
 
     #[test]
     fn a_read_is_blocked_at_100_allowed_below_and_unavailable_without_both_windows() {
-        // Catches missing information becoming permission: a window absent, a read without limits,
-        // or an API-key session counted as an account with room.
         let spent = account_at(&read(Some((100.0, SOON)), Some((7.0, LATER))), None, BEFORE);
         let weekly_spent = account_at(
             &read(Some((19.0, SOON)), Some((100.0, LATER))),
@@ -497,7 +454,6 @@ mod tests {
 
     #[test]
     fn the_five_hour_window_is_primary_300_minutes_and_the_week_secondary_10080() {
-        // Catches the windows swapped, which the scheduler would read as a weekly stop.
         let account = account_at(&read(Some((19.0, SOON)), Some((7.0, LATER))), None, BEFORE);
 
         let unified = &account.buckets[0];
@@ -527,8 +483,6 @@ mod tests {
 
     #[test]
     fn a_window_an_event_rejected_stays_spent_in_a_read_until_its_reset_passes() {
-        // Catches a lagging usage endpoint overriding the server's refusal: the read says 19
-        // percent, the event said rejected, and the scheduler would send into a spent account.
         let rejected = rejected_five_hour_event();
         assert_eq!(rejected.buckets[0].reached.as_deref(), Some("five_hour"));
         let lagging = read(Some((19.0, SOON)), Some((7.0, LATER)));
@@ -549,7 +503,6 @@ mod tests {
 
     #[test]
     fn a_kept_rejection_survives_a_read_that_reports_nothing() {
-        // Catches a failed-limits read wiping the memory of a refusal that has not reset.
         let rejected = rejected_five_hour_event();
         let mut empty = read(None, None);
         empty.rate_limits = None;
@@ -562,7 +515,6 @@ mod tests {
 
     #[test]
     fn an_event_states_the_allowance_and_the_unified_windows_with_the_recorded_values() {
-        // Catches the event's fractions kept as fractions, and a warning read as a block.
         let info: RateLimitInfo = serde_json::from_value(serde_json::json!({
             "status": "allowed_warning", "rateLimitType": "five_hour", "resetsAt": 1_792_531_800_u64,
             "unifiedWindows": {
@@ -581,8 +533,6 @@ mod tests {
 
     #[test]
     fn a_weekly_rejection_marks_the_week_and_an_overage_or_new_limit_has_no_window_length() {
-        // Catches a weekly stop planned as automatic, and an overage refusal planned as a
-        // five-hour wait that would send into a limit nothing resets soon.
         let event = |kind: &str| -> AccountUsage {
             let info: RateLimitInfo = serde_json::from_value(serde_json::json!({
                 "status": "rejected", "rateLimitType": kind, "resetsAt": 1_893_474_000_u64,
@@ -619,7 +569,6 @@ mod tests {
 
     #[test]
     fn a_status_the_crate_does_not_know_is_unavailable_with_the_value_in_the_reason() {
-        // Catches an unknown status read as permission, and a reason that hides what the CLI said.
         let info: RateLimitInfo = serde_json::from_value(serde_json::json!({
             "status": "throttled", "rateLimitType": "five_hour",
         }))

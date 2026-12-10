@@ -1,14 +1,8 @@
-//! Who is on the Team and which job each member holds.
-//!
-//! Identity and role are separate. A member keeps its Kratos thread and history for the whole task,
-//! and a role change moves jobs between members without touching either (D77).
-
 use std::fmt;
 
 use kratos_protocol::Provider;
 use serde::{Deserialize, Serialize};
 
-/// A Team member. The engine chooses the id when it builds the Team.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct MemberId(String);
@@ -47,17 +41,12 @@ impl fmt::Display for Role {
     }
 }
 
-/// What the rules need to know about a member. The branch name starts with the implementer's
-/// provider (D36). The model, permission, and thread belong to the engine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
     pub id: MemberId,
     pub provider: Provider,
 }
 
-/// Which member holds which role. Two members hold implementer and reviewer, and three also hold a
-/// planner. No member holds two roles. The constructors and `Deserialize` check this, so no value
-/// of this type breaks it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "BindingsData", into = "BindingsData")]
 pub struct Bindings {
@@ -139,7 +128,6 @@ impl Bindings {
         self.planner.is_some()
     }
 
-    /// The Team's members in role order: planner, implementer, reviewer.
     pub fn members(&self) -> Vec<&Member> {
         self.planner
             .iter()
@@ -147,15 +135,12 @@ impl Bindings {
             .collect()
     }
 
-    /// The members ordered by id, to compare which people two Teams have and ignore their roles.
     fn sorted_members(&self) -> Vec<&Member> {
         let mut members = self.members();
         members.sort_by(|a, b| a.id.cmp(&b.id));
         members
     }
 
-    /// Why `to` cannot replace these bindings, or `None` when it moves the same members between
-    /// roles.
     pub(crate) fn reassignment_problem(&self, to: &Bindings) -> Option<RebindProblem> {
         if self.has_planner() != to.has_planner() {
             return Some(RebindProblem::PlannerPresenceChanged);

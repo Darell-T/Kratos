@@ -1,6 +1,3 @@
-//! Codex's generated protocol types in Kratos's terms, and back. Nothing else in the engine reads a
-//! Codex item or answers a Codex request by hand.
-
 use std::collections::{BTreeMap, HashMap};
 
 use kratos_codex_client::{RequestError, ServerRequest, ServerResponse, types};
@@ -13,21 +10,13 @@ use kratos_protocol::{
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-/// The most of a command's output a stored event keeps (L3). A proposal until measured on real
-/// sessions: Codex already shortens what it shows the model.
 pub(crate) const OUTPUT_BYTES: usize = 16 * 1024;
-/// The most of one file's diff a stored event keeps (L3), also a proposal.
 pub(super) const DIFF_BYTES: usize = 32 * 1024;
 
-/// A request type with required fields, built from them alone so every optional field is unset.
-/// The caller then sets the optional fields it needs by name, so the compiler checks them.
 pub(super) fn required<T: DeserializeOwned>(fields: Value) -> T {
     serde_json::from_value(fields).expect("the required fields match the generated type")
 }
 
-/// A message's parts as Codex input. Codex has no file part, so a file goes in as text naming it,
-/// the way Codex's own composer inserts a file's path. A message from another thread opens with
-/// a label that names the sender and what this thread may now do.
 pub(super) fn user_input(message: &Message) -> Vec<types::UserInput> {
     let label = crate::providers::sender_label(&message.origin).map(|text| text_input(&text));
     let parts = message.input.iter().map(|part| match part {
@@ -50,8 +39,6 @@ fn text_input(text: &str) -> types::UserInput {
     }
 }
 
-/// A finished or started item as Kratos records it. `None` for items Kratos records another way:
-/// the user's own message is the queued message, and reasoning is not shown.
 pub(super) fn agent_item(item: &types::ThreadItem) -> Option<AgentItem> {
     use types::ThreadItem as Item;
     Some(match item {
@@ -137,7 +124,6 @@ fn patch_status(status: &types::PatchApplyStatus) -> ItemStatus {
     }
 }
 
-/// How a turn Codex reports finished ended. `None` while it is still in progress.
 pub(super) fn turn_outcome(turn: &types::Turn) -> Option<TurnOutcome> {
     Some(match turn.status {
         types::TurnStatus::InProgress => return None,
@@ -152,8 +138,6 @@ pub(super) fn turn_outcome(turn: &types::Turn) -> Option<TurnOutcome> {
     })
 }
 
-/// The context one turn used: Codex's `last` counts are the latest request's, which is what fills
-/// the window (D76).
 pub(super) fn context_usage(usage: &types::ThreadTokenUsage) -> ContextUsage {
     let last = &usage.last;
     ContextUsage {
@@ -231,8 +215,6 @@ pub(super) fn file_change_decision(
     types::FileChangeRequestApprovalResponse { decision }
 }
 
-/// Codex's answer to a request for extra permissions: what it asked for, for this turn or the
-/// session, or nothing.
 pub(super) fn permissions_decision(
     decision: ApprovalDecision,
     requested: &types::RequestPermissionProfile,
@@ -279,14 +261,10 @@ pub(super) fn refusal(request: &ServerRequest) -> ServerResponse {
     }
 }
 
-/// What accepting a request for extra permissions grants. Accepting answers Codex with
-/// `requested` itself, so the user sees what Codex gets.
 pub(super) fn permissions_access(requested: &types::RequestPermissionProfile) -> ExtraAccess {
     extra_access(requested.file_system.as_ref(), requested.network.as_ref())
 }
 
-/// What accepting a command's approval lets the command use beyond the sandbox: the extra
-/// permissions it asks for, and the network host it wants to reach.
 pub(super) fn command_access(params: &types::CommandExecutionRequestApprovalParams) -> ExtraAccess {
     let mut access = params
         .additional_permissions
@@ -342,7 +320,6 @@ fn extra_access(
     }
 }
 
-/// The path, the glob pattern, or Codex's name for a special location, such as `:root`.
 fn path_name(path: &types::FileSystemPath) -> String {
     use types::FileSystemSpecialPath as Special;
     let (name, subpath) = match path {
@@ -374,7 +351,6 @@ pub(super) fn turn_with_message<'a>(
     })
 }
 
-/// The plan that pays for the signed-in account (D24). Never its email.
 pub(super) fn plan(read: &types::GetAccountResponse) -> Option<String> {
     match &read.account {
         Some(types::Account::Chatgpt { plan_type, .. }) => Some(plan_type.to_string()),
@@ -384,8 +360,6 @@ pub(super) fn plan(read: &types::GetAccountResponse) -> Option<String> {
     }
 }
 
-/// A full usage read (D38). `ordinaryUsageAllowed` alone says whether the account may run: no
-/// answer is unavailable, never allowed.
 pub(super) fn account_usage(
     read: &types::GetAccountRateLimitsResponse,
     plan: Option<String>,
@@ -421,7 +395,6 @@ pub(super) fn account_usage(
     })
 }
 
-/// One bucket of a read or a rolling update. A bucket without an id is Codex's default, `codex`.
 pub(super) fn usage_bucket(snapshot: &types::RateLimitSnapshot) -> UsageBucket {
     UsageBucket {
         limit_id: snapshot
@@ -449,9 +422,6 @@ fn usage_window(window: &types::RateLimitWindow) -> UsageWindow {
     }
 }
 
-/// How a `command/exec` ended. Measured on Codex 0.159.1: a command that runs out of time ends with
-/// exit code 124 on Linux, as `timeout` reports it, and on Windows fails the request with a
-/// message that says it timed out.
 pub(super) fn command_outcome(
     result: Result<types::CommandExecResponse, RequestError>,
 ) -> CommandResult {
@@ -485,7 +455,6 @@ mod tests {
 
     #[test]
     fn out_of_range_usage_reset_times_are_unknown() {
-        // Catches provider reset seconds overflowing SystemTime or exceeding the timestamp range.
         for seconds in [253_402_300_800_i64, i64::MAX] {
             let window: types::RateLimitWindow = required(serde_json::json!({
                 "usedPercent": 100, "windowDurationMins": 300, "resetsAt": seconds,
@@ -510,8 +479,6 @@ mod tests {
 
     #[test]
     fn each_refusal_is_the_answer_codex_has_always_been_sent() {
-        // Catches a refusal that changed shape, such as an MCP form refusal without its explicit
-        // nulls, or a permissions refusal that grants what was asked.
         let params = |extra: Value| {
             let mut params =
                 json!({ "threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 0 });
@@ -559,8 +526,6 @@ mod tests {
 
     #[test]
     fn a_command_that_ran_out_of_time_is_told_apart_from_one_codex_refused() {
-        // Catches the Windows timeout, which Codex reports as a failed request, being shown as a
-        // refusal, and any other failed request being shown as a timeout.
         let rpc = |message: &str| RequestError::Rpc {
             code: -32000,
             message: message.to_owned(),
@@ -592,8 +557,6 @@ mod tests {
 
     #[test]
     fn unknown_items_keep_their_codex_type_and_long_output_is_capped() {
-        // Catches an item kind Kratos does not describe being dropped from history, and command
-        // output stored whole (L3).
         let search = item(json!({ "type": "webSearch", "id": "w-1", "query": "rust" }));
         let noisy = item(
             json!({ "type": "commandExecution", "id": "c", "command": "yes",

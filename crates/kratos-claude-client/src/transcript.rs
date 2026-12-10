@@ -1,5 +1,3 @@
-//! Claude's undocumented project-directory layout and durable delivery markers.
-
 use std::collections::HashSet;
 use std::fmt;
 use std::io;
@@ -11,7 +9,6 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use uuid::Uuid;
 
-/// A valid native Claude session UUID, safe to use as a transcript filename.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(transparent)]
 pub struct SessionId(Uuid);
@@ -38,7 +35,6 @@ impl fmt::Display for SessionId {
     }
 }
 
-/// Claude refuses a reused new-session ID and an unknown resume ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionStart {
     New(SessionId),
@@ -46,10 +42,6 @@ pub enum SessionStart {
 }
 
 impl SessionStart {
-    /// Chooses the flag from the transcript in the user's home, rather than guessing at resume.
-    ///
-    /// # Errors
-    /// Returns an error for an unreadable path instead of silently creating another session.
     pub fn for_session(
         claude_home: &Path,
         cwd: &Path,
@@ -72,11 +64,6 @@ impl SessionStart {
     }
 }
 
-/// The pinned layout under the user's home directory, not an already appended `.claude` folder.
-///
-/// The CLI names the project after its working folder as the system reports it. On macOS and
-/// Linux that is the physical path, with symbolic links resolved (`/var` is `/private/var` on
-/// macOS), so `cwd` is resolved the same way. Windows reports the folder as it was given.
 #[must_use]
 pub fn transcript_path(claude_home: &Path, cwd: &Path, id: SessionId) -> PathBuf {
     let physical = if cfg!(windows) {
@@ -104,24 +91,12 @@ pub fn transcript_path(claude_home: &Path, cwd: &Path, id: SessionId) -> PathBuf
         .join(format!("{id}.jsonl"))
 }
 
-/// What the native transcript proves about delivery.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeliveredMessages {
-    /// UUIDs of messages the CLI durably accepted.
     pub ids: HashSet<String>,
-    /// A row could not be read, such as a line cut mid-write by a crash, so a message Claude
-    /// accepted may be missing from `ids`. Treat any message not in `ids` as unknown, never as
-    /// undelivered.
     pub incomplete: bool,
 }
 
-/// Reads accepted user UUIDs, including folded messages saved as queued-command attachments.
-/// A missing file means no durable evidence of delivery. A row that is not JSON, or a delivery
-/// marker without a UUID, marks the evidence incomplete, and the rows after it are still read: a
-/// line torn by a crash is followed by the rows a resumed CLI appends.
-///
-/// # Errors
-/// Returns an error when the file cannot be read.
 pub async fn delivered_message_ids(path: &Path) -> Result<DeliveredMessages, TranscriptError> {
     let read_error = |source| TranscriptError::Read {
         path: path.to_owned(),
@@ -175,7 +150,6 @@ fn delivery_id(row: &Value) -> Result<Option<&str>, ()> {
         .ok_or(())
 }
 
-/// A failure with a session id or a transcript file, including delivery evidence read from it.
 #[derive(Debug, thiserror::Error)]
 pub enum TranscriptError {
     #[error("invalid Claude session id: {0}")]

@@ -1,6 +1,3 @@
-//! The review loop: rounds, findings, the evidence check, stuck findings, the round cap, and the
-//! security pass. Ported from the TypeScript `teams-task.test.ts`.
-
 use kratos_teams::decisions::{Decision, DecisionKind};
 use kratos_teams::facts::ChangeSize;
 use kratos_teams::members::Role;
@@ -226,8 +223,6 @@ fn the_cap_is_a_setting_and_a_lower_cap_pauses_sooner() {
 
 #[test]
 fn only_the_users_explicit_requests_to_go_on_add_rounds_not_a_resume_or_a_ruling() {
-    // A lost turn twice pauses the task in round 2. Resuming is not a request for more rounds, so
-    // the count still runs from the start and the cap still pauses the task at round 3.
     let mut script = script(
         vec![
             implements(),
@@ -391,8 +386,6 @@ fn the_security_pass_runs_once_on_the_approved_commit_and_its_blocking_finding_c
 
 #[test]
 fn security_and_regressions_passes_do_not_drop_confirmed_findings_outside_the_diff() {
-    // Catches `check_step` setting `ranges_base` on non-standard passes, which drops confirmed
-    // findings in unchanged callers or sinks as `OutsideDiff` instead of blocking.
     let mut script = script(
         vec![implements(), fix_f1(), implements_answering(vec![fixed(2)])],
         vec![

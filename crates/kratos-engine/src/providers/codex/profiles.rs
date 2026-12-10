@@ -1,22 +1,14 @@
-//! Windows grants access throughout each writable root during startup, so workspace profiles limit writes to workspace and temporary folders.
-//! On Codex 0.159.1 a deny entry blocks sandbox reads and writes. Full access runs commands as the user. Approved patches require their own path check.
-
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use kratos_protocol::{Permission, ThreadSettings};
 
-/// The profile a turn selects, from the thread's settings at the turn's start (D87).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Profile {
-    /// Reads everything but Kratos's data and writes nothing.
     Plan,
-    /// Writes the thread's workspaces and the temp folder.
     AskMe,
-    /// As [`Profile::AskMe`], with the network open.
     ApproveForMe,
-    /// No sandbox. [`super::policy`] still asks before dangerous commands.
     FullAccess,
 }
 
@@ -30,7 +22,6 @@ impl Profile {
         }
     }
 
-    /// The id the app-server knows the profile by.
     pub(super) fn id(self) -> &'static str {
         match self {
             Profile::Plan => "kratos-plan",
@@ -41,9 +32,6 @@ impl Profile {
     }
 }
 
-/// Where npm writes its cache for a Codex thread or command. Only writable sandboxes redirect into
-/// the temp folder; Full access and Plan keep the user's own environment so an unsandboxed command
-/// never reads a cache a sandboxed thread can write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NpmCache {
     Default,
@@ -66,8 +54,6 @@ impl NpmCache {
     }
 }
 
-/// Folders an agent may not change without the user (D20), and Kratos's own data folder, which an
-/// agent may not even read (D19).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProtectedFolders {
     kratos_home: PathBuf,
@@ -75,11 +61,9 @@ pub struct ProtectedFolders {
     home: Option<PathBuf>,
 }
 
-/// Credential folders under the user's home folder, besides Codex's and Claude's own.
 const CREDENTIAL_FOLDERS: [&str; 4] = [".ssh", ".gnupg", ".aws", ".config/gh"];
 
 impl ProtectedFolders {
-    /// `codex_home` is Codex's data folder, `CODEX_HOME` or `~/.codex`. Every path is absolute.
     pub fn new(kratos_home: PathBuf, codex_home: Option<PathBuf>, home: Option<PathBuf>) -> Self {
         let mut read_only: Vec<PathBuf> = codex_home.into_iter().collect();
         if let Some(home) = &home {
@@ -93,7 +77,6 @@ impl ProtectedFolders {
         }
     }
 
-    /// The user's home folder, which `~` names.
     pub(crate) fn home(&self) -> Option<&Path> {
         self.home.as_deref()
     }
@@ -102,9 +85,6 @@ impl ProtectedFolders {
         &self.kratos_home
     }
 
-    /// Resolves existing links before checking a patch's destination, including new files below
-    /// a linked directory. An unreadable or dangling link cannot establish a safe destination.
-    /// Neither can a missing-parent climb or a new name the disk may interpret differently.
     pub(crate) fn containing(&self, path: &Path) -> io::Result<Option<&Path>> {
         let path = resolve_destination(path)?;
         for folder in std::iter::once(&self.kratos_home).chain(&self.read_only) {
@@ -115,7 +95,6 @@ impl ProtectedFolders {
         Ok(None)
     }
 
-    /// Recursive searches must not start above a protected folder either.
     pub(crate) fn overlaps(&self, path: &Path) -> io::Result<bool> {
         let path = resolve_destination(path)?;
         for folder in std::iter::once(&self.kratos_home).chain(&self.read_only) {
@@ -127,8 +106,6 @@ impl ProtectedFolders {
         Ok(false)
     }
 
-    /// The `-c` arguments that define Kratos's three profiles, for the app-server's command line.
-    /// `temp` is the folder Ask me and Approve for me let commands write besides the workspaces.
     pub(super) fn launch_arguments(&self, temp: &Path) -> Vec<OsString> {
         let deny = format!("{}=\"deny\"", toml_key(&self.kratos_home));
         let workspaces = vec![
@@ -169,19 +146,14 @@ impl ProtectedFolders {
     }
 }
 
-/// The temp folder Ask me and Approve for me let commands write besides the thread's workspace.
 pub(crate) fn temp_folder() -> PathBuf {
     std::env::temp_dir()
 }
 
-/// Whether the Ask me and Approve for me sandboxes let a command write `path` for a thread in
-/// `folder`: the folder and the temp folder, judged where the paths resolve, not by their spelling.
 pub(crate) fn sandbox_may_write(path: &Path, folder: &Path) -> io::Result<bool> {
     let path = resolve_destination(path)?;
     for root in [folder, &temp_folder()] {
         let root = resolve_destination(root)?;
-        // Only Windows folds case. Elsewhere `Proj` is another folder than `proj`, and a write there
-        // is outside the sandbox.
         let inside = if cfg!(windows) {
             is_within(&path, &root)
         } else {
@@ -194,7 +166,6 @@ pub(crate) fn sandbox_may_write(path: &Path, folder: &Path) -> io::Result<bool> 
     Ok(false)
 }
 
-/// A TOML basic string, quoted and escaped, for a path used as a table key.
 fn toml_key(path: &Path) -> String {
     let mut key = String::from("\"");
     for character in path.to_string_lossy().chars() {
@@ -222,7 +193,6 @@ pub(crate) fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
                 | std::path::Prefix::Verbatim(..)
         )
     {
-        // Even a metadata lookup on a network path can disclose ambient Windows credentials.
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "a remote or device patch path needs user review",
@@ -291,7 +261,6 @@ mod tests {
 
     #[test]
     fn a_path_that_climbs_back_into_a_protected_folder_is_still_inside_it() {
-        // Catches a text-only check missing work/../.ssh/config through an existing folder.
         let root = tempfile::tempdir().unwrap();
         let home = std::fs::canonicalize(root.path()).unwrap();
         std::fs::create_dir(home.join("work")).unwrap();
@@ -315,10 +284,6 @@ mod tests {
 
     #[test]
     fn sandboxed_profiles_write_only_workspaces_and_temp_and_full_access_has_no_sandbox() {
-        // Catches a profile that writes the home folder, which on Windows makes Codex change the
-        // permissions of every file in it before a thread starts, a sandboxed profile that forgets
-        // the deny entry, which would let an agent command read the client token, and a network
-        // switch on the wrong profile.
         let folders = folders();
         let arguments: Vec<String> = folders
             .launch_arguments(Path::new("/tmp"))
@@ -372,8 +337,6 @@ mod tests {
         let (folder, other) = (base.join("proj"), base.join("PROJ"));
         std::fs::create_dir(&folder).unwrap();
         if other.exists() {
-            // The file system folds case, as macOS's does by default, so `PROJ` is `proj` and the
-            // property this test checks cannot arise.
             return;
         }
         std::fs::create_dir(&other).unwrap();
@@ -384,8 +347,6 @@ mod tests {
 
     #[test]
     fn a_windows_path_becomes_an_escaped_toml_key() {
-        // Catches unescaped backslashes, which TOML reads as escapes, so the profile would protect
-        // a different folder or fail to parse.
         assert_eq!(
             toml_key(Path::new("C:\\Users\\a \"b\"")),
             "\"C:\\\\Users\\\\a \\\"b\\\"\""

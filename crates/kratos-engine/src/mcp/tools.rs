@@ -1,5 +1,3 @@
-//! Agent HTTP requests carry the acting thread in the Kratos-Thread header.
-
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -266,7 +264,6 @@ fn me(call: &Call) -> Result<ThreadDetails, String> {
     parse(call.get(&routes::thread(&call.caller.thread_id))?)
 }
 
-/// Every event after `after`, page by page, and the seq of the newest.
 fn events_after(
     call: &Call,
     thread_id: &ThreadId,
@@ -410,8 +407,6 @@ mod tests {
 
     #[test]
     fn every_tool_schema_describes_the_arguments_its_tool_parses() {
-        // Catches a schema that advertises a property, a type, or an enum value the tool refuses,
-        // or that marks a property optional or required unlike the tool's struct.
         for tool in &TOOLS {
             let schema = (tool.input)();
             let properties = schema["properties"].as_object().unwrap();

@@ -1,6 +1,3 @@
-//! The handoff check and the corrections that follow it: invalid reports, unchecked edits, lost
-//! turns, and what a resume asks again. Ported from the TypeScript `teams-task.test.ts`.
-
 use kratos_teams::decisions::{Decision, DecisionKind};
 use kratos_teams::facts::Outcome;
 use kratos_teams::facts::{Ended, Fact, FailedStep, StoredFact};
@@ -147,7 +144,6 @@ fn exactly_one_response_per_open_finding_and_a_reason_for_each_dispute() {
 
 #[test]
 fn a_response_to_a_nonexistent_finding_returns_the_implementer_report() {
-    // Catches unknown response ids being ignored even before any finding exists.
     let mut task = Task::two().script(script(
         vec![implements_answering(vec![fixed(99)]), implements()],
         vec![approves()],
@@ -173,7 +169,6 @@ fn a_response_to_a_nonexistent_finding_returns_the_implementer_report() {
 
 #[test]
 fn a_response_to_a_closed_finding_returns_the_implementer_report() {
-    // Catches closed finding ids being accepted when the user asks for more work.
     let mut script = script(
         vec![
             implements(),

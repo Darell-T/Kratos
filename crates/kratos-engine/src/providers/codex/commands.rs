@@ -1,7 +1,3 @@
-//! What handles ask of the actor. `on_command` hands each command to the method that serves it,
-//! and the two commands that only pass a request through to Codex, listing skills and running a
-//! command, are served here.
-
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -9,13 +5,13 @@ use kratos_codex_client::{Codex, methods, types};
 use kratos_protocol::{CommandResult, Skill, ThreadId};
 use serde_json::json;
 
-use super::actor::{Actor, Command, Reply};
+use super::actor::{Actor, Command, DeferrableCommand, Reply};
 use super::profiles::{NpmCache, Profile};
 use super::servers::ServerKey;
 use super::{ProviderError, wire};
 
 impl Actor {
-    // #lizard forgives: one arm per command, each a call.
+    // #lizard forgives
     pub(super) async fn on_command(&mut self, command: Command) {
         match command {
             Command::Send {
@@ -55,11 +51,6 @@ impl Actor {
                 let _ = reply.send(retried);
                 self.dispatch(&thread_id).await;
             }
-            Command::Discard {
-                thread_id,
-                message_id,
-                reply,
-            } => self.discard(thread_id, message_id, reply).await,
             Command::Stop { thread_id, reply } => self.stop(&thread_id, reply).await,
             Command::Resume { thread_id, reply } => {
                 let resumed = self.resume(&thread_id).await;
@@ -101,14 +92,7 @@ impl Actor {
                 let answered = self.answer(question_id, answers, limit).await;
                 let _ = reply.send(answered);
             }
-            Command::Skills { thread_id, reply } => self.skills(thread_id, reply).await,
-            Command::Run {
-                thread_id,
-                command,
-                timeout,
-                reply,
-            } => self.run_command(thread_id, command, timeout, reply).await,
-            Command::RefreshUsage { reply } => self.refresh_usage(reply),
+            Command::Deferrable(command) => self.on_deferrable(command).await,
             Command::Continue {
                 thread_id,
                 continuation_id,
@@ -126,17 +110,35 @@ impl Actor {
         }
     }
 
+    pub(super) async fn on_deferrable(&mut self, command: DeferrableCommand) {
+        match command {
+            DeferrableCommand::Discard {
+                thread_id,
+                message_id,
+                reply,
+            } => self.discard(thread_id, message_id, reply).await,
+            DeferrableCommand::Skills { thread_id, reply } => self.skills(thread_id, reply).await,
+            DeferrableCommand::Run {
+                thread_id,
+                command,
+                timeout,
+                reply,
+            } => self.run_command(thread_id, command, timeout, reply).await,
+            DeferrableCommand::RefreshUsage { reply } => self.refresh_usage(reply),
+        }
+    }
+
     async fn skills(&mut self, thread_id: ThreadId, reply: Reply<Vec<Skill>>) {
         if let Err(error) = self.load(&thread_id).await {
             let _ = reply.send(Err(error));
             return;
         }
         let key = ServerKey::Thread(thread_id.clone());
-        let codex = match self.connection(&key) {
-            Ok(Some(codex)) => codex,
+        let (codex, pending_request) = match self.connection(&key) {
+            Ok(Some(connected)) => connected,
             Ok(None) => {
-                let deferred = Command::Skills { thread_id, reply };
-                self.servers.slot(&key).deferred.push(deferred);
+                let command = DeferrableCommand::Skills { thread_id, reply };
+                self.servers.defer(&key, command);
                 return;
             }
             Err(error) => {
@@ -145,7 +147,6 @@ impl Actor {
             }
         };
         let folder = self.threads[&thread_id].folder.clone();
-        let pending_request = self.servers.request_guard(&key);
         tokio::spawn(async move {
             let _guard = pending_request;
             let _ = reply.send(list_skills(&codex, folder).await);
@@ -167,16 +168,16 @@ impl Actor {
             return;
         }
         let key = ServerKey::Thread(thread_id.clone());
-        let codex = match self.connection(&key) {
-            Ok(Some(codex)) => codex,
+        let (codex, pending_request) = match self.connection(&key) {
+            Ok(Some(connected)) => connected,
             Ok(None) => {
-                let deferred = Command::Run {
+                let command = DeferrableCommand::Run {
                     thread_id,
                     command,
                     timeout,
                     reply,
                 };
-                self.servers.slot(&key).deferred.push(deferred);
+                self.servers.defer(&key, command);
                 return;
             }
             Err(error) => {
@@ -187,7 +188,6 @@ impl Actor {
         let thread = &self.threads[&thread_id];
         let profile = Profile::for_settings(&thread.settings);
         let folder = thread.folder.clone();
-        let pending_request = self.servers.request_guard(&key);
         tokio::spawn(async move {
             let _guard = pending_request;
             let mut reply = reply;
@@ -250,7 +250,6 @@ async fn exec(
     }
     params.process_id = Some(process_id.to_owned());
     params.timeout_ms = Some(i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX));
-    // The runner's own deadline answers first; this one only bounds a Codex that never answers.
     let deadline = timeout + Duration::from_secs(10);
     let result = codex
         .request_within::<methods::CommandExec>(&params, deadline)
@@ -258,7 +257,6 @@ async fn exec(
     wire::command_outcome(result)
 }
 
-// The pinned schema exposes this operation; the shared client does not name it yet.
 struct Terminate;
 
 impl kratos_codex_client::Method for Terminate {

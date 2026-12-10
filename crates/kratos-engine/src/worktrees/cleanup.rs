@@ -1,14 +1,10 @@
-//! Removing a worktree Kratos made once every thread in it is archived (D16). Keep moves a clean
-//! checkout into a same-volume trash folder so late saves through open handles survive until
-//! Kratos empties expired trash; Discard deletes immediately. Branches always stay.
-
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use kratos_protocol::{Cleanup, LeftFiles, Ownership, Place, Timestamp, WorktreeId};
-use kratos_store::{KratosWorktree, Removal, RemovalEnd, StoreError};
+use kratos_store::{KratosWorktree, Removal, RemovalEnd, StoreError, WorktreeClaim};
 use serde::{Deserialize, Serialize};
 
 use super::git;
@@ -20,8 +16,6 @@ use crate::store_thread::StoreThread;
 
 const TRASH_RETENTION: Duration = Duration::from_hours(7 * 24);
 const TRASH_SLOT_LEN: usize = WORKTREES_FOLDER.len() - TRASH_FOLDER.len() + 1;
-/// Replaces `<slot>/.git` on Keep so git run in a trashed worktree fails with "not a git
-/// repository" instead of walking up to the project's `.git`.
 const TRASH_GIT_SENTINEL: &str = "gitdir: .kratos-archived-worktree\n";
 const GITLINK_MODE: &[u8] = b"160000";
 
@@ -46,8 +40,6 @@ struct TrashSlot {
 }
 
 impl Worktrees {
-    /// Removes the worktree at `place` when Kratos made it and no unarchived thread works in it.
-    /// The project folder and borrowed worktrees are never removed.
     pub(crate) async fn clean_up(
         &self,
         store: &StoreThread,
@@ -56,17 +48,16 @@ impl Worktrees {
     ) -> Result<Cleanup, StoreError> {
         match place {
             Place::Worktree(worktree) if worktree.ownership == Ownership::CreatedByKratos => {
-                let recorded = KratosWorktree {
-                    id: worktree.id.clone(),
-                    path: worktree.path.clone(),
-                };
-                self.remove_worktree(store, &recorded, files).await
+                let id = worktree.id.clone();
+                match store.call(move |store| store.kratos_worktree(&id)).await? {
+                    Some(recorded) => self.remove_worktree(store, &recorded, files).await,
+                    None => Ok(Cleanup::Removed),
+                }
             }
             Place::Worktree(_) | Place::ProjectFolder => Ok(Cleanup::NotOwned),
         }
     }
 
-    /// Finishes worktrees left unfinished by an earlier engine and empties expired trash entries.
     pub async fn sweep(&self, store: &StoreThread, unfinished: Vec<KratosWorktree>) {
         for worktree in unfinished {
             let path = &worktree.path;
@@ -99,17 +90,16 @@ impl Worktrees {
     ) -> Result<Cleanup, StoreError> {
         let _removing = self.lock_removal(&recorded.id).await;
         let begin = recorded.id.clone();
-        let repository = match store.call(move |store| store.begin_removal(&begin)).await? {
+        let (repository, claim) = match store.call(move |store| store.begin_removal(&begin)).await?
+        {
             Removal::InUse => return Ok(Cleanup::InUse),
             Removal::Done => return Ok(Cleanup::Removed),
-            Removal::Started { repository } => repository,
+            Removal::Started { repository, claim } => (repository, claim),
         };
-        // Checked after `removing` is recorded so no new thread can start inside `recorded.path`
-        // unseen.
         let cleanup = if holds_a_thread(store, Path::new(&recorded.path)).await? {
             Cleanup::InUse
         } else {
-            self.remove(Path::new(&repository), recorded, files)
+            self.remove(Path::new(&repository), recorded, claim, files)
                 .await
                 .unwrap_or_else(|error| Cleanup::Blocked {
                     error: error.to_string(),
@@ -131,18 +121,43 @@ impl Worktrees {
         &self,
         repository: &Path,
         recorded: &KratosWorktree,
+        claim: WorktreeClaim,
         files: LeftFiles,
     ) -> Result<Cleanup, PlaceError> {
         let lock = self.lock_of(repository);
         let _one_at_a_time = lock.lock().await;
         let folder = Path::new(recorded.path.as_str());
-        match find_our_admin(repository, recorded).await? {
-            Some(admin) => {
+        match (find_our_admin(repository, recorded).await?, claim) {
+            (Some(admin), _) => {
                 self.remove_registered(folder, &admin, recorded, files)
                     .await
             }
-            None => self.remove_unregistered(folder).await,
+            (None, WorktreeClaim::Unclaimed) => {
+                self.remove_reservation_leftover(repository, folder).await
+            }
+            (None, WorktreeClaim::ClaimedByThread) => self.remove_unregistered(folder).await,
         }
+    }
+
+    pub(super) async fn remove_reservation_leftover(
+        &self,
+        repository: &Path,
+        folder: &Path,
+    ) -> Result<Cleanup, PlaceError> {
+        let admins = git_admin_folders_for(repository, folder).await?;
+        if admins.is_empty()
+            && self
+                .locate(folder)
+                .await?
+                .is_some_and(|worktree| worktree.top == folder)
+        {
+            return Ok(Cleanup::NotOwned);
+        }
+        remove_tree(folder).await?;
+        for admin in admins {
+            remove_tree(&admin).await?;
+        }
+        Ok(Cleanup::Removed)
     }
 
     async fn remove_registered(
@@ -231,7 +246,6 @@ impl Worktrees {
         Ok(KeepCheck::Clean)
     }
 
-    /// `HEAD` when no ref holds it, so only the worktree keeps that commit reachable.
     async fn unreachable_head(&self, folder: &Path) -> Result<Option<String>, PlaceError> {
         let holders = [
             "for-each-ref",
@@ -286,8 +300,6 @@ async fn move_to_trash(
     branch: Option<String>,
     files: LeftFiles,
 ) -> Result<Cleanup, PlaceError> {
-    // Discard renames too: a held folder refuses the rename with nothing deleted, whereas an
-    // in-place delete would remove `.git` first and leave a folder no retry can recognize.
     let trash_dir = trash_root(folder)?;
     ignore_everything_in(&trash_dir).await?;
     let slot = pick_free_trash_slot(&trash_dir, recorded).await?;
@@ -375,26 +387,36 @@ async fn find_our_admin(
     repository: &Path,
     recorded: &KratosWorktree,
 ) -> Result<Option<PathBuf>, PlaceError> {
+    for admin in git_admin_folders_for(repository, Path::new(&recorded.path)).await? {
+        if is_same_checkout_dir(&admin, recorded).await {
+            return Ok(Some(admin));
+        }
+    }
+    Ok(None)
+}
+
+async fn git_admin_folders_for(
+    repository: &Path,
+    folder: &Path,
+) -> Result<Vec<PathBuf>, PlaceError> {
     let records = repository.join("worktrees");
     let io_err = |source| PlaceError::io(&records, source);
     let mut entries = match tokio::fs::read_dir(&records).await {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries.map_err(io_err)?,
     };
-    let expected = Path::new(&recorded.path).join(".git");
+    let expected = folder.join(".git");
+    let mut admins = Vec::new();
     while let Some(entry) = entries.next_entry().await.map_err(io_err)? {
         let record = entry.path();
-        if !is_same_checkout_dir(&record, recorded).await {
-            continue;
-        }
         let Ok(gitdir) = tokio::fs::read_to_string(record.join("gitdir")).await else {
             continue;
         };
         if record.join(gitdir.trim_end_matches(['\r', '\n'])) == expected {
-            return Ok(Some(record));
+            admins.push(record);
         }
     }
-    Ok(None)
+    Ok(admins)
 }
 
 fn trash_root(folder: &Path) -> Result<PathBuf, PlaceError> {
@@ -477,7 +499,6 @@ async fn write_trash_meta(
         .map_err(|source| PlaceError::io(meta_path, source))
 }
 
-/// Avoids Git for Windows's 260-character path limit when `core.longpaths` is false.
 async fn remove_tree(path: &Path) -> Result<(), PlaceError> {
     match tokio::fs::remove_dir_all(path).await {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(PlaceError::CannotRemove {
@@ -488,8 +509,6 @@ async fn remove_tree(path: &Path) -> Result<(), PlaceError> {
     }
 }
 
-/// Whether `listed` (`git ls-files -v -s -z`) names any gitlink whose folder in `folder` is
-/// non-empty, matching `git worktree remove`'s submodule refusal.
 async fn has_initialized_submodule(folder: &Path, listed: &[u8]) -> bool {
     for entry in git::ls_files_entries(listed) {
         if entry.mode != Some(GITLINK_MODE) {
@@ -549,8 +568,6 @@ mod tests {
 
     #[tokio::test]
     async fn empty_expired_in_ignores_dotdot_json_traversal_payload() {
-        // Catches `Path::with_extension("")` turning `.kratos-trash/...json` into `<trash>/..`
-        // (the repository root) and wiping the repository on startup.
         let root = tempfile::tempdir().unwrap();
         let repo = root.path().join("repo");
         let trash = repo.join(TRASH_FOLDER);

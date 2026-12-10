@@ -1,6 +1,3 @@
-//! Changing a thread's settings: when a change takes effect, and which context limits Codex can
-//! honor (D76, D87).
-
 use std::time::Duration;
 
 use kratos_engine::providers::ProviderError;
@@ -16,7 +13,6 @@ const THREAD: &str = "thread-A";
 
 #[tokio::test]
 async fn a_permission_reduction_replaces_the_native_session_and_keeps_history() {
-    // Catches session approvals surviving a narrower permission or plan mode on the next turn.
     for (permission, plan_mode, next_permission, next_plans) in [
         (Permission::FullAccess, false, Permission::AskMe, false),
         (Permission::FullAccess, true, Permission::AskMe, true),
@@ -100,7 +96,6 @@ async fn a_permission_reduction_replaces_the_native_session_and_keeps_history() 
 
 #[tokio::test]
 async fn a_sender_limit_replaces_the_receivers_old_native_approval_session() {
-    // Catches checking the receiver's desired settings before applying the sender's lower limit.
     let mut harness = Harness::start(Options {
         settings: ThreadSettings {
             permission: Permission::FullAccess,
@@ -140,7 +135,6 @@ async fn a_sender_limit_replaces_the_receivers_old_native_approval_session() {
 
 #[tokio::test]
 async fn a_failed_permission_fork_cannot_resume_the_old_approval_grants() {
-    // Catches forgetting the old native session's access when a fork fails before the downgrade.
     let mut harness = Harness::start(Options {
         settings: ThreadSettings {
             permission: Permission::FullAccess,
@@ -195,8 +189,6 @@ async fn a_failed_permission_fork_cannot_resume_the_old_approval_grants() {
 
 #[tokio::test]
 async fn every_permission_writes_only_the_thread_s_own_workspace() {
-    // Catches a turn that lets Codex write another registered workspace, which on Windows makes
-    // Codex change the permissions of every file in that project too.
     let approve = ThreadSettings {
         permission: Permission::ApproveForMe,
         ..ThreadSettings::default()
@@ -262,8 +254,6 @@ async fn learn_the_window(harness: &mut Harness, window: i64) {
 
 #[tokio::test]
 async fn a_context_limit_waits_until_codex_has_reported_the_model_s_window() {
-    // Catches a limit accepted with nothing to check it against, which could claim a window larger
-    // than the model's (D76).
     let harness = Harness::start(Options::default()).await;
 
     let refused = harness
@@ -279,7 +269,6 @@ async fn a_context_limit_waits_until_codex_has_reported_the_model_s_window() {
 
 #[tokio::test]
 async fn a_negative_window_from_codex_is_not_taken_as_the_model_s_window() {
-    // Catches a negative window read as a huge one, which would accept any context limit (D76).
     let mut harness = Harness::start(Options::default()).await;
     learn_the_window(&mut harness, -1).await;
 
@@ -296,7 +285,6 @@ async fn a_negative_window_from_codex_is_not_taken_as_the_model_s_window() {
 
 #[tokio::test]
 async fn a_context_limit_larger_than_the_model_s_window_is_refused() {
-    // Catches Kratos inventing a larger window than the model has (D76).
     let mut harness = Harness::start(Options::default()).await;
     learn_the_window(&mut harness, 200_000).await;
 
@@ -313,7 +301,6 @@ async fn a_context_limit_larger_than_the_model_s_window_is_refused() {
 
 #[tokio::test]
 async fn a_new_context_limit_reloads_the_thread_with_it_before_the_next_turn() {
-    // Catches a limit stored but never sent, since Codex applies one only when it loads a thread.
     let mut harness = Harness::start(Options::default()).await;
     learn_the_window(&mut harness, 200_000).await;
 
@@ -344,7 +331,6 @@ async fn a_new_context_limit_reloads_the_thread_with_it_before_the_next_turn() {
 
 #[tokio::test]
 async fn a_limit_changed_while_a_turn_runs_reaches_codex_before_the_next_turn() {
-    // Catches a change made mid-turn that is stored and then never applied.
     let mut harness = Harness::start(Options::default()).await;
     learn_the_window(&mut harness, 200_000).await;
     harness.running_turn("b", "turn-2").await;
@@ -368,8 +354,6 @@ async fn a_limit_changed_while_a_turn_runs_reaches_codex_before_the_next_turn() 
 
 #[tokio::test]
 async fn a_permission_changed_mid_turn_applies_from_the_next_turn() {
-    // Catches a looser permission that reaches the turn already running, whose sandbox was chosen
-    // under the stricter one (D87).
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     let full_access = ThreadSettings {
@@ -407,7 +391,6 @@ async fn a_permission_changed_mid_turn_applies_from_the_next_turn() {
 
 #[tokio::test]
 async fn a_report_format_reaches_each_codex_turn_except_a_planning_one() {
-    // Catches a schema Codex never receives, and a plan forced into a report's shape.
     let schema = json!({ "type": "object", "required": ["verdict"] });
     let reporting = ThreadSettings {
         report_format: Some(ReportFormat::new(schema.as_object().unwrap().clone()).unwrap()),
@@ -446,7 +429,6 @@ async fn a_report_format_reaches_each_codex_turn_except_a_planning_one() {
     );
 }
 
-/// The items of the turn that completes next, in order.
 async fn items_until_completed(harness: &mut Harness) -> Vec<AgentItem> {
     let mut items = Vec::new();
     loop {
@@ -460,9 +442,6 @@ async fn items_until_completed(harness: &mut Harness) -> Vec<AgentItem> {
 
 #[tokio::test]
 async fn a_codex_turn_under_a_report_format_ends_with_its_reply_as_a_report() {
-    // Catches a Codex report left as message text while a Claude one is a report item, so a reader
-    // of the history needs to know which provider ran the turn, and a reply that is not JSON
-    // recorded as a report.
     let reporting = ThreadSettings {
         report_format: Some(
             ReportFormat::new(json!({ "type": "object" }).as_object().unwrap().clone()).unwrap(),

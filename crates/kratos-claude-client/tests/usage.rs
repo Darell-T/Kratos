@@ -1,6 +1,3 @@
-//! What the client reads of the account's limits and of a turn's context, against synthetic
-//! frames in the shapes measured from the CLI and against the recorded launch.
-
 use std::path::Path;
 
 use kratos_claude_client::{
@@ -30,8 +27,6 @@ fn rate_limit(status: &str, kind: &str) -> StreamMessage {
 
 #[test]
 fn a_rate_limit_status_and_type_the_crate_does_not_know_are_kept_as_text() {
-    // Catches a self-updating CLI's new status or limit type failing the whole frame, which would
-    // hide a rejection, or being read as one of the known values.
     let StreamMessage::RateLimit(known) = rate_limit("rejected", "seven_day_sonnet") else {
         panic!("a rate limit event");
     };
@@ -55,7 +50,6 @@ fn a_rate_limit_status_and_type_the_crate_does_not_know_are_kept_as_text() {
 
 #[test]
 fn every_known_status_and_limit_type_maps_to_its_own_variant() {
-    // Catches two names mapped to one variant, such as a warning read as a plain allowance.
     let statuses = [
         ("allowed", RateLimitStatus::Allowed),
         ("allowed_warning", RateLimitStatus::AllowedWarning),
@@ -83,8 +77,6 @@ fn every_known_status_and_limit_type_maps_to_its_own_variant() {
 
 #[test]
 fn a_usage_read_keeps_the_percent_and_the_offset_text_and_ignores_the_other_keys() {
-    // Catches a read that fails on the null codename keys, or rewrites the reset text before the
-    // engine can convert it.
     let read: UsageRead = serde_json::from_value(json!({
         "subscription_type": "pro",
         "rate_limits_available": true,
@@ -114,8 +106,6 @@ fn a_usage_read_keeps_the_percent_and_the_offset_text_and_ignores_the_other_keys
 
 #[test]
 fn an_api_retry_frame_is_typed_and_not_a_result() {
-    // Catches a retry the CLI makes by itself being read as an unknown frame, where nothing could
-    // tell it from silence.
     let message = StreamMessage::parse(json!({
         "type": "system", "subtype": "api_retry", "attempt": 2, "max_retries": 10,
         "retry_delay_ms": 4000, "error_status": 429, "error": "rate_limit",
@@ -134,8 +124,6 @@ fn an_api_retry_frame_is_typed_and_not_a_result() {
 
 #[test]
 fn a_result_reports_the_last_request_and_the_answering_models_window() {
-    // Catches the recorded result's counts or window read from the wrong field. The recording has
-    // one request equal to the top level, so which request is read is the two-request test's job.
     let result = TurnResult::parse(recorded_result()).unwrap();
 
     let last = result.context.last.unwrap();
@@ -153,8 +141,6 @@ fn a_result_reports_the_last_request_and_the_answering_models_window() {
 
 #[test]
 fn a_result_without_requests_has_no_context_and_several_models_need_the_answering_one() {
-    // Catches zeros reported for a turn that listed no request, and a window guessed from the
-    // wrong model when a result names several.
     let none = TurnResult::parse(json!({ "subtype": "success", "is_error": false })).unwrap();
     assert_eq!(none.context.last, None);
     assert_eq!(none.context.window_of(Some("a")), None);
@@ -171,8 +157,6 @@ fn a_result_without_requests_has_no_context_and_several_models_need_the_answerin
 
 #[tokio::test]
 async fn get_usage_asks_without_the_transcript_scan_and_a_refused_control_is_not_a_timeout() {
-    // Catches a usage read that scans every transcript of the week, and a CLI's refusal reported
-    // as a timeout, which would make the engine retry as if the outcome were unknown.
     #[cfg(windows)]
     kratos_process::contain_current_process().unwrap();
     let id: SessionId = "00000000-0000-4000-8000-000000000001".parse().unwrap();
@@ -205,10 +189,7 @@ async fn get_usage_asks_without_the_transcript_scan_and_a_refused_control_is_not
     claude.close().await;
 }
 
-/// A result whose requests differ from each other and from the cumulative top level, so reading
-/// the wrong one gives a different number: the first request, the sum, and the top level each
-/// differ from the last request.
-fn result_with_two_requests() -> Value {
+fn result_whose_two_requests_and_top_level_all_differ() -> Value {
     json!({
         "subtype": "success", "is_error": false,
         "modelUsage": { "model-a": { "contextWindow": 200_000 } },
@@ -227,9 +208,7 @@ fn result_with_two_requests() -> Value {
 
 #[test]
 fn the_context_is_the_last_request_not_the_first_the_sum_or_the_top_level() {
-    // Catches the three ways to read the wrong request: the first of several, the sum over the
-    // turn, or the cumulative top-level usage. Only the last request fills the window.
-    let result = TurnResult::parse(result_with_two_requests()).unwrap();
+    let result = TurnResult::parse(result_whose_two_requests_and_top_level_all_differ()).unwrap();
 
     let last = result.context.last.unwrap();
 
@@ -246,8 +225,6 @@ fn the_context_is_the_last_request_not_the_first_the_sum_or_the_top_level() {
 
 #[test]
 fn an_api_retry_frame_that_fails_the_typed_parse_is_kept_as_an_unrecognized_frame() {
-    // Catches a self-updating CLI that renames a field of a frame Kratos only watches: the frame
-    // would become an error on the running turn instead of being kept as it came.
     let message = StreamMessage::parse(json!({
         "type": "system", "subtype": "api_retry", "attempt": 2, "max_retries": 10,
         "delay_ms": 4000, "error_status": 429, "error": "rate_limit",
@@ -261,8 +238,6 @@ fn an_api_retry_frame_that_fails_the_typed_parse_is_kept_as_an_unrecognized_fram
 
 #[test]
 fn a_request_reports_its_tokens_in_its_start_and_end_events_and_no_other() {
-    // Catches live context read from the wrong field of the recorded stream events, or a text
-    // delta mistaken for a request's usage (D76).
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/transcripts/s1-launch-and-stream/wire.jsonl");
     let events: Vec<Value> = std::fs::read_to_string(path)

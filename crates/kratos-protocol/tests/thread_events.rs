@@ -1,9 +1,3 @@
-//! The R3 event kinds and request bodies against literal JSON.
-//!
-//! Stored events outlive the build that wrote them, so a renamed field or kind leaves older rows
-//! unreadable. Round-trips between two builds of the same types would not notice; literal text
-//! does.
-
 use kratos_protocol::{
     AccessLimit, AgentItem, Approval, ApprovalDecision, ApprovalId, ApprovalRequest, AskReason,
     CappedText, ContextLimit, ContextUsage, Continuation, ContinuationId, ContinuationState,
@@ -87,6 +81,7 @@ fn message_events_keep_their_stored_shape() {
             },
             r#""status":"unknown","error":"Codex exited""#,
         ),
+        (MessageStatus::Draft, r#""status":"draft""#),
         (MessageStatus::Cancelled, r#""status":"cancelled""#),
     ];
     for (status, fields) in statuses {
@@ -467,8 +462,6 @@ fn live_updates_have_their_socket_shape() {
 
 #[test]
 fn a_message_body_is_text_or_parts_with_an_optional_id() {
-    // Catches a body that accepts both forms at once, an empty part list, or an id the store would
-    // have to truncate, each of which would queue a message the client did not mean.
     let parse = |body: &str| serde_json::from_str::<SendMessage>(body);
 
     let SendMessage { message_id, input } = parse(r#"{"text":"  hi  "}"#).unwrap();
@@ -502,8 +495,6 @@ fn a_message_body_is_text_or_parts_with_an_optional_id() {
 
 #[test]
 fn thread_settings_refuse_unknown_fields() {
-    // Catches a misspelled setting that would otherwise be dropped while the client believes it
-    // applied, which D76 forbids.
     let settings: ThreadSettings = serde_json::from_str(
         r#"{"model":null,"permission":"fullAccess","planMode":true,"contextLimitTokens":null}"#,
     )
@@ -520,8 +511,6 @@ fn thread_settings_refuse_unknown_fields() {
 
 #[test]
 fn a_report_format_is_a_json_object_and_settings_from_before_it_have_none() {
-    // Catches stored settings changes written before report formats becoming unreadable, and a
-    // report format that is not a schema object reaching a provider.
     let older: ThreadSettings = serde_json::from_str(
         r#"{"model":null,"permission":"askMe","planMode":false,"contextLimitTokens":null}"#,
     )
@@ -546,9 +535,6 @@ fn a_report_format_is_a_json_object_and_settings_from_before_it_have_none() {
 
 #[test]
 fn narrowing_settings_keeps_what_both_sides_allow_and_nothing_more() {
-    // Catches narrowing and the covers check drifting apart, which would run a message from
-    // another thread with access its sender lacked, or let the access check refuse what narrowing
-    // allowed. The first four checks catch an order that runs the wrong way or ignores plan mode.
     let access = |permission, plan_mode| AccessLimit {
         permission,
         plan_mode,

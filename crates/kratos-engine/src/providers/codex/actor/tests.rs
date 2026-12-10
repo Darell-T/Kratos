@@ -1,4 +1,7 @@
-//! Controlled delivery of real fake-Codex replies across process exit and replacement.
+#![expect(
+    clippy::unreachable,
+    reason = "test code may stop with unreachable! on a variant it already ruled out"
+)]
 
 use std::time::Duration;
 
@@ -153,6 +156,48 @@ impl Harness {
         }
     }
 
+    async fn apply_incoming_until(&mut self, matches: impl Fn(&Incoming) -> bool) {
+        let key = self.key();
+        loop {
+            let frame = tokio::time::timeout(WAIT, self.actor.frames.recv())
+                .await
+                .unwrap()
+                .expect("the actor holds a sender");
+            let matched = frame.key == key && matches(&frame.incoming);
+            if frame.generation == self.actor.servers.generation(&frame.key) {
+                self.actor.on_incoming(frame.key, frame.incoming).await;
+            }
+            if matched {
+                return;
+            }
+        }
+    }
+
+    fn native_id(&self) -> String {
+        self.actor.threads[&self.thread_id]
+            .native_id()
+            .expect("the thread is attached")
+            .to_owned()
+    }
+
+    async fn emit(&self, method: &str, params: serde_json::Value) {
+        self.control("test/emit", json!({ "method": method, "params": params }))
+            .await;
+    }
+
+    fn database(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.root.path().join("kratos/kratos.db")).unwrap()
+    }
+
+    async fn details(&self) -> kratos_protocol::ThreadDetails {
+        let thread_id = self.thread_id.clone();
+        self.actor
+            .store
+            .call(move |store| store.thread_details(&thread_id))
+            .await
+            .unwrap()
+    }
+
     async fn control(&self, method: &str, params: serde_json::Value) -> serde_json::Value {
         self.control_on(&self.key(), method, params).await
     }
@@ -201,7 +246,6 @@ impl Harness {
 
 #[tokio::test]
 async fn resume_and_continuation_name_the_action_for_the_blocking_message() {
-    // Catches resume or continuation suggesting actions that cannot settle the blocking message.
     for (status, expected) in [
         (
             MessageStatus::Failed {
@@ -252,7 +296,6 @@ async fn resume_and_continuation_name_the_action_for_the_blocking_message() {
 
 #[tokio::test]
 async fn an_unavailable_connection_keeps_an_existing_usage_pause() {
-    // Catches reconnect refusal overwriting the usage pause that owns a continuation.
     let mut harness = Harness::start().await;
     let thread_id = harness.thread_id.clone();
     harness
@@ -290,7 +333,6 @@ async fn an_unavailable_connection_keeps_an_existing_usage_pause() {
 
 #[tokio::test]
 async fn an_attach_reply_after_exit_does_not_load_a_dead_process() {
-    // Catches a queued attach success loading a thread after its Codex process exited.
     let mut harness = Harness::start().await;
     let old_reply = harness.attached_reply().await;
 
@@ -312,7 +354,6 @@ async fn an_attach_reply_after_exit_does_not_load_a_dead_process() {
 
 #[tokio::test]
 async fn an_old_attach_reply_does_not_detach_a_replacement_process() {
-    // Catches an obsolete attach reply detaching a replacement and causing another resume.
     let mut harness = Harness::start().await;
     let old_reply = harness.attached_reply().await;
     harness.exit().await;
@@ -342,7 +383,6 @@ async fn an_old_attach_reply_does_not_detach_a_replacement_process() {
 
 #[tokio::test]
 async fn a_quick_exit_pauses_waiting_attachment_under_restart_backoff() {
-    // Catches an exit inside SETTLED_AFTER leaving queued work without the backoff's pause.
     let mut harness = Harness::start().await;
     let message_id = MessageId::new("waiting".into());
     harness.send(&harness.thread_id.clone(), &message_id).await;
@@ -388,7 +428,6 @@ async fn a_quick_exit_pauses_waiting_attachment_under_restart_backoff() {
 
 #[tokio::test]
 async fn exit_settles_a_pending_start_and_its_stop_without_waiting_for_a_reply() {
-    // Catches an unanswered start blocking replacement work or leaving its stop unanswered after exit.
     let mut harness = Harness::start().await;
     let attached = harness.attached_reply().await;
     attached.apply(&mut harness.actor).await;
@@ -443,7 +482,6 @@ async fn exit_settles_a_pending_start_and_its_stop_without_waiting_for_a_reply()
 
 #[tokio::test]
 async fn a_start_reply_after_exit_cannot_accept_a_message_or_start_a_turn() {
-    // Catches a queued start success accepting delivery and reviving a turn after process exit.
     let mut harness = Harness::start().await;
     let attached = harness.attached_reply().await;
     attached.apply(&mut harness.actor).await;
@@ -512,7 +550,6 @@ async fn pending_steer() -> (Harness, MessageId) {
 
 #[tokio::test]
 async fn exit_settles_a_pending_steer_without_waiting_for_a_reply() {
-    // Catches process fencing leaving a steered message submitting and blocking the thread.
     let (mut harness, message_id) = pending_steer().await;
 
     harness.exit().await;
@@ -539,7 +576,6 @@ async fn exit_settles_a_pending_steer_without_waiting_for_a_reply() {
 
 #[tokio::test]
 async fn exit_settlement_rolls_back_the_turn_if_the_steer_cannot_be_settled() {
-    // Catches a failed uncertain-message write leaving an already committed turn end behind.
     let (mut harness, message_id) = pending_steer().await;
     rusqlite::Connection::open(harness.root.path().join("kratos/kratos.db"))
         .unwrap()
@@ -571,19 +607,18 @@ async fn exit_settlement_rolls_back_the_turn_if_the_steer_cannot_be_settled() {
 
 #[tokio::test]
 async fn a_finished_command_answers_without_an_actor_update() {
-    // Catches a true caller-only result held behind the actor's state-change fence.
     let mut harness = Harness::start().await;
     let attached = harness.attached_reply().await;
     attached.apply(&mut harness.actor).await;
     let (reply, ran) = oneshot::channel();
     harness
         .actor
-        .on_command(Command::Run {
+        .on_command(Command::Deferrable(DeferrableCommand::Run {
             thread_id: harness.thread_id.clone(),
             command: vec!["echo".into(), "work".into()],
             timeout: WAIT,
             reply,
-        })
+        }))
         .await;
     harness.held("command/exec").await;
     harness.control("test/settleTurn", json!({
@@ -605,7 +640,6 @@ async fn a_finished_command_answers_without_an_actor_update() {
 
 #[tokio::test]
 async fn a_late_steer_cannot_close_a_replacement_process() {
-    // Catches a dead process's steer acting on a replacement turn and closing its live Codex.
     let (mut harness, message_id) = pending_steer().await;
     harness
         .control(
@@ -665,7 +699,6 @@ async fn a_late_steer_cannot_close_a_replacement_process() {
 
 #[tokio::test]
 async fn a_late_stop_answers_its_waiter() {
-    // Catches a stop waiter abandoned or answered by the dead process's reply.
     let (mut harness, _) = pending_steer().await;
     let (reply, stopped) = oneshot::channel();
     harness.actor.stop(&harness.thread_id, reply).await;
@@ -690,7 +723,6 @@ async fn a_late_stop_answers_its_waiter() {
 
 #[tokio::test]
 async fn a_late_delivery_check_cannot_accept_an_uncertain_message() {
-    // Catches old history changing the delivery state after exit already settled the message.
     let (mut harness, message_id) = pending_steer().await;
     harness
         .control(
@@ -735,7 +767,6 @@ async fn a_late_delivery_check_cannot_accept_an_uncertain_message() {
 
 #[tokio::test]
 async fn a_late_discard_cannot_cancel_an_uncertain_message() {
-    // Catches a dead process's history committing a discard after its generation ended.
     let mut harness = Harness::start().await;
     let attached = harness.attached_reply().await;
     attached.apply(&mut harness.actor).await;
@@ -800,7 +831,13 @@ async fn the_idle_check_asks_a_server_found_busy_again_after_another_idle_time()
         )
         .await;
     let past_idle = || Instant::now() + THREAD_IDLE_CLOSE + Duration::from_secs(1);
-    let check = |harness: &Harness| harness.actor.servers.get(&key).map(|slot| slot.terminals);
+    let check = |harness: &Harness| {
+        harness
+            .actor
+            .servers
+            .running(&key)
+            .map(|running| running.terminal_check)
+    };
 
     harness.actor.retire_idle(past_idle());
     harness
@@ -852,8 +889,6 @@ async fn the_idle_check_asks_a_server_found_busy_again_after_another_idle_time()
 
 #[tokio::test]
 async fn close_archived_cancels_a_starting_server_and_waits_for_it_to_close() {
-    // Catches `close_archived` ignoring `Server::Starting`, answering early and letting a later
-    // `Done::Connected` transition the archived thread's slot to `Server::Up` and leak a process.
     let mut harness = Harness::start().await;
     let key = harness.key();
     assert!(harness.actor.connection(&key).unwrap().is_none());
@@ -888,8 +923,6 @@ async fn close_archived_cancels_a_starting_server_and_waits_for_it_to_close() {
 
 #[tokio::test]
 async fn close_archived_removes_a_queued_thread_from_the_wait_queue() {
-    // Catches `close_archived` leaving an archived thread in `servers.waiting` so `admit_waiting`
-    // can later start a Codex process for it.
     let mut harness = Harness::start().await;
     let key = harness.key();
     harness.actor.servers.wait(&key);
@@ -907,4 +940,486 @@ async fn close_archived_removes_a_queued_thread_from_the_wait_queue() {
     assert!(closed.is_ok(), "{closed:?}");
     assert!(!harness.actor.servers.waits(&key));
     harness.close().await;
+}
+
+#[tokio::test]
+async fn stop_server_moves_dying_process_out_of_up_state() {
+    let mut harness = Harness::start().await;
+    harness
+        .attached_reply()
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    let key = harness.key();
+
+    harness.actor.stop_server(&key, "write failed").await;
+
+    assert!(
+        harness.actor.servers.codex(&key).is_none(),
+        "dying server must no longer be returned by codex()"
+    );
+    assert!(
+        harness.actor.servers.any_up().is_none(),
+        "dying server must no longer be returned by any_up()"
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_stop_timeout_kill_starts_no_restart_backoff() {
+    let mut harness = Harness::start().await;
+    harness
+        .attached_reply()
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    let message_id = MessageId::new("hung".into());
+    harness.send(&harness.thread_id.clone(), &message_id).await;
+    harness.actor.dispatch(&harness.thread_id).await;
+    harness.held("turn/start").await;
+    harness
+        .control(
+            "test/settleTurn",
+            json!({
+                "method": "turn/start",
+                "result": { "turn": { "id": "hung-turn", "items": [], "status": "inProgress" } },
+            }),
+        )
+        .await;
+    harness
+        .completion(|done| matches!(done, Done::StartAnswered { .. }))
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    let (stop_tx, _stop_rx) = oneshot::channel();
+    harness.actor.stop(&harness.thread_id, stop_tx).await;
+    let stop_id =
+        harness.actor.threads[&harness.thread_id]
+            .attached()
+            .and_then(|attached| match &attached.turn {
+                crate::providers::codex::threads::TurnState::Running {
+                    work:
+                        crate::providers::codex::threads::TurnWork {
+                            stop:
+                                crate::providers::codex::threads::StopRequest::Requested {
+                                    stop_id, ..
+                                },
+                            ..
+                        },
+                    ..
+                } => Some(*stop_id),
+                _ => None,
+            })
+            .expect("stop armed a stop_id");
+
+    let key = harness.key();
+    harness
+        .actor
+        .on_stop_expired(&harness.thread_id.clone(), stop_id);
+    loop {
+        let frame = tokio::time::timeout(WAIT, harness.actor.frames.recv())
+            .await
+            .expect("terminated server exits")
+            .expect("actor holds a sender");
+        let exited = frame.key == key && matches!(frame.incoming, Incoming::Exited(_));
+        if frame.generation == harness.actor.servers.generation(&frame.key) {
+            harness.actor.on_incoming(frame.key, frame.incoming).await;
+        }
+        if exited {
+            break;
+        }
+    }
+
+    let in_backoff = harness
+        .actor
+        .servers
+        .get(&key)
+        .is_some_and(|slot| slot.restarts.in_backoff());
+    harness.close().await;
+    assert!(
+        !in_backoff,
+        "a kill after a stop timeout is not a failed start, so no restart backoff follows"
+    );
+}
+
+#[tokio::test]
+async fn archived_closing_refuses_deferred_commands_and_never_respawns_on_exit() {
+    let mut harness = Harness::start().await;
+    harness
+        .attached_reply()
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    let message_id = MessageId::new("uncertain".into());
+    harness.send(&harness.thread_id.clone(), &message_id).await;
+    let uncertain = message_id.clone();
+    harness
+        .actor
+        .write(&harness.thread_id, move |write| {
+            write.set_message_status(&uncertain, MessageStatus::Submitting)?;
+            queue::mark_uncertain(write, uncertain, "lost".into())
+        })
+        .await
+        .unwrap();
+    let key = harness.key();
+
+    let (close_tx, close_rx) = oneshot::channel();
+    harness
+        .actor
+        .close_archived(&harness.thread_id.clone(), close_tx);
+
+    let (skills_tx, mut skills_rx) = oneshot::channel();
+    harness
+        .actor
+        .on_command(Command::Deferrable(DeferrableCommand::Skills {
+            thread_id: harness.thread_id.clone(),
+            reply: skills_tx,
+        }))
+        .await;
+    let (run_tx, mut run_rx) = oneshot::channel();
+    harness
+        .actor
+        .on_command(Command::Deferrable(DeferrableCommand::Run {
+            thread_id: harness.thread_id.clone(),
+            command: vec!["echo".into()],
+            timeout: WAIT,
+            reply: run_tx,
+        }))
+        .await;
+    let (discard_tx, mut discard_rx) = oneshot::channel();
+    harness
+        .actor
+        .on_command(Command::Deferrable(DeferrableCommand::Discard {
+            thread_id: harness.thread_id.clone(),
+            message_id,
+            reply: discard_tx,
+        }))
+        .await;
+
+    let skills_reply = skills_rx.try_recv();
+    let run_reply = run_rx.try_recv();
+    let discard_reply = discard_rx.try_recv();
+
+    loop {
+        let frame = tokio::time::timeout(WAIT, harness.actor.frames.recv())
+            .await
+            .expect("archived server exits")
+            .expect("actor holds a sender");
+        let exited = frame.key == key && matches!(frame.incoming, Incoming::Exited(_));
+        if frame.generation == harness.actor.servers.generation(&frame.key) {
+            harness.actor.on_incoming(frame.key, frame.incoming).await;
+        }
+        if exited {
+            break;
+        }
+    }
+    tokio::time::timeout(WAIT, close_rx)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let slot_after_exit = harness.actor.servers.get(&key).is_some();
+    let waits_after_exit = harness.actor.servers.waits(&key);
+    harness.close().await;
+
+    assert!(
+        matches!(skills_reply, Ok(Err(ProviderError::Conflict(_)))),
+        "skills must be refused immediately while archived-closing: {skills_reply:?}"
+    );
+    assert!(
+        matches!(run_reply, Ok(Err(ProviderError::Conflict(_)))),
+        "run must be refused immediately while archived-closing: {run_reply:?}"
+    );
+    assert!(
+        matches!(discard_reply, Ok(Err(ProviderError::Conflict(_)))),
+        "discard must be refused immediately while archived-closing: {discard_reply:?}"
+    );
+    assert!(!waits_after_exit, "archived slot must not be re-queued");
+    assert!(
+        !slot_after_exit,
+        "archived slot must not respawn after exit"
+    );
+}
+
+#[tokio::test]
+async fn late_quiet_reply_does_not_mark_closing_server_keep_alive() {
+    use crate::providers::codex::servers::THREAD_IDLE_CLOSE;
+
+    let mut harness = Harness::start().await;
+    harness
+        .attached_reply()
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    let key = harness.key();
+    let terminal = json!({ "command": "npm run dev", "cwd": "/project", "itemId": "item-1",
+                           "processId": "process-1" });
+    harness
+        .control(
+            "test/backgroundTerminals",
+            json!({ "terminals": [terminal] }),
+        )
+        .await;
+
+    harness
+        .actor
+        .retire_idle(Instant::now() + THREAD_IDLE_CLOSE + Duration::from_secs(1));
+    let late_quiet = harness
+        .completion(|done| matches!(done, Done::Quiet { .. }))
+        .await;
+
+    let (close_tx, close_rx) = oneshot::channel();
+    harness
+        .actor
+        .close_archived(&harness.thread_id.clone(), close_tx);
+    late_quiet.apply(&mut harness.actor).await;
+
+    let terminal_check = harness
+        .actor
+        .servers
+        .running(&key)
+        .map(|running| running.terminal_check);
+    tokio::time::timeout(WAIT, close_rx)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    harness.close().await;
+    assert_eq!(
+        terminal_check, None,
+        "a closing server cannot hold a TerminalCheck or be marked KeepAlive by a late Done::Quiet"
+    );
+}
+
+#[tokio::test]
+async fn close_all_answers_starting_then_archived_waiters() {
+    let mut harness = Harness::start().await;
+    let key = harness.key();
+    assert!(harness.actor.connection(&key).unwrap().is_none());
+
+    let (close_tx, mut close_rx) = oneshot::channel();
+    harness
+        .actor
+        .close_archived(&harness.thread_id.clone(), close_tx);
+
+    harness.actor.shutdown().await;
+
+    let answer = close_rx.try_recv();
+    harness.close().await;
+    assert!(
+        matches!(answer, Ok(Ok(()))),
+        "close_all must finish pending StartingThenArchived and answer its waiters: {answer:?}"
+    );
+}
+
+async fn starting_turn() -> (Harness, MessageId) {
+    let mut harness = Harness::start().await;
+    harness
+        .attached_reply()
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    let message_id = MessageId::new("first".into());
+    harness.send(&harness.thread_id.clone(), &message_id).await;
+    harness.actor.dispatch(&harness.thread_id).await;
+    harness.held("turn/start").await;
+    (harness, message_id)
+}
+
+async fn answer_start(harness: &mut Harness, turn_id: &str) {
+    harness
+        .control(
+            "test/settleTurn",
+            json!({ "method": "turn/start", "result": {
+                "turn": { "id": turn_id, "items": [], "status": "inProgress" }
+            } }),
+        )
+        .await;
+    harness
+        .completion(|done| matches!(done, Done::StartAnswered { .. }))
+        .await
+        .apply(&mut harness.actor)
+        .await;
+}
+
+fn is_turn_completed(incoming: &Incoming) -> bool {
+    matches!(
+        incoming,
+        Incoming::Notification(kratos_codex_client::Notification::TurnCompleted(_))
+    )
+}
+
+#[tokio::test]
+async fn a_start_whose_acceptance_is_not_recorded_settles_its_message_and_stop_on_exit() {
+    let (mut harness, message_id) = starting_turn().await;
+    let (reply, mut stopped) = oneshot::channel();
+    harness.actor.stop(&harness.thread_id, reply).await;
+    let database = harness.database();
+    database
+        .execute_batch(
+            "CREATE TRIGGER refuse_accepted BEFORE UPDATE OF status ON thread_messages
+             WHEN NEW.status = 'accepted' BEGIN SELECT RAISE(ABORT, 'refuse accepted'); END;",
+        )
+        .unwrap();
+
+    answer_start(&mut harness, "unrecorded-turn").await;
+    database
+        .execute_batch("DROP TRIGGER refuse_accepted")
+        .unwrap();
+    harness
+        .apply_incoming_until(|incoming| matches!(incoming, Incoming::Exited(_)))
+        .await;
+
+    let message = harness
+        .actor
+        .message(&harness.thread_id, &message_id)
+        .await
+        .unwrap();
+    let details = harness.details().await;
+    let stopped = stopped.try_recv();
+    harness.close().await;
+    assert!(
+        matches!(message.status, MessageStatus::Unknown { .. })
+            && details.running_turn.is_none()
+            && matches!(stopped, Ok(Ok(()))),
+        "message {:?}, running turn {:?}, stop {stopped:?}",
+        message.status,
+        details.running_turn
+    );
+}
+
+#[tokio::test]
+async fn a_turn_end_that_is_not_recorded_is_settled_when_codex_exits() {
+    let (mut harness, _) = starting_turn().await;
+    answer_start(&mut harness, "turn-1").await;
+    let native_id = harness.native_id();
+    harness
+        .control(
+            "test/ask",
+            json!({ "requestId": "ask-1", "method": "item/commandExecution/requestApproval",
+                    "params": { "threadId": native_id, "turnId": "turn-1", "itemId": "item-1",
+                                "startedAtMs": 0, "command": "ls", "cwd": "/work" } }),
+        )
+        .await;
+    harness
+        .apply_incoming_until(|incoming| matches!(incoming, Incoming::Request(_)))
+        .await;
+    let waiting_before = harness.details().await.approvals.len();
+    let database = harness.database();
+    database
+        .execute_batch(
+            "CREATE TRIGGER refuse_turn_end BEFORE UPDATE OF running_turn ON threads
+             WHEN NEW.running_turn IS NULL BEGIN SELECT RAISE(ABORT, 'refuse turn end'); END;",
+        )
+        .unwrap();
+
+    harness
+        .emit(
+            "turn/completed",
+            json!({ "threadId": native_id,
+                    "turn": { "id": "turn-1", "items": [], "status": "completed" } }),
+        )
+        .await;
+    harness.apply_incoming_until(is_turn_completed).await;
+    database
+        .execute_batch("DROP TRIGGER refuse_turn_end")
+        .unwrap();
+    harness
+        .apply_incoming_until(|incoming| matches!(incoming, Incoming::Exited(_)))
+        .await;
+
+    let details = harness.details().await;
+    harness.close().await;
+    assert_eq!(waiting_before, 1, "the approval waited on the user");
+    assert!(
+        details.running_turn.is_none() && details.approvals.is_empty(),
+        "running turn {:?}, waiting approvals {}",
+        details.running_turn,
+        details.approvals.len()
+    );
+}
+
+#[tokio::test]
+async fn a_delivery_check_from_before_codex_closed_the_thread_cannot_accept_its_message() {
+    let (mut harness, message_id) = pending_steer().await;
+    let native_id = harness.native_id();
+    harness
+        .control(
+            "test/settleTurn",
+            json!({ "method": "turn/steer", "result": { "turnId": "old-turn" } }),
+        )
+        .await;
+    let mut steer = harness
+        .completion(|done| matches!(done, Done::Steered { .. }))
+        .await;
+    let Done::Steered { result, .. } = &mut steer.done else {
+        unreachable!("the completion predicate selected a steer")
+    };
+    *result = Err(RequestError::Rpc {
+        code: -32000,
+        message: "acknowledgement lost".into(),
+    });
+    steer.apply(&mut harness.actor).await;
+    let old_check = harness
+        .completion(|done| matches!(done, Done::DeliveryChecked { .. }))
+        .await;
+
+    harness
+        .emit("thread/closed", json!({ "threadId": native_id }))
+        .await;
+    harness
+        .apply_incoming_until(|incoming| {
+            matches!(
+                incoming,
+                Incoming::Notification(kratos_codex_client::Notification::ThreadClosed(_))
+            )
+        })
+        .await;
+    old_check.apply(&mut harness.actor).await;
+
+    let message = harness
+        .actor
+        .message(&harness.thread_id, &message_id)
+        .await
+        .unwrap();
+    harness.close().await;
+    assert!(
+        matches!(message.status, MessageStatus::Unknown { .. }),
+        "{:?}",
+        message.status
+    );
+}
+
+#[tokio::test]
+async fn another_turn_s_completion_cannot_hide_the_starting_turn_s_early_completion() {
+    let (mut harness, message_id) = starting_turn().await;
+    let native_id = harness.native_id();
+    for turn_id in ["new-turn", "other-turn"] {
+        harness
+            .emit(
+                "turn/completed",
+                json!({ "threadId": native_id,
+                        "turn": { "id": turn_id, "items": [], "status": "completed" } }),
+            )
+            .await;
+        harness.apply_incoming_until(is_turn_completed).await;
+    }
+
+    answer_start(&mut harness, "new-turn").await;
+
+    let message = harness
+        .actor
+        .message(&harness.thread_id, &message_id)
+        .await
+        .unwrap();
+    let details = harness.details().await;
+    harness.close().await;
+    assert_eq!(
+        message.status,
+        MessageStatus::Accepted {
+            turn_id: TurnId::new("new-turn".into())
+        }
+    );
+    assert_eq!(details.running_turn, None, "the new turn already finished");
 }

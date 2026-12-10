@@ -1,8 +1,3 @@
-//! Job objects that contain this process for its lifetime and each child's process tree.
-//!
-//! Each unsafe block states the invariant that
-//! makes its call sound; none of them reads or writes memory that Rust does not own for the whole
-//! call.
 #![allow(unsafe_code, reason = "the job object API has no safe wrapper in std")]
 
 use std::io;
@@ -25,14 +20,10 @@ use windows_sys::Win32::System::Threading::{
     THREAD_SUSPEND_RESUME,
 };
 
-/// The exit code every process in the tree gets when the owner ends it.
 const ENDED_BY_OWNER: u32 = 1;
 
 static CONTAINED: Mutex<bool> = Mutex::new(false);
 
-/// Keeps future children in a kill-on-close job owned until this process exits.
-///
-/// Call before starting children. An incompatible enclosing job makes this fail.
 pub fn contain_current_process() -> io::Result<()> {
     let mut contained = CONTAINED
         .lock()
@@ -41,14 +32,16 @@ pub fn contain_current_process() -> io::Result<()> {
         return Ok(());
     }
     let job = new_job()?;
-    // SAFETY: the job is open and GetCurrentProcess returns this process's valid pseudo-handle.
     if unsafe { AssignProcessToJobObject(job.0, GetCurrentProcess()) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    // Closing this job would kill us too. Windows closes the non-inherited handle at process exit.
-    std::mem::forget(job);
+    keep_open_until_this_process_exits(job);
     *contained = true;
     Ok(())
+}
+
+fn keep_open_until_this_process_exits(job: OwnedHandle) {
+    std::mem::forget(job);
 }
 
 #[derive(Debug)]
@@ -57,8 +50,6 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
-    /// Starts the child suspended, puts it in a new kill-on-close job, then lets it run. A failure
-    /// at any step ends the child before returning, so no process runs outside a job.
     pub(crate) fn spawn(command: &mut Command) -> io::Result<(Tree, Child)> {
         if !*CONTAINED
             .lock()
@@ -80,7 +71,6 @@ impl Tree {
     }
 
     pub(crate) fn end(&mut self) -> io::Result<()> {
-        // SAFETY: `self.job` is a job handle this value owns and keeps open.
         if unsafe { TerminateJobObject(self.job.0, ENDED_BY_OWNER) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -93,16 +83,13 @@ impl Tree {
 }
 
 fn new_job() -> io::Result<OwnedHandle> {
-    // SAFETY: null attributes and a null name ask for an unnamed job with default security.
     let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if job.is_null() {
         return Err(io::Error::last_os_error());
     }
     let job = OwnedHandle(job);
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    // Breaking away needs JOB_OBJECT_LIMIT_BREAKAWAY_OK, which is left unset.
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SAFETY: `limits` lives until the call returns, and the length is its exact size.
     let set = unsafe {
         SetInformationJobObject(
             job.0,
@@ -121,8 +108,6 @@ fn join_and_resume(job: &OwnedHandle, child: &Child) -> io::Result<()> {
     let process = child
         .raw_handle()
         .ok_or_else(|| io::Error::other("the child exited before it joined its job"))?;
-    // SAFETY: both handles are open: the job is owned by the caller, and tokio keeps the process
-    // handle open while it tracks the child.
     if unsafe { AssignProcessToJobObject(job.0, process.cast()) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -132,10 +117,7 @@ fn join_and_resume(job: &OwnedHandle, child: &Child) -> io::Result<()> {
     resume_threads(id)
 }
 
-/// A process created suspended has one thread, its main thread, and std does not hand out its
-/// handle. A snapshot of the system's threads finds it by its owner's process id.
 fn resume_threads(process_id: u32) -> io::Result<()> {
-    // SAFETY: a thread snapshot takes no pointers; 0 means "every process".
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
@@ -151,15 +133,12 @@ fn resume_threads(process_id: u32) -> io::Result<()> {
         dwFlags: 0,
     };
     let mut resumed = 0;
-    // SAFETY: `entry` is a THREADENTRY32 whose dwSize is set, as the call requires, and it outlives
-    // the call.
     let mut found = unsafe { Thread32First(snapshot.0, &raw mut entry) } != 0;
     while found {
         if entry.th32OwnerProcessID == process_id {
             resume_thread(entry.th32ThreadID)?;
             resumed += 1;
         }
-        // SAFETY: as for Thread32First.
         found = unsafe { Thread32Next(snapshot.0, &raw mut entry) } != 0;
     }
     if resumed == 0 {
@@ -171,13 +150,11 @@ fn resume_threads(process_id: u32) -> io::Result<()> {
 }
 
 fn resume_thread(thread_id: u32) -> io::Result<()> {
-    // SAFETY: OpenThread takes no pointers; a null result is checked before use.
     let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, thread_id) };
     if thread.is_null() {
         return Err(io::Error::last_os_error());
     }
     let thread = OwnedHandle(thread);
-    // SAFETY: `thread` is open with THREAD_SUSPEND_RESUME access.
     if unsafe { ResumeThread(thread.0) } == u32::MAX {
         return Err(io::Error::last_os_error());
     }
@@ -187,16 +164,11 @@ fn resume_thread(thread_id: u32) -> io::Result<()> {
 #[derive(Debug)]
 struct OwnedHandle(HANDLE);
 
-// SAFETY: a kernel handle is a process-wide index, valid from any thread. Nothing here hands out
-// the raw value, and the handle is closed exactly once, by Drop.
 unsafe impl Send for OwnedHandle {}
-// SAFETY: as for Send; the calls made through a shared reference are thread-safe kernel calls.
 unsafe impl Sync for OwnedHandle {}
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
-        // SAFETY: the handle is open and owned by this value, so closing it once here is the
-        // only close. For a job, the close ends every process still in it.
         unsafe { CloseHandle(self.0) };
     }
 }

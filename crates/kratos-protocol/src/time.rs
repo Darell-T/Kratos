@@ -3,11 +3,6 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-/// A UTC instant and the text accepted by `humantime::parse_rfc3339`.
-///
-/// Parsing keeps text verbatim, without assuming it sorts in time order. [`Timestamp::at`]
-/// formats the sortable JavaScript `Date.toISOString()` millisecond shape. Ordered storage
-/// columns are written from that formatter through [`Timestamp::now`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Timestamp {
@@ -15,7 +10,6 @@ pub struct Timestamp {
     instant: SystemTime,
 }
 
-/// Invalid timestamp text or a system time outside the supported years 1970 to 9999.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimestampError {
     InvalidText { text: String },
@@ -36,21 +30,10 @@ impl fmt::Display for TimestampError {
 impl std::error::Error for TimestampError {}
 
 impl Timestamp {
-    /// The current wall-clock time, truncated to milliseconds.
-    ///
-    /// Wall-clock time can step backwards, so a timestamp orders listings for display only. Event
-    /// order comes from [`crate::Seq`].
-    ///
-    /// # Errors
-    /// Returns TimestampError when the system clock is outside the supported RFC 3339 range.
     pub fn now() -> Result<Timestamp, TimestampError> {
         Timestamp::at(SystemTime::now())
     }
 
-    /// `time`, truncated to milliseconds.
-    ///
-    /// # Errors
-    /// Returns TimestampError when `time` cannot be represented in the supported RFC 3339 range.
     pub fn at(time: SystemTime) -> Result<Timestamp, TimestampError> {
         if time < SystemTime::UNIX_EPOCH {
             return Err(TimestampError::OutOfRange { time });
@@ -64,7 +47,6 @@ impl Timestamp {
         Self::try_from(text)
     }
 
-    /// The instant the text names.
     pub fn instant(&self) -> SystemTime {
         self.instant
     }

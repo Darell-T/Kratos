@@ -1,8 +1,3 @@
-//! Plan-change requests (D32). A member asks to change the agreed plan, most often to touch more
-//! files. The request always pauses for the user, even with a planner. The user allows it, declines
-//! it, or asks for a new plan, and can add instructions to any of the three. A plan change is only
-//! an explicit outcome a member returns. The rules never detect a contradiction on their own.
-
 use kratos_teams::decisions::{Decision, DecisionKind, PlanChangeResponse};
 use kratos_teams::facts::{Ended, Fact, StoredFact};
 use kratos_teams::fold::fold;
@@ -14,7 +9,6 @@ use kratos_teams::view::{ApprovedBy, Brief, PlanState, Resolution, Waiting, Work
 use crate::replay::*;
 use crate::support::*;
 
-/// The implementer's messages that do the work, without the one that wrote the plan.
 fn building(task: &ScriptedTask) -> Vec<&kratos_teams::view::Run> {
     runs(task, Role::Implementer)
         .into_iter()
@@ -22,7 +16,6 @@ fn building(task: &ScriptedTask) -> Vec<&kratos_teams::view::Run> {
         .collect()
 }
 
-/// A two-member task with planning on, past plan approval, with the scope `src/login/**`.
 fn planned_task(implementer: Vec<Ended>, reviewer: Vec<Ended>) -> ScriptedTask {
     let mut turns = vec![plan_ready()];
     turns.extend(implementer);

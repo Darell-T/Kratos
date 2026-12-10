@@ -1,7 +1,0 @@
-node_modules
-dist
-package-lock.json
-packages/codex/src/generated
-crates
-tools
-target

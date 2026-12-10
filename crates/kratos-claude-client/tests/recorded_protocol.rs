@@ -1,5 +1,3 @@
-//! Compatibility facts pinned to the recorded native CLI rather than inferred from SDK types.
-
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -37,7 +35,6 @@ fn results(scenario: &str) -> Vec<TurnResult> {
 
 #[test]
 fn initialize_accounts_preserve_pro_and_signed_out_shapes_without_identity() {
-    // Catches requiring tokenSource for a subscription login or exposing account identity in raw data.
     let pro = rows("s0-protocol-smoke/a-logged-in")
         .into_iter()
         .find(|row| row.dir == "in" && row.msg["type"] == "control_response")
@@ -62,7 +59,6 @@ fn initialize_accounts_preserve_pro_and_signed_out_shapes_without_identity() {
 
 #[test]
 fn only_dequeued_replay_is_acceptance_and_folded_result_keeps_both_messages() {
-    // Catches acknowledging queued messages or losing the second message in a folded native turn.
     let rows = rows("s2-message-acknowledgement/b-fold");
     let sent: Vec<String> = rows
         .iter()
@@ -108,7 +104,6 @@ fn only_dequeued_replay_is_acceptance_and_folded_result_keeps_both_messages() {
 
 #[test]
 fn sequential_turns_repeat_init_and_lifecycle_frames_remain_available() {
-    // Catches treating session init as a one-shot frame or discarding undeclared command lifecycle data.
     let parsed: Vec<_> = rows("s2-message-acknowledgement/a-sequential")
         .into_iter()
         .filter(|row| row.dir == "in" && !row.msg["type"].as_str().unwrap().starts_with("control_"))
@@ -126,7 +121,6 @@ fn sequential_turns_repeat_init_and_lifecycle_frames_remain_available() {
 
 #[test]
 fn tools_and_streaming_interrupts_end_as_interrupted_before_a_queued_message_runs() {
-    // Catches mapping Claude's error-shaped interrupt to failure or attaching the next message to it.
     let tools = results("s4-interrupt/a-running-tool");
     assert_eq!(tools.len(), 2);
     assert_eq!(tools[0].outcome, TurnOutcome::Interrupted);
@@ -140,7 +134,6 @@ fn tools_and_streaming_interrupts_end_as_interrupted_before_a_queued_message_run
 
 #[test]
 fn real_rate_limit_event_keeps_two_windows_and_unix_second_resets() {
-    // Catches reading utilization from the wrong nesting or interpreting reset seconds as milliseconds.
     let row = rows("s1-launch-and-stream")
         .into_iter()
         .find(|row| row.msg["type"] == "rate_limit_event")
@@ -163,7 +156,6 @@ fn real_rate_limit_event_keeps_two_windows_and_unix_second_resets() {
 
 #[test]
 fn structured_output_and_failure_text_follow_the_typescript_result_contract() {
-    // Catches dropping reports, overriding an empty plural list, or losing a failed turn's error text.
     let report = results("s7-forced-report-format/c-initialize-only");
     assert_eq!(
         report.last().unwrap().structured_output,
@@ -201,7 +193,6 @@ fn structured_output_and_failure_text_follow_the_typescript_result_contract() {
 
 #[test]
 fn plan_write_and_bypass_question_still_request_permission_in_the_recordings() {
-    // Catches transport assumptions that suppress plan writes or AskUserQuestion callbacks.
     let plan = rows("s9-plan-mode-and-ask-user-question/a-plan");
     let requests: Vec<_> = plan
         .iter()
@@ -241,7 +232,6 @@ fn plan_write_and_bypass_question_still_request_permission_in_the_recordings() {
 
 #[test]
 fn native_session_id_and_subscription_login_survive_a_recorded_resume() {
-    // Catches changing native identity on resume or mistaking subscription login for an API key.
     let first: Vec<_> = rows("s5-resume/run1")
         .into_iter()
         .filter_map(|row| match StreamMessage::parse(row.msg) {
@@ -284,7 +274,6 @@ fn native_session_id_and_subscription_login_survive_a_recorded_resume() {
 
 #[test]
 fn a_cancelled_queued_message_is_not_in_the_completed_turn() {
-    // Catches attaching a cancelled asynchronous message to a completed native turn.
     let rows = rows("s2-message-acknowledgement/c-cancel");
     let cancelled = rows
         .iter()
@@ -309,7 +298,6 @@ fn a_cancelled_queued_message_is_not_in_the_completed_turn() {
 
 #[tokio::test]
 async fn native_transcript_reconciliation_includes_user_rows_and_folded_attachments() {
-    // Catches losing a folded message after restart because it was stored as an attachment.
     let delivered = delivered_message_ids(&recordings().join("native-fold.jsonl"))
         .await
         .unwrap();
@@ -323,7 +311,6 @@ async fn native_transcript_reconciliation_includes_user_rows_and_folded_attachme
 
 #[tokio::test]
 async fn a_torn_last_line_keeps_the_earlier_ids_and_says_delivery_may_be_unknown() {
-    // Catches failing the whole read after a crash mid-write, when the earlier rows still prove delivery.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("session.jsonl");
     std::fs::write(
@@ -374,7 +361,6 @@ async fn a_malformed_line_before_the_tail_marks_the_evidence_incomplete_and_late
 
 #[test]
 fn session_flags_follow_transcript_existence_and_pin_directory_encoding() {
-    // Catches choosing the mutually exclusive native flags incorrectly or changing the measured layout.
     let home = tempfile::tempdir().unwrap();
     let id: SessionId = "00000000-0000-4000-8000-000000000001".parse().unwrap();
     let cwd = Path::new("C:\\project one\\a.b");
@@ -398,7 +384,6 @@ fn session_flags_follow_transcript_existence_and_pin_directory_encoding() {
 
 #[test]
 fn locator_reports_override_and_actual_path_search() {
-    // Catches ignoring an explicit invalid override or returning a later CLI after an earlier launcher.
     let directory = tempfile::tempdir().unwrap();
     let invalid = directory.path().join("missing.exe");
     let error = locate_claude(Some(invalid.as_os_str()), None)
@@ -426,7 +411,6 @@ fn locator_reports_override_and_actual_path_search() {
 
 #[test]
 fn future_message_types_survive_but_known_malformed_messages_are_errors() {
-    // Catches dropping self-updated protocol frames or disguising malformed results as unknown messages.
     let raw = json!({"type":"future_notification", "new_field":42});
     assert_eq!(
         StreamMessage::parse(raw.clone()).unwrap(),
@@ -447,7 +431,6 @@ fn future_message_types_survive_but_known_malformed_messages_are_errors() {
 #[tokio::test]
 async fn malformed_delivery_markers_mark_the_evidence_incomplete_instead_of_reporting_non_delivery()
 {
-    // Catches resending accepted work because a malformed native marker was silently skipped.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("session.jsonl");
     for row in [

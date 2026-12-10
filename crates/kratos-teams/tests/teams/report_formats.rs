@@ -1,7 +1,3 @@
-//! What agents hand back. The schemas both CLIs force on a final reply must stay inside the strict
-//! subset they accept, and a reply that cannot be used must become an error the agent can act on,
-//! without a panic.
-
 use kratos_protocol::TurnChanges;
 use kratos_teams::reports::{
     FinalReply, FindingId, Report, ReportKind, Reported, SchemaError, Verdict, parse_report,
@@ -11,7 +7,6 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// Every `ReportKind`, read from its derived schema, so a new kind cannot be left out.
 fn every_kind() -> Vec<ReportKind> {
     let schema = serde_json::to_value(schemars::schema_for!(ReportKind)).expect("a schema");
     let names = schema["enum"]
@@ -88,6 +83,29 @@ fn every_report_schema_requires_every_property_and_allows_no_extras() {
             );
         }
     }
+}
+
+#[test]
+fn every_report_schema_tells_the_agent_what_each_status_means_and_what_counts_as_evidence() {
+    for kind in every_kind() {
+        let status = &report_json_schema(kind)["properties"]["status"]["description"];
+        let status = status.as_str().unwrap_or_default();
+        for meaning in ["done:", "blocked:", "question:"] {
+            assert!(status.contains(meaning), "{kind:?} status says {status:?}");
+        }
+    }
+    let finding = &report_json_schema(ReportKind::Review)["properties"]["findings"]["items"];
+    let evidence = finding["properties"]["evidence"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        evidence.contains("exits non-zero"),
+        "evidence says {evidence:?}"
+    );
+    assert!(
+        evidence.contains("12 characters"),
+        "evidence says {evidence:?}"
+    );
 }
 
 #[test]
@@ -248,7 +266,6 @@ fn blank_text_the_schema_cannot_forbid_is_refused_with_the_field_that_holds_it()
 
 #[test]
 fn teams_refuses_a_bom_only_summary_like_the_protocol_does() {
-    // Catches Teams accepting U+FEFF text that RequiredText refuses as blank.
     let mut report = plan_json("done");
     report["summary"] = json!("\u{feff}");
     assert!(kratos_protocol::RequiredText::new("\u{feff}").is_none());
@@ -260,7 +277,6 @@ fn teams_refuses_a_bom_only_summary_like_the_protocol_does() {
 
 #[test]
 fn teams_accepts_a_next_line_only_summary_like_the_protocol_does() {
-    // Catches Teams refusing U+0085 text that RequiredText accepts as nonblank.
     let mut report = plan_json("done");
     report["summary"] = json!("\u{85}");
     assert!(kratos_protocol::RequiredText::new("\u{85}").is_some());
@@ -350,7 +366,6 @@ fn no_ask() -> Value {
 
 #[test]
 fn added_probe_destinations_must_stay_inside_the_repository_when_reports_are_read() {
-    // Catches unchecked probe destinations entering Teams under either probe policy.
     for destination in [
         "",
         "../x",
@@ -386,7 +401,6 @@ fn added_probe_destinations_must_stay_inside_the_repository_when_reports_are_rea
 
 #[test]
 fn a_repository_path_error_keeps_its_value_and_reason() {
-    // Catches a general repository-path error losing the rooted or climbing reason to a probe label.
     for (path, reason) in [("/outside/x", "is not relative"), ("../x", "climbs out")] {
         let error = kratos_teams::paths::RepoPath::new(path)
             .unwrap_err()
@@ -400,7 +414,6 @@ fn a_repository_path_error_keeps_its_value_and_reason() {
 
 #[test]
 fn a_checked_probe_destination_keeps_the_string_wire_shape_and_normalizes_separators() {
-    // Catches valid probe reports becoming unreadable after destination validation.
     let mut report = implementer_json("done", no_ask());
     report["added_probes"] = json!([{ "from": "probes/a.rs", "to": r"./tests\a.rs" }]);
     let Reported::Implementer {

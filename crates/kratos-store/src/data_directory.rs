@@ -2,19 +2,12 @@ use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The engine's exclusive hold on its data directory, released when this value drops.
-///
-/// It belongs to the open handle on `kratos.lock`, so the system releases it when the handle
-/// closes, including when the process dies. The file itself stays and is never deleted, because
-/// deleting a lock file races with the next engine opening it.
 pub(crate) struct DataDirectory {
     home: PathBuf,
     _lock: File,
 }
 
 impl DataDirectory {
-    /// Creates `home` if needed and locks it. `Err(InUse)` while another holder exists, in this
-    /// process or another.
     pub(crate) fn lock(home: &Path) -> Result<DataDirectory, DirectoryError> {
         fs::create_dir_all(home).map_err(io_error(home))?;
         let lock_path = home.join("kratos.lock");

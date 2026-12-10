@@ -1,10 +1,8 @@
-//! What handles ask of the actor. `on_command` hands each command to the method that serves it.
-
 use super::actor::{Actor, Command};
 use super::settings::check_settings;
 
 impl Actor {
-    // #lizard forgives: one arm per command, each a call.
+    // #lizard forgives
     pub(super) async fn on_command(&mut self, command: Command) {
         match command {
             Command::Decide {
@@ -75,14 +73,10 @@ impl Actor {
                 self.dispatch(&thread_id).await;
             }
             Command::RefreshOpenUsage { reply } => self.refresh_open_usage(reply),
-            Command::HoldForUpdate { reply } => self.hold_for_update(reply),
+            Command::HoldForUpdate { reply } => self.hold_for_update(reply).await,
             Command::EndUpdateHold { reply } => {
-                self.update_hold = super::actor::UpdateHold::Open;
-                let thread_ids: Vec<_> = self.threads.keys().cloned().collect();
-                for thread_id in thread_ids {
-                    self.dispatch(&thread_id).await;
-                }
-                let _ = reply.send(Ok(()));
+                let ended = self.end_update_hold().await;
+                let _ = reply.send(ended);
             }
             Command::WhenOpen { thread_id, waiter } => {
                 self.when_open(&thread_id, waiter).await;
@@ -104,14 +98,10 @@ impl Actor {
                 let _ = reply.send(check_settings(&settings));
             }
             Command::Access { thread_id, reply } => {
-                let access = self.load(&thread_id).await.map(|()| {
-                    let thread = &self.threads[&thread_id];
-                    if thread.is_busy() {
-                        thread.turn_settings().access()
-                    } else {
-                        thread.settings.access()
-                    }
-                });
+                let access = self
+                    .load(&thread_id)
+                    .await
+                    .map(|()| self.threads[&thread_id].turn_settings().access());
                 let _ = reply.send(access);
             }
             Command::RunsBackgroundWork { thread_id, reply } => {

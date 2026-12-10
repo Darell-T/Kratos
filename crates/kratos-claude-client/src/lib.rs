@@ -1,5 +1,3 @@
-//! Drives Claude Code's structured stream without linking its Agent SDK.
-
 mod connection;
 mod launch;
 mod locate;

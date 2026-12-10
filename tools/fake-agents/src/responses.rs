@@ -1,6 +1,3 @@
-//! A scripted Responses API for real-Codex integration tests. Only model responses are fake:
-//! Codex still chooses its tools, asks Kratos for approval, and executes through its sandbox.
-
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,10 +10,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::{Value, json};
 
-/// One response in a deterministic model script.
 pub enum Reply {
     Command(String),
-    /// A command that asks to run outside the sandbox, with the agent's reason.
     EscalatedCommand(String),
     Text(String),
 }
@@ -33,7 +28,6 @@ struct Script {
     requests: Vec<Value>,
 }
 
-/// Owns a localhost server. Dropping it stops accepting requests.
 pub struct Server {
     address: SocketAddr,
     script: Arc<Mutex<Script>>,
@@ -75,7 +69,6 @@ impl Server {
             .extend(replies);
     }
 
-    /// Full request bodies, including the tools Codex advertised and subsequent tool results.
     pub fn requests(&self) -> Vec<Value> {
         self.script
             .lock()
@@ -84,7 +77,6 @@ impl Server {
             .clone()
     }
 
-    /// Tool results returned to the model, deduplicated by call id across repeated input history.
     pub fn tool_outputs(&self) -> Vec<Value> {
         let mut outputs = std::collections::BTreeMap::new();
         for request in self.requests() {
@@ -147,23 +139,31 @@ async fn respond(State(script): State<Arc<Mutex<Script>>>, body: Bytes) -> Respo
             "content": [{ "type": "output_text", "text": text, "annotations": [] }],
         }),
     };
-    let events = [
-        json!({ "type": "response.created", "response": { "id": response_id, "status": "in_progress", "output": [] } }),
-        json!({ "type": "response.output_item.added", "output_index": 0, "item": item }),
-        json!({ "type": "response.output_item.done", "output_index": 0, "item": item }),
-        json!({ "type": "response.completed", "response": {
-            "id": response_id, "status": "completed", "output": [item],
-            "usage": { "input_tokens": 10, "output_tokens": 1, "total_tokens": 11 },
-        } }),
-    ];
-    let stream: String = events
-        .iter()
-        .map(|event| {
-            format!(
-                "event: {}\ndata: {event}\n\n",
-                event["type"].as_str().unwrap()
-            )
-        })
-        .collect();
+    let event = |event_type: &str, mut data: Value| {
+        data["type"] = json!(event_type);
+        format!("event: {event_type}\ndata: {data}\n\n")
+    };
+    let stream = [
+        event(
+            "response.created",
+            json!({ "response": { "id": response_id, "status": "in_progress", "output": [] } }),
+        ),
+        event(
+            "response.output_item.added",
+            json!({ "output_index": 0, "item": item }),
+        ),
+        event(
+            "response.output_item.done",
+            json!({ "output_index": 0, "item": item }),
+        ),
+        event(
+            "response.completed",
+            json!({ "response": {
+                "id": response_id, "status": "completed", "output": [item],
+                "usage": { "input_tokens": 10, "output_tokens": 1, "total_tokens": 11 },
+            } }),
+        ),
+    ]
+    .concat();
     ([(header::CONTENT_TYPE, "text/event-stream")], stream).into_response()
 }

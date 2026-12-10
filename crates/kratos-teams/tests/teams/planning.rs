@@ -1,7 +1,3 @@
-//! Planning, and the planner. A two-member Team plans only when the user turns it on, and then the
-//! implementer writes the plan. A three-member Team always plans first, and the planner writes the
-//! plan. The user approves any plan before an implementer starts (D28, D37).
-
 use kratos_teams::decisions::{Decision, DecisionKind};
 use kratos_teams::members::Role;
 use kratos_teams::view::{ApprovedBy, Brief, PlanState, Trouble, Waiting, Work};

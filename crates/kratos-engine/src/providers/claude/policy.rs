@@ -1,5 +1,3 @@
-//! Claude's permission table. Parsing and filesystem resolution precede this pure decision.
-
 use kratos_protocol::{AskReason, Permission, ThreadSettings};
 
 use crate::providers::writes;
@@ -51,7 +49,6 @@ mod tests {
 
     #[test]
     fn every_permission_and_plan_mode_obeys_the_complete_tool_table() {
-        // Catches permissions bypassing protected writes, dangerous commands, planning, or unknown tools.
         for permission in Permission::ALL {
             for plan_mode in [false, true] {
                 let settings = ThreadSettings {

@@ -7,35 +7,22 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::columns::{required_column, timestamp_column, to_column, unreadable};
 use crate::{Store, StoreError, ThreadWrite};
 
-/// Where a new message joins a thread's queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueuePlace {
     Back,
-    /// Ahead of every waiting message, for a continuation that carries on the turn before them.
     Front,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Enqueued {
     Added(Message),
-    /// A message with this id is already in the thread, so the client sent it again. Nothing was
-    /// written.
     Existing(Message),
-    /// The queue already holds `pending` undelivered messages, the most it may. Nothing was
-    /// written.
-    Full {
-        pending: usize,
-    },
+    Full { pending: usize },
 }
 
-/// Statuses of a message the provider has not taken yet. They count against the queue limit.
 const PENDING: &str = "'queued', 'submitting', 'failed', 'unknown'";
 
 impl ThreadWrite<'_> {
-    /// Adds a message to the thread's queue, unless the id is already in the thread or the queue
-    /// already holds `max_pending` undelivered messages (D85). Both checks run inside this write,
-    /// so two sends of one id store one message. `Err(MessageIdTaken)` when the thread holds the id
-    /// with another message, and `Err(ThreadArchived)` for a new message to an archived thread.
     pub fn enqueue_message(
         &mut self,
         id: &MessageId,
@@ -50,9 +37,7 @@ impl ThreadWrite<'_> {
             }
             return Ok(Enqueued::Existing(existing));
         }
-        if self.provider_thread()?.archived_at.is_some() {
-            return Err(StoreError::ThreadArchived(self.thread_id().clone()));
-        }
+        self.require_active_thread()?;
         let (pending, position) = self.queue_slot(place)?;
         if pending >= max_pending {
             return Ok(Enqueued::Full { pending });
@@ -84,9 +69,6 @@ impl ThreadWrite<'_> {
         Ok(Enqueued::Added(message))
     }
 
-    /// How many undelivered messages the queue holds, and the position a new message at `place`
-    /// takes. Positions only order the queue. A message at the front takes a position below every
-    /// message's, delivered ones included, so it can never reuse one.
     fn queue_slot(&self, place: QueuePlace) -> Result<(usize, i64), StoreError> {
         let (pending, first, last): (usize, Option<i64>, Option<i64>) =
             self.transaction.query_row(
@@ -107,12 +89,12 @@ impl ThreadWrite<'_> {
         Ok((pending, position))
     }
 
-    /// Records an allowed status change. An invalid transition returns `MessageTransition` and leaves the message unchanged.
     pub fn set_message_status(
         &mut self,
         id: &MessageId,
         status: MessageStatus,
     ) -> Result<Message, StoreError> {
+        self.require_active_thread()?;
         let current = message(&self.transaction, self.thread_id(), id)?.ok_or_else(|| {
             StoreError::UnknownMessage {
                 thread_id: self.thread_id().clone(),
@@ -145,9 +127,50 @@ impl ThreadWrite<'_> {
         Ok(Message { status, ..current })
     }
 
-    /// The thread's undelivered messages, oldest first, as this write sees them.
     pub fn pending_messages(&self) -> Result<Vec<Message>, StoreError> {
         pending_messages(&self.transaction, self.thread_id())
+    }
+
+    pub fn draft_queued_messages(&mut self) -> Result<Vec<Message>, StoreError> {
+        let queued: Vec<MessageId> = self
+            .pending_messages()?
+            .into_iter()
+            .filter(|message| message.status == MessageStatus::Queued)
+            .map(|message| message.id)
+            .collect();
+        queued
+            .iter()
+            .map(|id| self.set_message_status(id, MessageStatus::Draft))
+            .collect()
+    }
+
+    pub fn send_draft(
+        &mut self,
+        id: &MessageId,
+        max_pending: usize,
+    ) -> Result<Option<Message>, StoreError> {
+        let current = message(&self.transaction, self.thread_id(), id)?.ok_or_else(|| {
+            StoreError::UnknownMessage {
+                thread_id: self.thread_id().clone(),
+                message_id: id.clone(),
+            }
+        })?;
+        if current.status != MessageStatus::Draft {
+            return Err(StoreError::MessageTransition {
+                message_id: id.clone(),
+                from: current.status,
+                to: MessageStatus::Queued,
+            });
+        }
+        let (pending, position) = self.queue_slot(QueuePlace::Back)?;
+        if pending >= max_pending {
+            return Ok(None);
+        }
+        self.transaction.execute(
+            "UPDATE thread_messages SET position = ?1 WHERE thread_id = ?2 AND id = ?3",
+            params![position, self.thread_id().as_str(), id.as_str()],
+        )?;
+        self.set_message_status(id, MessageStatus::Queued).map(Some)
     }
 }
 
@@ -160,14 +183,19 @@ impl Store {
         message(&self.connection, thread_id, id)
     }
 
-    /// The messages the provider has not taken yet, in queue order: queued ones, the one being
-    /// sent, and ones that failed or whose delivery is uncertain.
     pub fn pending_messages(&self, thread_id: &ThreadId) -> Result<Vec<Message>, StoreError> {
         pending_messages(&self.connection, thread_id)
     }
 
-    /// Every message a provider was being sent when the engine stopped, by thread. After a restart
-    /// their delivery is uncertain.
+    pub fn drafts(&self, thread_id: &ThreadId) -> Result<Vec<Message>, StoreError> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {COLUMNS} FROM thread_messages WHERE thread_id = ?1 AND status = 'draft'
+             ORDER BY position"
+        ))?;
+        let messages = statement.query_map([thread_id.as_str()], message_from_row)?;
+        Ok(messages.collect::<Result<_, _>>()?)
+    }
+
     pub fn submitting_messages(&self) -> Result<Vec<(ThreadId, MessageId)>, StoreError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT thread_id, id FROM thread_messages WHERE status = 'submitting'
@@ -223,15 +251,11 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
     })
 }
 
-/// Whether a message may change from `from` to `to`. Anything else is a defect in the caller.
-///
-/// A message whose delivery is uncertain only leaves `unknown` for `accepted`, when the provider's
-/// history shows it, or `cancelled`, when the user discards it (D11).
 fn may_move(from: &MessageStatus, to: &MessageStatus) -> bool {
-    use MessageStatus::{Accepted, Cancelled, Failed, Queued, Submitting, Unknown};
+    use MessageStatus::{Accepted, Cancelled, Draft, Failed, Queued, Submitting, Unknown};
     match from {
-        Queued => matches!(to, Submitting | Cancelled),
-        // Back to `queued` when the provider refused a steer before acting on it.
+        Queued => matches!(to, Submitting | Draft | Cancelled),
+        Draft => matches!(to, Queued | Cancelled),
         Submitting => matches!(
             to,
             Accepted { .. } | Failed { .. } | Unknown { .. } | Queued
@@ -245,6 +269,7 @@ fn may_move(from: &MessageStatus, to: &MessageStatus) -> bool {
 pub(crate) fn status_name(status: &MessageStatus) -> &'static str {
     match status {
         MessageStatus::Queued => "queued",
+        MessageStatus::Draft => "draft",
         MessageStatus::Submitting => "submitting",
         MessageStatus::Accepted { .. } => "accepted",
         MessageStatus::Failed { .. } => "failed",
@@ -259,9 +284,10 @@ fn status_details(status: &MessageStatus) -> (Option<&str>, Option<&str>) {
         MessageStatus::Failed { error } | MessageStatus::Unknown { error } => {
             (None, Some(error.as_str()))
         }
-        MessageStatus::Queued | MessageStatus::Submitting | MessageStatus::Cancelled => {
-            (None, None)
-        }
+        MessageStatus::Queued
+        | MessageStatus::Draft
+        | MessageStatus::Submitting
+        | MessageStatus::Cancelled => (None, None),
     }
 }
 
@@ -272,6 +298,7 @@ fn status_from_columns(
 ) -> Option<MessageStatus> {
     Some(match status {
         "queued" => MessageStatus::Queued,
+        "draft" => MessageStatus::Draft,
         "submitting" => MessageStatus::Submitting,
         "accepted" => MessageStatus::Accepted {
             turn_id: TurnId::new(turn_id?),

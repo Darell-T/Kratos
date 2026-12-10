@@ -29,9 +29,6 @@ fn message_body(size: usize) -> Vec<u8> {
     format!(r#"{{"text":"{}"}}"#, "x".repeat(padding)).into_bytes()
 }
 
-/// Posts a body of `size` bytes the way a client does that gives up when a write fails: it writes
-/// the whole body, and only then reads the reply. The body is not JSON, because the engine must
-/// refuse an oversized one before it parses anything. `token` goes as the client token.
 pub(crate) fn post_whole_body_then_read(
     port: u16,
     path: &str,
@@ -54,8 +51,6 @@ pub(crate) fn post_whole_body_then_read(
     reply
 }
 
-/// An `unsubscribe` message padded with spaces to exactly `size` bytes: valid JSON that only its
-/// size can get refused.
 fn padded_unsubscribe(size: usize) -> String {
     let message = r#"{"type":"unsubscribe","threadId":"padding"}"#;
     format!("{message}{}", " ".repeat(size - message.len()))
@@ -63,7 +58,6 @@ fn padded_unsubscribe(size: usize) -> String {
 
 #[test]
 fn answers_the_health_check() {
-    // Catches a missing or renamed route, which the boot recipe and every lane poll first.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
 
@@ -205,7 +199,6 @@ fn shuts_down_with_an_incomplete_upload_still_connected() {
     interim.clear();
     stalled.read_line(&mut interim).unwrap();
     assert_eq!(interim, "\r\n");
-    // 100 Continue proves the server is reading this body before shutdown is requested.
     stalled.get_mut().write_all(b"{").unwrap();
 
     engine.shutdown();
@@ -221,7 +214,6 @@ fn shuts_down_with_an_incomplete_upload_still_connected() {
 #[test]
 #[cfg(windows)]
 fn shuts_down_gracefully_on_control_break() {
-    // Catches a launcher's Ctrl+Break being consumed without completing engine shutdown.
     use crate::running_engine::ShutdownSignal;
 
     let home = tempfile::tempdir().unwrap();
@@ -236,8 +228,6 @@ fn shuts_down_gracefully_on_control_break() {
 
 #[test]
 fn creates_a_workspace_a_thread_and_messages() {
-    // Catches lost trimming, a wrong status, a list that does not show what was created, or
-    // numbering that does not start at 1.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -260,7 +250,6 @@ fn creates_a_workspace_a_thread_and_messages() {
         json!([created.body])
     );
 
-    // A Claude thread queues its messages for the agent.
     let body = json!({ "workspaceId": workspace.id, "title": "first chat", "provider": "claude" });
     let created = client.post("/api/threads", &body).unwrap();
     assert_eq!(created.status, 201);
@@ -285,8 +274,6 @@ fn creates_a_workspace_a_thread_and_messages() {
 
 #[test]
 fn rejects_invalid_bodies_with_400() {
-    // Catches a validation gap, a rule that does not name its field, and a relative-path text that
-    // drifts from the TypeScript engine's (lane 9).
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -339,7 +326,6 @@ fn rejects_invalid_bodies_with_400() {
 
 #[test]
 fn rejects_a_workspace_path_that_is_a_file() {
-    // Catches a check that asks whether the path exists instead of whether it is a directory.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let file = home.path().join("file.txt");
@@ -354,10 +340,29 @@ fn rejects_a_workspace_path_that_is_a_file() {
     assert!(error_text(&reply).starts_with("Path is not an existing absolute directory: "));
 }
 
+#[cfg(windows)]
+#[test]
+fn a_folder_named_without_its_drive_is_refused_because_it_depends_on_the_current_drive() {
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let engine = RunningEngine::start(home.path());
+    let full = home.path().to_str().unwrap();
+    let without_drive = &full[full.find('\\').unwrap()..];
+    assert!(
+        std::path::Path::new(without_drive).is_dir(),
+        "{without_drive}"
+    );
+
+    for path in [without_drive.to_owned(), without_drive.replace('\\', "/")] {
+        let reply = engine
+            .client()
+            .post("/api/workspaces", &json!({ "name": "x", "path": path }))
+            .unwrap();
+        assert_eq!(reply.status, 400, "{path}");
+    }
+}
+
 #[test]
 fn rejects_malformed_and_blank_messages_without_storing_them() {
-    // Catches an event stored before its body was validated, and a body with something after the
-    // JSON value, which a parser that stops at the first value would accept.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -386,9 +391,6 @@ fn rejects_malformed_and_blank_messages_without_storing_them() {
 
 #[test]
 fn answers_404_for_unknown_threads_workspaces_and_paths() {
-    // Catches axum's own empty 404 or 405 leaking through, a path outside /api that reaches a
-    // route, an unreadable thread id that is not told apart from an unknown one, and a body read
-    // before the thread is looked up.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -465,9 +467,6 @@ fn answers_404_for_unknown_threads_workspaces_and_paths() {
 
 #[test]
 fn caps_request_bodies_at_1_mib_and_keeps_serving() {
-    // Catches an off-by-one at the cap, a 413 that never reaches a client that is still sending
-    // (lane 7: on Windows an engine that answers early resets the connection under a client whose
-    // write fails), and a connection or an engine left broken after a refusal.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -500,7 +499,6 @@ fn caps_request_bodies_at_1_mib_and_keeps_serving() {
 
 #[test]
 fn accepts_local_pages_and_clients_that_send_no_origin() {
-    // Catches a check so strict that the engine's own clients and local pages are refused.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -532,8 +530,6 @@ fn accepts_local_pages_and_clients_that_send_no_origin() {
 
 #[test]
 fn refuses_other_websites_and_host_names_and_stores_nothing() {
-    // Catches substring matching, a forgotten socket or fallback route, and work done before the
-    // check (lanes 5 and 6).
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -594,7 +590,6 @@ fn refuses_other_websites_and_host_names_and_stores_nothing() {
 
 #[test]
 fn replays_the_backlog_then_streams_live_events_once() {
-    // Catches a replay that skips the backlog and an event delivered twice.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let thread = engine.create_thread();
@@ -611,10 +606,6 @@ fn replays_the_backlog_then_streams_live_events_once() {
 
 #[test]
 fn loses_and_repeats_nothing_when_events_arrive_while_subscribing() {
-    // Catches a follower that registers after its first read (an event is missed until some later
-    // write) and a replay and a live path that overlap (an event comes twice). Each round races a
-    // subscribe against writes, on a fresh thread. The events are settings changes because a
-    // thread queues at most ten messages.
     const ROUNDS: usize = 20;
     const RACING_CHANGES: u64 = 25;
     let home = tempfile::tempdir().unwrap();
@@ -647,7 +638,6 @@ fn loses_and_repeats_nothing_when_events_arrive_while_subscribing() {
 
 #[test]
 fn resumes_after_a_given_seq_and_stops_after_unsubscribe() {
-    // Catches a cursor that is ignored, and an unsubscribe that leaves the follow running.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let thread = engine.create_thread();
@@ -657,8 +647,6 @@ fn resumes_after_a_given_seq_and_stops_after_unsubscribe() {
     assert_eq!(next_seqs(&mut socket, 1), [2]);
 
     socket.unsubscribe(&thread.id).unwrap();
-    // The engine reads a socket's messages in order, so its answer to this one shows that the
-    // unsubscribe before it has taken effect.
     socket.send_text("not json".into()).unwrap();
     assert!(next_text(&mut socket).contains(r#""type":"error""#));
     post(&engine.client(), &thread, "three");
@@ -668,7 +656,6 @@ fn resumes_after_a_given_seq_and_stops_after_unsubscribe() {
 
 #[test]
 fn subscribing_again_replaces_the_earlier_subscription() {
-    // Catches two follows of one thread on a socket, which would send every later event twice.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let thread = engine.create_thread();
@@ -688,9 +675,6 @@ fn subscribing_again_replaces_the_earlier_subscription() {
 
 #[test]
 fn reports_unknown_threads_and_invalid_messages_as_errors() {
-    // Catches a socket that closes or stays silent on a bad message, and a cursor ahead of the log
-    // that waits silently instead of saying so (after a restore it would skip events that reuse
-    // their numbers).
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let thread = engine.create_thread();
@@ -738,8 +722,6 @@ fn reports_unknown_threads_and_invalid_messages_as_errors() {
 
 #[test]
 fn closes_a_socket_whose_message_passes_64_kib_and_serves_the_next() {
-    // Catches an off-by-one at the cap, a refusal that leaves the socket open, and one that
-    // disturbs other sockets (lane 8).
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let thread = engine.create_thread();
@@ -761,9 +743,6 @@ fn closes_a_socket_whose_message_passes_64_kib_and_serves_the_next() {
 
 #[test]
 fn a_report_format_the_providers_cannot_follow_is_refused_where_it_is_set() {
-    // Catches a bad schema accepted into a thread's settings, where it fails only later: Claude
-    // ignores a schema whose type is not a JSON type (measured), and refuses a root that is not an
-    // object with an API error.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();

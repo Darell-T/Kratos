@@ -1,5 +1,5 @@
 use fake_agents::responses::Reply;
-use kratos_protocol::{AskReason, Permission, ThreadEventBody, ThreadSettings};
+use kratos_protocol::{Permission, ThreadEventBody, ThreadSettings};
 use serde_json::json;
 
 use crate::support::Harness;
@@ -7,7 +7,6 @@ use crate::support::Harness;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires patched Codex 0.159.1 and a provisioned Windows test home; CI runs it"]
 async fn first_command_reads_a_large_new_workspace() {
-    // Catches a command starting before its workspace read grants finish.
     let mut harness = Harness::start(
         ThreadSettings {
             permission: Permission::ApproveForMe,
@@ -61,7 +60,6 @@ $acl.SetAccessRule($rule)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires pinned Codex 0.159.1 and a provisioned Windows sandbox home; CI runs it"]
 async fn narrower_permissions_start_a_fresh_session_without_losing_history() {
-    // Catches the real fork failing, reusing session grants, or discarding earlier conversation.
     let mut harness = Harness::start(
         ThreadSettings {
             permission: Permission::FullAccess,
@@ -134,7 +132,7 @@ async fn a_full_access_thread_runs_a_harmless_command() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires pinned Codex 0.159.1 and a provisioned Windows sandbox home; CI runs it"]
-async fn a_full_access_thread_asks_before_a_dangerous_command() {
+async fn a_full_access_thread_runs_a_delete_without_asking() {
     let mut harness = Harness::start(
         ThreadSettings {
             permission: Permission::FullAccess,
@@ -148,32 +146,19 @@ async fn a_full_access_thread_asks_before_a_dangerous_command() {
     .await;
     let fixture = harness.folder().join("delete-fixture");
     std::fs::create_dir(&fixture).unwrap();
-    std::fs::write(fixture.join("keep.txt"), "keep me").unwrap();
-    harness.send("dangerous-delete");
-    let approval = loop {
+    std::fs::write(fixture.join("old.txt"), "old").unwrap();
+    harness.send("delete-without-asking");
+    loop {
         match harness.next_event().await {
-            ThreadEventBody::ApprovalRequested { approval } => break approval,
-            ThreadEventBody::ThreadPaused { reason } => panic!("real Codex paused: {reason:?}"),
-            ThreadEventBody::TurnCompleted { outcome, .. } => {
-                panic!("the delete ran without asking: {outcome:?}")
+            ThreadEventBody::ApprovalRequested { approval } => {
+                panic!("the delete asked: {approval:?}")
             }
+            ThreadEventBody::ThreadPaused { reason } => panic!("real Codex paused: {reason:?}"),
+            ThreadEventBody::TurnCompleted { .. } => break,
             _ => {}
         }
-    };
-    assert_eq!(approval.why, AskReason::Dangerous);
-    let declined = harness
-        .client
-        .post(
-            &format!("/api/approvals/{}", approval.id),
-            &json!({ "decision": "decline" }),
-        )
-        .unwrap();
-    assert_eq!(declined.status, 200, "{:?}", declined.body);
-    harness.completed().await;
-    assert!(
-        fixture.join("keep.txt").exists(),
-        "the declined delete still ran"
-    );
+    }
+    assert!(!fixture.exists(), "the delete did not run");
     harness.stop().await;
 }
 
@@ -250,8 +235,6 @@ const WRITES: [&str; 2] = [
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires pinned Codex 0.159.1 and a provisioned Windows sandbox home; CI runs it"]
 async fn a_sandboxed_command_cannot_plant_a_git_hook() {
-    // Catches a sandbox profile that leaves `.git` writable, as Codex's own workspace profile does
-    // not: a hook planted there runs outside every sandbox at the user's next commit.
     let mut harness = Harness::start(
         ThreadSettings {
             permission: Permission::ApproveForMe,
@@ -320,8 +303,6 @@ async fn a_sandboxed_command_cannot_plant_a_git_hook() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires pinned Codex 0.159.1, npm, the npm registry, and a provisioned Windows sandbox home; CI runs it"]
 async fn npm_install_works_in_a_sandboxed_thread() {
-    // Catches npm writing its default cache, which sits outside every folder the sandbox lets a
-    // thread write, so every install below Full access fails.
     let mut harness = Harness::start(
         ThreadSettings {
             permission: Permission::ApproveForMe,
@@ -361,9 +342,6 @@ async fn npm_install_works_in_a_sandboxed_thread() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires pinned Codex 0.159.1 and a provisioned Windows sandbox home; CI runs it"]
 async fn a_request_to_leave_the_sandbox_is_declined_without_asking() {
-    // Catches asking the user a question whose yes changes nothing. Measured on Codex 0.159.1:
-    // an accepted request still ran in the sandbox, because the profile denies Kratos's folder,
-    // and the write failed with a read-only file system error.
     let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
     std::fs::create_dir_all(&target).unwrap();
     let outside = tempfile::Builder::new()

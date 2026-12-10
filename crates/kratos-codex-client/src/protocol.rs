@@ -1,12 +1,9 @@
-//! Which generated type each method name carries.
-
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::types;
 
-/// A request Kratos sends: its method name, and the generated types of its parameters and result.
 pub trait Method {
     const NAME: &'static str;
     type Params: Serialize;
@@ -15,7 +12,6 @@ pub trait Method {
 
 macro_rules! methods {
     ($($name:ident = $method:literal: $params:ty => $response:ty;)*) => {
-        /// The requests Kratos sends, one zero-sized type each, for [`crate::Codex::request`].
         pub mod methods {
             use super::*;
             $(
@@ -53,18 +49,13 @@ methods! {
 
 macro_rules! notifications {
     ($($name:ident = $method:literal: $params:ty;)*) => {
-        /// A notification from the server, parsed into its generated type when Kratos handles its
-        /// method.
         #[derive(Clone, Debug, PartialEq)]
         pub enum Notification {
             $($name($params),)*
-            /// A method Kratos does not handle, kept as sent.
             Other {
                 method: String,
                 params: Value,
             },
-            /// A method Kratos handles whose parameters did not parse: the server speaks a version
-            /// of the protocol this build does not.
             Malformed {
                 method: String,
                 error: String,
@@ -113,13 +104,11 @@ pub(crate) enum Unhandled {
 
 macro_rules! server_requests {
     ($($name:ident = $method:literal: $params:ty => $response:ty;)*) => {
-        /// A request from the server that waits for Kratos's answer.
         #[derive(Clone, Debug, PartialEq)]
         pub enum ServerRequest {
             $($name($params),)*
         }
 
-        /// Kratos's answer to a [`ServerRequest`] of the same kind.
         #[derive(Clone, Debug, PartialEq, Serialize)]
         #[serde(untagged)]
         pub enum ServerResponse {
@@ -143,7 +132,6 @@ macro_rules! server_requests {
         }
 
         impl ServerResponse {
-            /// The method of the request this answers.
             pub fn method(&self) -> &'static str {
                 match self {
                     $(ServerResponse::$name(_) => $method,)*
@@ -162,7 +150,6 @@ server_requests! {
 }
 
 impl ServerRequest {
-    /// The Codex thread the request belongs to.
     pub fn thread_id(&self) -> &str {
         use types::McpServerElicitationRequestParams as Elicitation;
         match self {
