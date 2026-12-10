@@ -1,5 +1,3 @@
-//! Only Full access permits thread tools to act across workspaces. All threads may read across workspaces.
-
 use std::io;
 
 use axum::extract::Request;
@@ -14,7 +12,6 @@ use kratos_store::{ProviderThread, StoreError};
 
 use super::{ApiError, ServerState};
 
-/// Answers 403 to a request that names a thread, whatever the header holds, before the route runs.
 pub(super) async fn refuse_agents(request: Request, next: Next) -> Response {
     if request.headers().contains_key(ACTING_THREAD_HEADER) {
         return forbidden("Kratos's tools cannot call this route. Only the user can.")
@@ -37,8 +34,6 @@ pub(super) struct ActingThread {
     access: AccessLimit,
 }
 
-/// A new thread in a workspace its creator may act in, with no more permission than its creator.
-/// Where it works is checked when the place is read.
 #[derive(Debug)]
 pub(super) struct AuthorizedThreadCreation {
     creator: RequestActor,
@@ -129,8 +124,6 @@ impl RequestActor {
                 }
                 error => error.into(),
             })?;
-        // Refuse archived threads before querying the provider so they are never reloaded into
-        // the provider's in-memory thread cache.
         if thread.lifecycle.is_archived() {
             return Err(StoreError::ThreadArchived(thread.thread.id).into());
         }
@@ -270,8 +263,6 @@ impl ActingThread {
         Ok(())
     }
 
-    /// Below Full access, a thread created in the same workspace must run in the caller's own
-    /// place so a worktree agent cannot reach the main checkout or have Kratos create branches.
     fn resolve_creation_place(
         &self,
         workspace_id: &WorkspaceId,
@@ -310,8 +301,6 @@ impl ActingThread {
         }
     }
 
-    /// Below Full access, approving another thread's request would let a restricted thread grant
-    /// what its own permission has to ask the user about.
     fn require_full_access_for_approval(&self) -> Result<(), ApiError> {
         if self.access != AccessLimit::FULL {
             return Err(forbidden(

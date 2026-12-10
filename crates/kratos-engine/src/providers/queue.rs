@@ -1,6 +1,3 @@
-//! The queue rules every provider shares. Each is one step of a write to a thread's records:
-//! which message holds the queue, what pauses it, and what lets it run again.
-
 use kratos_protocol::{
     ContinuationId, ContinuationState, Message, MessageId, MessageInput, MessageStatus,
     PauseReason, RequiredText, TurnId,
@@ -10,11 +7,8 @@ use uuid::Uuid;
 
 use super::{Continued, MAX_PENDING_MESSAGES};
 
-/// The text of the message Kratos sends to carry on a turn that stopped at a usage limit.
 const CONTINUATION_TEXT: &str = "Continue the task you were working on. You stopped earlier because the usage limit was reached.";
 
-/// Whether a message holds the queue until the user settles it: the provider refused it, or its delivery
-/// is uncertain.
 pub(crate) fn holds_queue(status: &MessageStatus) -> bool {
     matches!(
         status,
@@ -54,8 +48,6 @@ pub(crate) fn pause_if_waiting(
     Ok(())
 }
 
-/// Marks a message the provider refused before acting on it, and pauses the queue on it until the user
-/// retries or removes it.
 pub(crate) fn mark_refused(
     write: &mut ThreadWrite<'_>,
     message_id: MessageId,
@@ -71,8 +63,6 @@ pub(crate) fn mark_refused(
     Ok(())
 }
 
-/// Marks a message whose delivery is uncertain, and pauses the queue on it until the provider's history or
-/// the user settles it.
 pub(crate) fn mark_uncertain(
     write: &mut ThreadWrite<'_>,
     message_id: MessageId,
@@ -118,8 +108,6 @@ pub(crate) fn resume_when_settled(write: &mut ThreadWrite<'_>) -> Result<(), Sto
     Ok(())
 }
 
-/// Records each found message as accepted by its turn, then lifts a delivery pause once nothing
-/// uncertain is left, or turns it into an interrupted pause while messages wait.
 pub(crate) fn settle_from_history(
     write: &mut ThreadWrite<'_>,
     found: Vec<(kratos_protocol::MessageId, TurnId)>,
@@ -129,7 +117,6 @@ pub(crate) fn settle_from_history(
     }
     let pending = write.pending_messages()?;
     let held = pending.iter().any(|message| holds_queue(&message.status));
-    // Only a delivery pause lifts here; resume_when_settled also lifts a refusal's.
     let paused_for_delivery = matches!(
         write.provider_thread()?.lifecycle.pause_reason(),
         Some(PauseReason::DeliveryUncertain { .. })
@@ -146,12 +133,7 @@ pub(crate) fn settle_from_history(
     Ok(())
 }
 
-/// Lets a paused queue run again, in the caller's write. Refused with the action the user must
-/// take while a message is still being sent, which the user can only wait out, and while a message
-/// holds the queue, because only the user may settle it. An open continuation is cancelled:
-/// the user took over.
 pub(crate) fn resume_queue(write: &mut ThreadWrite<'_>) -> Result<Result<(), String>, StoreError> {
-    // Unlike held_message, a message still being sent refuses the resume too.
     let refusal = write.pending_messages()?.iter().find_map(settling_action);
     if let Some(refusal) = refusal {
         return Ok(Err(format!("{refusal} before resuming")));
@@ -169,12 +151,6 @@ pub(crate) fn resume_queue(write: &mut ThreadWrite<'_>) -> Result<Result<(), Str
     Ok(Ok(()))
 }
 
-/// The write that queues a continuation's message ahead of the waiting ones, marks the
-/// continuation sent, and lets the queue run, in one write. A continuation that is no longer
-/// scheduled sends nothing. One that would run past a message still being sent, or that finds a
-/// turn running, is not sent yet. One that would run past a message waiting on the user, or that
-/// finds the queue full, goes back to the user. Retrying with the same `continuation_id`
-/// queues nothing twice, because the store keeps one message per continuation.
 pub(crate) fn continuation_write(
     continuation_id: ContinuationId,
 ) -> impl FnOnce(&mut ThreadWrite<'_>) -> Result<Continued, StoreError> + Send + 'static {

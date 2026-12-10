@@ -1,5 +1,3 @@
-//! One unloaded Codex 0.166 app-server on Windows used a 78 MB working set. Loaded threads can use more.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,8 +29,6 @@ impl ServerKey {
     }
 }
 
-/// Why Kratos closes a server that the thread may still use. An archived thread's server closes
-/// in [`ServerState::ClosingArchived`] instead, since nothing may start it again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CloseReason {
     Idle,
@@ -47,7 +43,6 @@ pub(super) enum TerminalCheck {
     KeepAlive,
 }
 
-/// Counts one request sent to a running server, so the idle sweep does not close it mid-request.
 #[derive(Clone)]
 pub(super) struct OutstandingRequest {
     _token: Arc<()>,
@@ -55,7 +50,6 @@ pub(super) struct OutstandingRequest {
 
 pub(super) struct RunningServer {
     pub codex: Codex,
-    /// When the process connected. An exit soon after counts as a failed start.
     pub started_at: Instant,
     pub last_used: Instant,
     pub terminal_check: TerminalCheck,
@@ -85,11 +79,8 @@ impl RunningServer {
     }
 }
 
-/// `deferred` holds the commands that wait for the server to be up. Only a state that leads to
-/// `Up` holds them; an archived thread's server refuses them.
 pub(super) enum ServerState {
     Down,
-    /// Down while [`MAX_SERVERS`] run. `place` orders the slots that wait, oldest first.
     WaitingForRoom {
         place: u64,
         deferred: Vec<DeferrableCommand>,
@@ -97,8 +88,6 @@ pub(super) enum ServerState {
     Starting {
         deferred: Vec<DeferrableCommand>,
     },
-    /// The thread was archived while its server started. The server closes once it connects,
-    /// and then `waiters` are answered.
     StartingThenArchived {
         waiters: Vec<Reply<()>>,
     },
@@ -150,7 +139,6 @@ impl Servers {
         self.last_waiting_place
     }
 
-    /// Puts a down server in line for room to start.
     pub(super) fn wait(&mut self, key: &ServerKey) {
         let place = self.next_waiting_place();
         let slot = self.slot(key);
@@ -185,7 +173,6 @@ impl Servers {
             .is_some_and(|slot| matches!(slot.server, ServerState::WaitingForRoom { .. }))
     }
 
-    /// Holds `command` until the server is up. An archived thread's server refuses it.
     pub(super) fn defer(&mut self, key: &ServerKey, command: DeferrableCommand) {
         match &mut self.slot(key).server {
             ServerState::WaitingForRoom { deferred, .. }
@@ -200,7 +187,6 @@ impl Servers {
         }
     }
 
-    /// Marks the server starting, keeping the commands that waited for room.
     pub(super) fn begin_start(&mut self, key: &ServerKey) {
         self.advance_generation(key);
         let slot = self.slot(key);

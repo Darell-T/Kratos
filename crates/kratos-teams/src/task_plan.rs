@@ -1,13 +1,3 @@
-//! The task plan is the one document a planner writes (or the implementer, in a two-member Team
-//! with planning on), the user approves, and the reviewer judges the work against.
-//!
-//! "Plan" means only this document. The function that picks what happens next is `next_step`.
-//!
-//! The plan fixes the agreed scope of the work. Scope is advice to the reviewer, not a wall: Kratos
-//! lists the changed files outside it in the review package, because lockfiles and generated files
-//! change as side effects, and the reviewer judges them. An implementer who needs more scope asks
-//! the user with a plan-change request.
-
 use std::fmt;
 
 use globset::GlobMatcher;
@@ -15,12 +5,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::paths::{PatternError, RepoPath, compile, repo_path};
 
-/// A glob relative to the repository root that names files a task may change: `src/auth/**`,
-/// `docs/*.md`, `Cargo.toml`. A folder needs an explicit `/**`, because Kratos cannot tell a file
-/// from a folder without reading the disk. `*` stays inside one folder and `**` crosses folders.
-///
-/// Checked when parsed, so every `ScopePattern` in a fact or a view is a valid glob that stays
-/// inside the repository.
 #[derive(Clone)]
 pub struct ScopePattern {
     text: RepoPath,
@@ -38,7 +22,6 @@ impl ScopePattern {
         self.text.as_str()
     }
 
-    /// Whether `path`, written as a reviewer or git writes it, is covered.
     pub fn covers(&self, path: &str) -> bool {
         self.matcher.is_match(repo_path(path))
     }
@@ -71,17 +54,13 @@ impl<'de> Deserialize<'de> for ScopePattern {
     }
 }
 
-/// What to build, what done means, and which files are in scope. One shape, whoever writes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskPlan {
     pub build: String,
-    /// Checkable statements. A quote from here counts as requirement evidence.
     pub done_means: Vec<String>,
-    /// Never empty. A plan that covers every file says `**`, on purpose.
     pub scope: Vec<ScopePattern>,
 }
 
-/// Why a plan is sent back to its author. The text is written for the author.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PlanProblem {
     #[error("build: must say what to build")]
@@ -95,7 +74,6 @@ pub enum PlanProblem {
 }
 
 impl TaskPlan {
-    /// The only way an agent's words become a plan.
     pub fn new(
         build: String,
         done_means: Vec<String>,
@@ -128,17 +106,12 @@ impl TaskPlan {
     }
 }
 
-/// A request to change the agreed plan, most often to touch more files. It always goes to the user,
-/// even in a Team with a planner.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanChangeRequest {
     pub reason: String,
-    /// Scope the requester wants added. Empty when the change is not about files.
     pub extra_scope: Vec<ScopePattern>,
 }
 
-/// A plan change the user allowed. The plan stays as drafted, and amendments layer on it, so the
-/// record shows what was agreed and what was added later.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Amendment {
     pub reason: String,
@@ -146,13 +119,9 @@ pub struct Amendment {
     pub instructions: Option<String>,
 }
 
-/// What the user allowed when they handed probe retention to the implementer. It is recorded
-/// when the task starts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeConstraints {
-    /// Where a kept probe may live, as repository-relative globs. Nothing outside them is kept.
     pub test_paths: Vec<ScopePattern>,
-    /// The user's own words, shown to the implementer unchanged.
     pub note: String,
 }
 
@@ -160,16 +129,9 @@ pub struct ProbeConstraints {
 #[serde(rename_all = "snake_case")]
 pub enum ScopeSource {
     ApprovedPlan,
-    /// There is no plan, so this is the scope the user gave when starting the task.
     TaskRequest,
 }
 
-/// The scope in force right now.
-///
-/// With an approved plan it is the plan's scope plus every amendment. Without one it is the scope
-/// the user gave at the start. If the user gave none, the whole worktree is in scope, so nothing is
-/// reported as outside it. A missing plan is neither unlimited authority nor a reason to reject
-/// every change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Scope {
     pub source: ScopeSource,
@@ -177,12 +139,10 @@ pub struct Scope {
 }
 
 impl Scope {
-    /// Whether `path` is in scope. With no patterns, every path is.
     pub fn covers(&self, path: &str) -> bool {
         self.patterns.is_empty() || self.patterns.iter().any(|pattern| pattern.covers(path))
     }
 
-    /// The changed files no pattern covers, in the order given and without repeats.
     pub fn outside<'a>(&self, files: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         let mut outside: Vec<String> = Vec::new();
         for file in files {

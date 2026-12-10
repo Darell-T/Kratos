@@ -1,8 +1,3 @@
-//! A client for the Kratos engine's local API, shared by the `kratos-client` command, the engine's
-//! MCP server, its tests, and the live verification lanes. It talks to the TypeScript engine and
-//! the Rust engine alike. [`Client::send`] is raw on purpose: lanes and tests check the engine's
-//! refusals, so a foreign Host or an oversized body must reach it as written.
-
 mod follower;
 mod http;
 mod socket;
@@ -22,15 +17,9 @@ pub use follower::{Followed, ThreadFollower};
 pub use http::{ApiReply, ApiRequest};
 pub use socket::{EventSocket, Incoming};
 
-/// The engine at one `http://host:port` address.
-///
-/// Each request opens its own connection, so concurrent requests from one client run concurrently
-/// and no connection outlives an engine restart.
 #[derive(Clone, Debug)]
 pub struct Client {
-    /// `host:port`: the TCP address, and the Host header unless a request names another.
     authority: String,
-    /// Sent as `Authorization: Bearer` unless a request names its own.
     token: Option<Token>,
     acting_for: Option<ThreadId>,
 }
@@ -51,7 +40,6 @@ impl std::fmt::Debug for Token {
 }
 
 impl Client {
-    /// `base_url` is `http://host:port`, for example `http://127.0.0.1:4200`.
     pub fn new(base_url: &str) -> Result<Client, ClientError> {
         match base_url
             .strip_prefix("http://")
@@ -66,27 +54,16 @@ impl Client {
         }
     }
 
-    /// Sends the client token of the engine on data directory `home` with every request and
-    /// socket. The file is read again for each, because every engine start issues a new token, so
-    /// a client follows the engine through restarts. Without the file no token goes, as the
-    /// TypeScript engine expects.
     pub fn with_token_from(mut self, home: &Path) -> Client {
         self.token = Some(Token::File(home.join(CLIENT_TOKEN_FILE)));
         self
     }
 
-    /// Pins the token to this engine start so an old agent cannot regain access after a restart.
-    ///
-    /// # Errors
-    /// Returns an error naming the token file if reading it fails for a reason other than absence.
     pub fn with_current_token(mut self) -> Result<Client, ClientError> {
         self.token = self.bearer()?.map(Token::Fixed);
         Ok(self)
     }
 
-    /// Sends every HTTP request as the agent of `thread_id`, as Kratos's tools do. The event socket
-    /// goes without the header, since the engine refuses an agent there and a follower reads only
-    /// what an agent may read anyway.
     pub fn acting_for(mut self, thread_id: ThreadId) -> Client {
         self.acting_for = Some(thread_id);
         self
@@ -96,8 +73,6 @@ impl Client {
         self.send(&ApiRequest::new("GET", path))
     }
 
-    /// POSTs `body` as JSON. Tests pass `serde_json::json!` values to send requests the protocol
-    /// types would refuse to build, such as a blank name.
     pub fn post<T: Serialize>(&self, path: &str, body: &T) -> Result<ApiReply, ClientError> {
         self.send(&ApiRequest::json("POST", path, body))
     }
@@ -106,13 +81,10 @@ impl Client {
         self.send(&ApiRequest::new("DELETE", path))
     }
 
-    /// PUTs `body` as JSON.
     pub fn put<T: Serialize>(&self, path: &str, body: &T) -> Result<ApiReply, ClientError> {
         self.send(&ApiRequest::json("PUT", path, body))
     }
 
-    /// Registers the workspace `request` describes. Its path must name an existing absolute
-    /// folder.
     pub fn create_workspace(&self, request: &CreateWorkspace) -> Result<Workspace, ClientError> {
         self.post(routes::WORKSPACES, request)?.parse()
     }
@@ -121,10 +93,6 @@ impl Client {
         self.post(routes::THREADS, request)?.parse()
     }
 
-    /// Sends `request` over a new HTTP/1.1 connection and reads the whole reply. The request goes
-    /// out as given, with only a missing Host, Content-Length, Authorization, Kratos-Thread, and
-    /// `Connection: close` added. An answer that arrives before the body is fully sent, such as a
-    /// 413, is still returned.
     pub fn send(&self, request: &ApiRequest) -> Result<ApiReply, ClientError> {
         let bearer = self.bearer()?;
         let default_headers = [
@@ -156,8 +124,6 @@ impl Client {
         Ok((!token.is_empty()).then(|| format!("Bearer {token}")))
     }
 
-    /// Writes `bytes` to a new connection as they are and reads the reply. For a request that
-    /// [`ApiRequest`] cannot express, such as one with no Host header.
     pub fn send_raw(&self, bytes: &[u8]) -> Result<ApiReply, ClientError> {
         http::exchange(&self.authority, bytes)
     }
@@ -166,8 +132,6 @@ impl Client {
         &self.authority
     }
 
-    /// Opens `/api/events`, adding `headers` (for example an Origin) to the handshake. A refused
-    /// handshake is `Err(ClientError::Handshake)` with the engine's status.
     pub fn connect_events(&self, headers: &[(&str, &str)]) -> Result<EventSocket, ClientError> {
         let bearer = self.bearer()?;
         let mut headers = headers.to_vec();
@@ -187,8 +151,6 @@ impl Client {
 }
 
 impl ApiReply {
-    /// The body as `T`, for a reply the caller expects to have succeeded. For any other status the
-    /// error names the status and the body.
     pub fn parse<T: DeserializeOwned>(&self) -> Result<T, ClientError> {
         if !(200..300).contains(&self.status) {
             return Err(ClientError::Unexpected {
@@ -247,8 +209,6 @@ pub enum ClientError {
 }
 
 impl ClientError {
-    /// True when the connection failed, so connecting again may work. A refusal or a bad message
-    /// would fail the same way again.
     pub(crate) fn is_connection_loss(&self) -> bool {
         matches!(
             self,
@@ -263,7 +223,6 @@ mod tests {
 
     #[test]
     fn debug_output_does_not_reveal_a_fixed_client_token() {
-        // Catches credentials reaching a log when a caller prints the client for diagnosis.
         let mut client = Client::new("http://127.0.0.1:4200").unwrap();
         client.token = Some(Token::Fixed("Bearer PRIVATE_TOKEN_FOR_TEST".to_owned()));
         assert!(!format!("{client:?}").contains("PRIVATE_TOKEN_FOR_TEST"));

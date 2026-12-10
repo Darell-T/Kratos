@@ -1,13 +1,3 @@
-//! What the user may do, when, and what each choice does to the task.
-//!
-//! `allowed_decisions` is the list the engine shows. When a decision arrives, the engine checks its
-//! `UserDecided` fact with `TaskView::accepts`, which is a dry run of the real thing, so what is
-//! allowed and what applies cannot drift apart. `apply_decision` is the real thing, which the fold
-//! calls for that fact.
-//!
-//! A cancel is available whenever a task is alive. A role change is available until its application
-//! checkpoint starts. User messages are facts that never change the phase.
-
 use std::{fmt, mem};
 
 use serde::{Deserialize, Serialize};
@@ -26,72 +16,48 @@ use crate::view::{
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Decision {
-    /// Approve the drafted plan. The conditions go into the implementer's first brief.
     ApprovePlan {
         conditions: Option<String>,
     },
-    /// Send the plan's author back to write it again.
     RevisePlan {
         feedback: String,
     },
-    /// Answer a question that was routed to the user, or one the planner failed to answer.
     Answer {
         text: String,
     },
-    /// Rule on disputed findings when there is no planner. The named ones are not bugs, and the
-    /// rest are.
     Rule {
         not_bug: Vec<FindingId>,
     },
-    /// Decide an implementer's or planner's plan-change request.
     PlanChange {
         response: PlanChangeResponse,
         instructions: Option<String>,
     },
-    /// Give the implementer direction. This is an explicit request to go on, so it starts a new
-    /// count of rounds and of fix attempts. The direction remains a requirement for the rest of the
-    /// task.
     Direct {
         text: String,
     },
-    /// Send the implementer Kratos's step-back prompt. This starts a new count too.
     StepBack,
-    /// Try a troubled step again with a fresh retry budget.
     Resume,
-    /// Take the work as it is.
     Accept,
-    /// Close an approved task. Kratos never merges, and `Merged` records that the user did.
     Finish {
         outcome: Finish,
     },
     Cancel,
-    /// Keep these probe paths as permanent tests. The implementer adds them in a short step.
     KeepProbes {
         keep: Vec<String>,
     },
-    /// Move roles between the Team's members. It applies before the next new step. Sending the
-    /// current roles while a change is pending withdraws it, until the application checkpoint
-    /// starts. During that checkpoint all role-change decisions are rejected, because the engine
-    /// may be applying it.
     ReassignRoles {
         to: Bindings,
     },
-    /// Wait out a long or unknown usage-limit wait, and let the scheduler carry on.
     KeepWaiting,
-    /// Let the engine try the stopped role on another account, this once.
     ApproveHandoff,
-    /// Wait for the reset instead.
     DeclineHandoff,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanChangeResponse {
-    /// Add the requested scope to the plan, and let the step go on.
     Allow,
-    /// Refuse. The step goes on under the old plan.
     Decline,
-    /// Throw the step away. The plan's author writes a new plan, which needs approval again.
     Replan,
 }
 
@@ -111,7 +77,6 @@ impl From<Finish> for Outcome {
     }
 }
 
-/// A `Decision` without its data. `allowed_decisions` lists these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecisionKind {
@@ -144,8 +109,7 @@ impl fmt::Display for DecisionKind {
 }
 
 impl Decision {
-    // #lizard forgives: one arm for each of the 16 variants, and the compiler checks that none is
-    // missing.
+    // #lizard forgives
     pub fn kind(&self) -> DecisionKind {
         match self {
             Decision::ApprovePlan { .. } => DecisionKind::ApprovePlan,
@@ -168,29 +132,6 @@ impl Decision {
     }
 }
 
-/// The decisions the task accepts now, in a stable order. Empty once the task is closing or closed.
-///
-/// | The task is                          | It accepts                                      |
-/// | ------------------------------------ | ----------------------------------------------- |
-/// | working (an agent or Kratos)         | Cancel                                          |
-/// | waiting for plan approval            | ApprovePlan, RevisePlan, Cancel                 |
-/// | waiting for an answer                | Answer, Cancel                                  |
-/// | waiting for a ruling (no planner)    | Rule, Accept, Cancel                            |
-/// | waiting on a plan change             | PlanChange, Cancel                              |
-/// | stuck or at the round cap            | Direct, StepBack, Accept, Cancel                |
-/// | in trouble                           | Resume, then what fits the failed job, Cancel   |
-/// | at a usage limit, handoff allowed    | ApproveHandoff, DeclineHandoff, Cancel          |
-/// | at a usage limit, long wait          | KeepWaiting, Cancel                             |
-/// | approved                             | Direct, Finish, KeepProbes when offered, Cancel |
-///
-/// In trouble the user is offered the job that failed. When the planner's answering step failed,
-/// that is `Answer`, so the user answers the asker directly. When its ruling step failed, it is
-/// `Rule`, the same path a Team with no planner uses. When an implementer, review, commit, or
-/// evidence step failed, it is `Direct`, `StepBack`, and `Accept`. When preparation or planning
-/// failed, only `Resume` and `Cancel` make sense, because no work exists to direct or accept.
-///
-/// `ReassignRoles` comes last on every row while the task is alive, except during the role-change
-/// application checkpoint. Changing or withdrawing its authorization then returns `NotAllowed`.
 pub fn allowed_decisions(view: &TaskView) -> Vec<DecisionKind> {
     let mut allowed = match &view.phase {
         Phase::Active {
@@ -252,26 +193,7 @@ fn probes_offered(view: &TaskView) -> bool {
             .any(|probe| probe.status == ProbeStatus::Offered)
 }
 
-/// | Decision       | Effect |
-/// | -------------- | ------ |
-/// | ApprovePlan    | The plan becomes `Approved` with the user's conditions. The implementer starts. |
-/// | RevisePlan     | The plan's author writes it again with the feedback. Approval is needed again. |
-/// | Answer         | The suspended step resumes with the user's answer, on the same `StepId`. |
-/// | Rule           | The named findings close as not bugs, and the rest go to the implementer. |
-/// | PlanChange     | Allow adds the scope as an amendment. Decline keeps the plan. Replan writes a new one. |
-/// | Direct         | A new implementer step with the user's direction. It starts a new count of rounds. |
-/// | StepBack       | A new implementer step with Kratos's step-back prompt. It starts a new count of rounds. |
-/// | Resume         | The troubled activity runs again with a fresh retry budget. |
-/// | Accept         | Kratos commits the work as it is, and the user approves it. |
-/// | Finish         | The task closes as merged or rejected. Kratos never merges. |
-/// | Cancel         | The task closes as cancelled. The active step's late result is stale. |
-/// | KeepProbes     | The unpicked probes are rejected, and the implementer adds the picked ones. |
-/// | ReassignRoles  | The change becomes pending and applies before the next new step. |
-/// | KeepWaiting    | The scheduler schedules the step without asking again. |
-/// | ApproveHandoff | The engine tries the stopped role on another account, this once. |
-/// | DeclineHandoff | The step waits for the reset. |
-// #lizard forgives: one arm for each of the 16 decisions, each calling the function that applies
-// it.
+// #lizard forgives
 pub(crate) fn apply_decision(
     view: Box<TaskView>,
     decision: Decision,
@@ -384,8 +306,6 @@ fn revise_plan(
     view.begin_step(work, seq)
 }
 
-/// The user answers the question on top of the stack. When the planner failed to answer, the
-/// planner's step is dropped, and the user answers the asker in its place.
 #[expect(
     clippy::unreachable,
     reason = "apply_decision checks allowed_decisions first; the phase is not passed in as a type yet"
@@ -485,8 +405,6 @@ fn plan_change(
     view.resume_step(resolution, seq)
 }
 
-/// The suspended steps are dropped, because they were working to a plan that is going away. The
-/// plan's author writes a new plan, and the user approves it again.
 fn replan(
     mut view: Box<TaskView>,
     reason: &str,
@@ -547,7 +465,6 @@ fn resume(mut view: Box<TaskView>, seq: FactSeq) -> Result<Box<TaskView>, Reject
     Ok(view.retake(left, seq))
 }
 
-/// Kratos commits the work as it is, and the approval covers that commit.
 fn accept(mut view: Box<TaskView>, seq: FactSeq) -> Result<Box<TaskView>, Rejection> {
     view.suspended.clear();
     let step = StepId(seq);
@@ -576,8 +493,6 @@ fn keep_probes(
     view.new_leg().begin_step(Work::Implement { brief }, seq)
 }
 
-/// Sending the current roles while a change is pending withdraws it. Any other change must
-/// move the same members between roles.
 fn reassign(
     mut view: Box<TaskView>,
     to: Bindings,
@@ -617,25 +532,17 @@ fn keep_waiting(view: Box<TaskView>) -> Result<Box<TaskView>, Rejection> {
     })
 }
 
-/// What the user reads before the final call. It is built from the view, so it cannot leave
-/// anything out.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ApprovalReport {
     pub commit: Sha,
     pub approved_by: ApprovedBy,
     pub rounds: usize,
-    /// Findings that never blocked: nits, pre-existing bugs, design opinions, and real problems
-    /// outside the changed lines. They are ranked by severity.
     pub listed: Vec<Finding>,
-    /// Findings Kratos could not confirm, with the reason.
     pub dropped: Vec<Finding>,
-    /// Changed files outside the agreed scope.
     pub outside_scope: Vec<String>,
-    /// Every probe, kept or rejected or still offered, with the output that showed the bug.
     pub probes: Vec<Probe>,
 }
 
-/// `Some` exactly while the task waits in `Waiting::Approved`.
 pub fn approval_report(view: &TaskView) -> Option<ApprovalReport> {
     let Phase::Waiting {
         waiting: Waiting::Approved { commit, by },

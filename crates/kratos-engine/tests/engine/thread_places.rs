@@ -1,5 +1,3 @@
-//! Where a thread works, against real git in temporary repositories.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -28,8 +26,6 @@ pub(super) fn git(folder: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
-/// Moves the worktree at `path` to `moved` and makes another checkout at `path` that holds a file
-/// of the user's, as a user who overrides Kratos's lock on the worktree would.
 pub(super) fn take_place(repository: &Path, path: &str, moved: &Path) {
     let _ = Command::new("git")
         .arg("-C")
@@ -48,7 +44,6 @@ pub(super) fn take_place(repository: &Path, path: &str, moved: &Path) {
     std::fs::write(Path::new(path).join("users.txt"), "the user's\n").unwrap();
 }
 
-/// A repository on branch `main` with one commit, at its resolved path.
 pub(super) fn new_repository(root: &TempDir) -> PathBuf {
     let path = root.path().join("repo");
     std::fs::create_dir(&path).unwrap();
@@ -127,7 +122,6 @@ pub(super) fn worktree_of(client: &Client, thread: &Thread) -> Worktree {
     }
 }
 
-/// The folder Codex was told to work in when the thread's first message opened it.
 fn codex_folder(engine: &RunningEngine, thread: &Thread) -> PathBuf {
     post(&engine.client(), thread, "hello");
     let started = engine.fake_codex_held("turn/start", 1);
@@ -160,8 +154,6 @@ pub(super) fn refusal(error: ClientError) -> (u16, String) {
 
 #[test]
 fn without_a_place_the_agent_edits_the_project_folder_and_no_worktree_is_made() {
-    // Catches a default that still makes a worktree, or a thread
-    // whose agent runs somewhere other than the folder the user picked.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -181,9 +173,6 @@ fn without_a_place_the_agent_edits_the_project_folder_and_no_worktree_is_made() 
 
 #[test]
 fn a_new_worktree_is_a_branch_named_after_the_title_that_the_project_never_shows_as_a_change() {
-    // Catches a worktree made on the user's own branch, a branch that starts somewhere other than
-    // the project's HEAD, an agent sent to the project folder instead, or a worktrees folder that
-    // shows up in the user's `git status`.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let head = git(&repository, &["rev-parse", "HEAD"]);
@@ -211,8 +200,6 @@ fn a_new_worktree_is_a_branch_named_after_the_title_that_the_project_never_shows
 
 #[test]
 fn threads_started_together_with_one_title_get_their_own_branches_and_leave_the_users_alone() {
-    // Catches two threads given one branch, a name check and branch creation that race, or a
-    // user's branch that Kratos reuses or moves when its name is taken.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     git(&repository, &["branch", "same-title"]);
@@ -251,8 +238,6 @@ fn threads_started_together_with_one_title_get_their_own_branches_and_leave_the_
 
 #[test]
 fn threads_share_an_existing_worktree_that_stays_borrowed() {
-    // Catches a second record for one worktree, an existing worktree claimed as Kratos's own, a
-    // new worktree made instead, or an agent sent to the project folder.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let theirs = root.path().join("feature");
@@ -285,8 +270,6 @@ fn threads_share_an_existing_worktree_that_stays_borrowed() {
 
 #[test]
 fn a_place_git_rules_out_is_refused_in_plain_words_and_records_nothing() {
-    // Catches a raw git error shown to the user, a thread recorded before its place was
-    // checked, a worktree of another repository, or a subfolder taken for a worktree.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let theirs = root.path().join("feature");
@@ -352,8 +335,6 @@ fn a_place_git_rules_out_is_refused_in_plain_words_and_records_nothing() {
 
 #[test]
 fn a_repository_hook_never_runs_when_kratos_makes_a_worktree() {
-    // Catches Kratos's git running a hook the repository ships, which would run outside every
-    // sandbox. The same hook runs for the user's own `git worktree add`, so the hook works.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let marker = root.path().join("hook-ran");
@@ -398,8 +379,6 @@ fn a_repository_hook_never_runs_when_kratos_makes_a_worktree() {
 
 #[test]
 fn an_agent_below_full_access_can_start_threads_only_where_it_works() {
-    // Catches a worktree's agent that reaches the main checkout, or makes git write new branches,
-    // by starting a thread somewhere else instead of asking the user.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -428,8 +407,6 @@ fn an_agent_below_full_access_can_start_threads_only_where_it_works() {
 
 #[test]
 fn a_worktrees_folder_that_links_elsewhere_is_refused_and_nothing_is_written_there() {
-    // Catches Kratos following a `.kratos-worktrees` link, which a cloned repository can commit,
-    // and checking out the project into a folder outside it.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let outside = root.path().join("outside");
@@ -452,8 +429,6 @@ fn a_worktrees_folder_that_links_elsewhere_is_refused_and_nothing_is_written_the
 
 #[test]
 fn a_title_that_names_a_folder_of_branches_moves_on_to_the_next_name() {
-    // Catches a branch name git refuses because `taken/login` exists, reported to the user as a
-    // raw git failure instead of trying `taken-2`.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     git(&repository, &["branch", "taken/login"]);
@@ -478,7 +453,6 @@ fn link_folder(target: &Path, link: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
-/// A junction, which Windows lets any user make, unlike a symbolic link.
 #[cfg(windows)]
 fn link_folder(target: &Path, link: &Path) {
     let made = Command::new("cmd")
@@ -492,8 +466,6 @@ fn link_folder(target: &Path, link: &Path) {
 
 #[test]
 fn the_project_lists_every_worktree_of_its_repository_and_a_thread_can_start_in_any() {
-    // Catches a list that leaves out worktrees the user made, shows the project folder or a
-    // worktree whose folder is gone, or claims a user's worktree as Kratos's own.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let theirs = root.path().join("feature");
@@ -539,8 +511,6 @@ fn the_project_lists_every_worktree_of_its_repository_and_a_thread_can_start_in_
 
 #[test]
 fn a_codex_thread_whose_worktree_another_checkout_took_starts_no_turn_there() {
-    // Catches a turn started in whatever checkout stands at the worktree's path: the diff refuses
-    // the path, yet Codex was given it to work in.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -562,8 +532,6 @@ fn a_codex_thread_whose_worktree_another_checkout_took_starts_no_turn_there() {
     assert!(error.contains("no longer the worktree"), "{error}");
 }
 
-/// Waits for `thread` to pause as unavailable and returns why. Fails at once when `folders`, the
-/// folders the provider was given to work in, includes `path`.
 fn paused_before_working_in(
     client: &Client,
     thread: &Thread,

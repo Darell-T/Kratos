@@ -88,3 +88,4 @@ jobs:
       # Fails on a struct in crates/ with two or more bool or Option fields that
       # tools/loose-state-check/allowed.txt does not list with a reason.
       - run: cargo run -p loose-state-check --locked
+      - run: cargo run -p no-comments-check --locked

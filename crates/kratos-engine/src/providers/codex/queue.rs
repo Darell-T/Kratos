@@ -1,8 +1,3 @@
-//! A thread's queue of messages: sending, removing, retrying, and discarding them, settling
-//! uncertain ones from Codex's history, resuming a paused queue, and continuing after a usage limit.
-//! What holds or pauses the queue is written inside the write of the step that
-//! needs it.
-
 use kratos_codex_client::{RequestError, types};
 use kratos_protocol::{
     ContinuationId, Message, MessageId, MessageInput, MessageOrigin, MessageStatus, PauseReason,
@@ -90,8 +85,6 @@ impl Actor {
             .map_err(ProviderError::Conflict)
     }
 
-    /// Settles an uncertain message from Codex's history. Needs the thread loaded and idle, so the
-    /// history is complete.
     pub(super) async fn discard(
         &mut self,
         thread_id: ThreadId,
@@ -102,7 +95,6 @@ impl Actor {
         let native_id = match ready {
             Ok(Some(native_id)) => native_id,
             Ok(None) => {
-                // This runs again once Codex has loaded the thread, or once Codex has started.
                 if let Some(ThreadLink::Attaching { discards }) = self
                     .threads
                     .get_mut(&thread_id)
@@ -201,7 +193,6 @@ impl Actor {
     ) {
         let settled = self
             .write(thread_id, move |write| {
-                // Discarding prevents a replay; it cannot undo work Codex may have done.
                 let status = match found {
                     Some(turn_id) => MessageStatus::Accepted { turn_id },
                     None => MessageStatus::Cancelled,
@@ -215,14 +206,12 @@ impl Actor {
         self.dispatch(thread_id).await;
     }
 
-    /// Lets a paused queue run again. See [`resume_queue`].
     pub(super) async fn resume(&mut self, thread_id: &ThreadId) -> Result<(), ProviderError> {
         self.load(thread_id).await?;
         let resumed = self.write(thread_id, resume_queue).await?;
         resumed.map_err(ProviderError::Conflict)
     }
 
-    /// Queues the continuation's message and lets the queue run. See [`continuation_write`].
     pub(super) async fn continue_thread(
         &mut self,
         thread_id: &ThreadId,
@@ -245,7 +234,6 @@ impl Actor {
             .ok_or_else(|| ProviderError::UnknownMessage(message_id.clone()))
     }
 
-    /// Pauses waiting work while keeping any existing pause and its continuation.
     pub(super) async fn pause_unavailable_if_waiting(
         &mut self,
         thread_id: &ThreadId,

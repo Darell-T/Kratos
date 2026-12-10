@@ -26,12 +26,10 @@ impl Shell {
 
     fn words(self, text: &str) -> (Vec<String>, DangerousCommandPlatform) {
         match self {
-            // Git Bash on Windows starts Windows programs too, so the host's rules apply.
             Self::Bash => (
                 ["bash", "-lc", text].map(str::to_owned).to_vec(),
                 DangerousCommandPlatform::host(),
             ),
-            // The check lowers a PowerShell body only under the Windows rules.
             Self::PowerShell => (
                 ["powershell.exe", "-NoProfile", "-Command", text]
                     .map(str::to_owned)
@@ -150,9 +148,6 @@ mod tests {
 
     #[test]
     fn valid_powershell_and_bash_syntax_is_not_flagged_by_posix_shlex() {
-        // Catches POSIX `shlex::split` misparsing valid PowerShell paths, backtick escapes, block
-        // comments, and Bash comments with apostrophes as syntax errors while still flagging real
-        // unterminated quotes.
         for (shell, text, expected) in [
             (Shell::PowerShell, r"Get-ChildItem C:\", false),
             (Shell::PowerShell, r#"Write-Output "a`"b""#, false),

@@ -1,5 +1,3 @@
-//! One process and its ordered stdin, bounded stdout, reverse controls, and terminal state.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
@@ -20,22 +18,17 @@ use crate::{
     ControlRequest, Initialize, Initialized, Launch, ParseError, StreamMessage, UsageRead,
 };
 
-/// Claude Code 2.1.322 sent a 3,082,014-byte line for an edit to a 3,025,002-byte file.
 pub const MAX_LINE_BYTES: usize = 256 * 1024 * 1024;
 const QUEUE_CAPACITY: usize = 256;
 const STDERR_BYTES_KEPT: usize = 16 * 1024;
 const STDERR_LINES_KEPT: usize = 20;
 
-/// A control Kratos sends to the CLI, serialized with its `subtype` tag.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum Control {
     Initialize(Initialize),
     Interrupt,
-    /// The account's plan limits, without the scan of local transcripts behind the answer's
-    /// `behaviors`, which a usage meter does not need.
     GetUsage,
-    /// An arbitrary control body, for fakes and recorded replays. Only built with `test-util`.
     #[cfg(feature = "test-util")]
     Raw(Value),
 }
@@ -67,11 +60,9 @@ impl Control {
     }
 }
 
-/// Why Kratos ended a session that the CLI did not end itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ExitCause {
-    /// Unanswered reverse controls filled the outgoing queue, so no reply could be reserved.
     ReplyQueueFull,
 }
 
@@ -85,12 +76,10 @@ impl std::fmt::Display for ExitCause {
     }
 }
 
-/// The final child status and bounded stderr tail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exit {
     pub code: Option<i32>,
     pub stderr: Vec<String>,
-    /// Set when Kratos ended the session for a reason of its own, rather than the CLI exiting.
     pub cause: Option<ExitCause>,
 }
 
@@ -110,25 +99,16 @@ impl std::fmt::Display for Exit {
     }
 }
 
-/// Protocol events that are not a matching answer to a request sent by this client.
 #[derive(Debug)]
 pub enum Incoming {
     Message(StreamMessage),
     Control(IncomingControl),
-    /// The CLI no longer waits for this reverse control's answer.
-    Cancelled {
-        id: String,
-    },
-    Oversized {
-        bytes: usize,
-    },
-    /// Malformed known messages are visible without ending an otherwise usable stream.
+    Cancelled { id: String },
+    Oversized { bytes: usize },
     Unreadable(ParseError),
-    /// No message follows the final exit.
     Exited(Exit),
 }
 
-/// A reverse control that consumes its single answer or answers an error when dropped.
 #[derive(Debug)]
 pub struct IncomingControl {
     pub id: String,
@@ -137,20 +117,17 @@ pub struct IncomingControl {
 }
 
 impl IncomingControl {
-    /// Whether this request still waits, including withdrawals the reader has already received.
     #[must_use]
     pub fn is_pending(&self) -> bool {
         self.responder
             .as_ref()
             .is_some_and(|responder| responder.shared.state().awaiting_answer.contains(&self.id))
     }
-    /// Queues a successful response body unless the CLI withdrew the request or exited.
     #[must_use]
     pub fn answer(mut self, body: Value) -> bool {
         self.respond(Ok(body))
     }
 
-    /// Queues a protocol error unless the CLI withdrew the request or exited.
     #[must_use]
     pub fn fail(mut self, error: &str) -> bool {
         self.respond(Err(error.to_owned()))
@@ -199,9 +176,6 @@ impl Responder {
     }
 }
 
-/// A cheap shared handle. Only public handles own last-handle process cleanup.
-/// Drain incoming events concurrently with requests. A full event queue pauses stdout, including
-/// control replies, while deadlines keep running. Close and exit settlement do not need a drain.
 #[derive(Clone, Debug)]
 pub struct Claude {
     shared: Arc<Shared>,
@@ -225,8 +199,6 @@ struct Shared {
     next_id: AtomicU64,
     state: Mutex<State>,
     control_slots: Arc<Semaphore>,
-    /// Wakes the tasks that wait for a close, with how long the CLI may take to exit. It is only
-    /// sent together with the lifecycle's move to closing or exited.
     close: watch::Sender<Option<Duration>>,
     exited: watch::Receiver<Option<Exit>>,
     control_timeout: Duration,
@@ -236,12 +208,10 @@ struct Shared {
 
 #[derive(Debug)]
 enum Lifecycle {
-    /// `connect` waits for `initialize`, and reverse controls go to its callback.
     Starting {
         startup: mpsc::UnboundedSender<IncomingControl>,
     },
     Running,
-    /// A close was asked. `cause` is set when Kratos ended the session for a reason of its own.
     Closing {
         cause: Option<ExitCause>,
     },
@@ -278,8 +248,6 @@ impl Shared {
         self.close_within(Duration::ZERO, Some(cause));
     }
 
-    /// Marks the session closing and wakes the tasks that wait for it, giving the CLI `timeout`
-    /// to exit. The first close's timeout and the first cause stay.
     fn close_within(&self, timeout: Duration, cause: Option<ExitCause>) {
         let mut state = self.state();
         match &mut state.lifecycle {
@@ -297,7 +265,6 @@ impl Shared {
         });
     }
 
-    /// Records the process's exit and fails every request still waiting on it.
     fn finish(&self, code: Option<i32>, stderr: Vec<String>) -> Exit {
         self.control_slots.close();
         let (exit, pending) = {
@@ -334,7 +301,6 @@ impl Drop for PendingGuard {
     }
 }
 
-/// A request's timeout means its remote outcome is unknown, rather than a safe retry.
 #[derive(Debug, thiserror::Error)]
 pub enum RequestError {
     #[error("Claude {subtype} timed out after {} ms; outcome is unknown", .after.as_millis())]
@@ -351,7 +317,6 @@ pub enum RequestError {
     Unreadable(#[from] ParseError),
 }
 
-/// Launch and initialization failures retain the program or protocol cause.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
     #[error("cannot start Claude executable {}: {source}", .program.display())]
@@ -364,11 +329,6 @@ pub enum ConnectError {
     Initialize(#[source] RequestError),
 }
 
-/// Starts the CLI and sends initialize first. Startup controls use the supplied prompt callback.
-/// The callback may hand the owned control to an application task for asynchronous work.
-///
-/// # Errors
-/// A failed handshake closes the process tree before returning its error.
 pub async fn connect(
     launch: Launch,
     initialize: Initialize,
@@ -380,7 +340,6 @@ pub async fn connect(
     let stderr = child.take_stderr().expect("stderr was piped");
     let (writer, writes) = mpsc::channel(QUEUE_CAPACITY);
     let (incoming_sender, incoming) = mpsc::channel(QUEUE_CAPACITY);
-    // Each startup control holds a reply permit, so the writer queue already bounds this channel.
     let (startup_sender, mut startup) = mpsc::unbounded_channel();
     let (close, close_requested) = watch::channel(None);
     let (exit_sender, exited) = watch::channel(None);
@@ -451,10 +410,6 @@ pub async fn connect(
 }
 
 impl Claude {
-    /// Queues a user message. Only a later Replay frame proves native acceptance.
-    ///
-    /// # Errors
-    /// Rejects an invalid UUID or a closing or exited connection.
     pub async fn send(&self, uuid: &str, content: Value) -> Result<(), RequestError> {
         uuid::Uuid::parse_str(uuid).map_err(RequestError::InvalidUuid)?;
         let permit = self
@@ -468,19 +423,11 @@ impl Claude {
         Ok(())
     }
 
-    /// Sends a control using the launch deadline, including time spent waiting for queue capacity.
-    ///
-    /// # Errors
-    /// Returns a CLI error, timeout with unknown outcome, or connection exit.
     pub async fn control(&self, control: Control) -> Result<Value, RequestError> {
         self.control_within(control, self.shared.control_timeout)
             .await
     }
 
-    /// Sends one control with an explicit deadline. Cancelling the future removes its pending slot.
-    ///
-    /// # Errors
-    /// Returns a CLI error, timeout with unknown outcome, or connection exit.
     pub async fn control_within(
         &self,
         control: Control,
@@ -533,22 +480,12 @@ impl Claude {
         reply.await.unwrap_or_else(|_| Err(self.ended()))
     }
 
-    /// Reads the account's plan limits. A CLI that lacks `get_usage` refuses it, which is
-    /// [`RequestError::Rejected`], not a timeout.
-    ///
-    /// # Errors
-    /// Returns a CLI refusal, a timeout with unknown outcome, a connection exit, or an answer whose
-    /// shape is not a usage read.
     pub async fn usage(&self) -> Result<UsageRead, RequestError> {
         let answer = self.control(Control::GetUsage).await?;
         serde_json::from_value(answer)
             .map_err(|error| RequestError::Unreadable(ParseError::Json(error)))
     }
 
-    /// Acknowledges the interrupt request. The terminal turn result still arrives on the stream.
-    ///
-    /// # Errors
-    /// Returns a CLI error, unknown-outcome timeout, or connection exit.
     pub async fn interrupt(&self) -> Result<Value, RequestError> {
         self.control(Control::Interrupt).await
     }
@@ -560,7 +497,6 @@ impl Claude {
         }
     }
 
-    /// Closes stdin and waits for process-tree cleanup, regardless of incoming queue consumption.
     pub async fn close(&self) {
         self.shared.shutdown(self.shared.close_timeout);
         let mut exited = self.shared.exited.clone();
@@ -678,7 +614,6 @@ async fn read(shared: Arc<Shared>, stdout: ChildStdout, incoming: mpsc::Sender<I
             return;
         }
     }
-    // Stdout closing usually means the CLI is exiting, and it may still flush its transcript.
     shared.shutdown(shared.close_timeout);
     let mut exited = shared.exited.clone();
     let exit = exited

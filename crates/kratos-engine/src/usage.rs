@@ -1,15 +1,3 @@
-//! Account usage, and the stops at a usage limit that the scheduler continues.
-//!
-//! The tracker holds what each provider account may still use. Providers write what their CLI
-//! reports; the usage API and the resume scheduler read it. A full read replaces an account's
-//! snapshot. Codex's rolling update only fills in the buckets it names, never clears what it
-//! leaves out, and never says whether the account may run, as its schema directs. Claude's
-//! `rate_limit_event` is an update that does state the allowance, so it sets it, replaces the
-//! windows it carries, and sets the reached limit of the buckets it names when rejected and
-//! clears it when allowed. Missing information
-//! never becomes permission: no read, a failed read, or a read without that answer leaves the
-//! allowance unavailable.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -21,14 +9,11 @@ use tokio::sync::{mpsc, watch};
 
 use crate::clock::{Clock, SystemClock};
 
-/// The time `seconds` after the epoch, for a reset a CLI reports in Unix seconds. A number that is
-/// not a time Kratos can write, such as milliseconds or `u64::MAX`, is missing, never a panic.
 pub(crate) fn timestamp_of_unix(seconds: u64) -> Option<Timestamp> {
     let time = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))?;
     Timestamp::at(time).ok()
 }
 
-/// A turn that stopped at a usage limit, reported by its provider.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LimitStop {
     pub thread_id: ThreadId,
@@ -37,8 +22,6 @@ pub struct LimitStop {
 }
 
 impl LimitStop {
-    /// Reports the stop to the scheduler, which plans the continuation. A scheduler that has
-    /// stopped has no plan to make, so a closed channel is not an error.
     pub(crate) fn report(self, stops: &mpsc::UnboundedSender<LimitStop>) {
         let _ = stops.send(self);
     }
@@ -47,16 +30,12 @@ impl LimitStop {
 #[derive(Clone)]
 pub struct UsageTracker {
     accounts: Arc<Mutex<HashMap<Provider, Tracked>>>,
-    /// Counts changes, so the scheduler wakes when something it waits on may have changed.
     changes: watch::Sender<u64>,
-    /// Tells providers what time it is when they judge a snapshot, such as a window that is still
-    /// spent. Tests move it by hand.
     clock: Arc<dyn Clock>,
 }
 
 struct Tracked {
     usage: Option<AccountUsage>,
-    /// Counts account changes. A read that started under an older generation is stale.
     generation: u64,
 }
 
@@ -75,25 +54,20 @@ impl UsageTracker {
         }
     }
 
-    /// The time providers judge a snapshot at.
     pub(crate) fn now(&self) -> SystemTime {
         self.clock.now()
     }
 
-    /// The one clock of the engine: the scheduler waits on it, and providers judge snapshots by it.
     pub(crate) fn clock(&self) -> Arc<dyn Clock> {
         self.clock.clone()
     }
 
-    /// The account generation a read of `provider` starts under.
     pub(crate) fn generation(&self, provider: Provider) -> u64 {
         self.accounts()
             .get(&provider)
             .map_or(0, |tracked| tracked.generation)
     }
 
-    /// Replaces the provider's snapshot with a full read made under `generation`. Returns false,
-    /// changing nothing, when the account changed while the read was out.
     pub(crate) fn record_read(&self, generation: u64, usage: AccountUsage) -> bool {
         let recorded = {
             let mut accounts = self.accounts();
@@ -113,11 +87,6 @@ impl UsageTracker {
         recorded
     }
 
-    /// Merges a rolling update that states the allowance, such as Claude's `rate_limit_event`. A
-    /// window the update carries replaces the snapshot's, and a bucket it names takes its reached
-    /// limit, so an allowed event clears what an earlier rejection set. Buckets it leaves out stay.
-    /// It creates the snapshot when there is none, because the update says whether the account may
-    /// run without a full read.
     pub(crate) fn record_update(&self, update: AccountUsage) {
         {
             let mut accounts = self.accounts();
@@ -147,8 +116,6 @@ impl UsageTracker {
         self.changed();
     }
 
-    /// A read of the provider failed. What was known stays for display, but nothing may be read as
-    /// permission until the next full read.
     pub(crate) fn record_unavailable(&self, provider: Provider, reason: String) {
         if let Some(usage) = self
             .accounts()
@@ -160,8 +127,6 @@ impl UsageTracker {
         self.changed();
     }
 
-    /// Merges a rolling update for one bucket into the latest snapshot. A field the update leaves
-    /// out keeps its last known value.
     pub(crate) fn merge_bucket(&self, provider: Provider, update: UsageBucket) {
         let read_at = match Timestamp::now() {
             Ok(read_at) => read_at,
@@ -176,7 +141,6 @@ impl UsageTracker {
                 .get_mut(&provider)
                 .and_then(|tracked| tracked.usage.as_mut())
             else {
-                // Nothing to merge into: the next full read brings the whole picture.
                 return;
             };
             match usage
@@ -192,8 +156,6 @@ impl UsageTracker {
         self.changed();
     }
 
-    /// The signed-in account or its plan changed: every snapshot and read in flight describes an
-    /// account that is gone.
     pub(crate) fn account_changed(&self, provider: Provider) {
         {
             let mut accounts = self.accounts();
@@ -223,7 +185,6 @@ impl UsageTracker {
         UsageReport { accounts: report }
     }
 
-    /// A receiver that wakes after every change.
     pub fn watch(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
@@ -233,12 +194,10 @@ impl UsageTracker {
     }
 
     fn accounts(&self) -> MutexGuard<'_, HashMap<Provider, Tracked>> {
-        // No code panics while holding this lock, so a poisoned lock still guards a consistent map.
         self.accounts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// Like [`merge`], except that the update also says whether the bucket's limit is still reached.
 fn replace(bucket: &mut UsageBucket, update: UsageBucket) {
     let reached = update.reached.clone();
     merge(bucket, update);
@@ -293,8 +252,6 @@ mod tests {
 
     #[test]
     fn a_rolling_update_fills_in_one_bucket_and_never_grants_permission() {
-        // Catches a merge that drops the buckets an update leaves out, clears a reached limit, or
-        // turns a blocked account into an allowed one because a percentage fell.
         let tracker = UsageTracker::default();
         let mut weekly = bucket("weekly", 100);
         weekly.reached = Some("rate_limit_reached".into());
@@ -318,8 +275,6 @@ mod tests {
 
     #[test]
     fn a_read_that_started_before_an_account_change_is_dropped() {
-        // Catches a stale read for the previous account landing after a switch, which would let
-        // the scheduler send work on the strength of another account's quota.
         let tracker = UsageTracker::default();
         let before = tracker.generation(Provider::Codex);
         tracker.account_changed(Provider::Codex);
@@ -337,8 +292,6 @@ mod tests {
     #[test]
     fn an_update_that_states_the_allowance_creates_the_snapshot_and_a_later_one_clears_the_rejection()
      {
-        // Catches an event dropped because no full read came first, and a rejection that outlives
-        // the allowed event after the reset, which would hold a thread that may run.
         let tracker = UsageTracker::default();
         let mut rejected = bucket("unified", 100);
         rejected.reached = Some("five_hour".into());

@@ -1,6 +1,3 @@
-//! What Codex sends: notifications become thread events and live updates, and requests become
-//! approvals and questions, or answers Kratos gives itself.
-
 use kratos_codex_client::{Incoming, Notification, RequestId, types};
 use kratos_protocol::{AgentItem, LiveUpdate, Provider, ThreadEventBody, ThreadId, TurnId};
 
@@ -20,7 +17,7 @@ impl Actor {
         }
     }
 
-    // #lizard forgives: one arm per notification Codex sends, each a call or two.
+    // #lizard forgives
     async fn on_notification(&mut self, key: &ServerKey, notification: Notification) {
         match notification {
             Notification::AgentMessageDelta(delta) => {
@@ -93,17 +90,15 @@ impl Actor {
         let Some(thread_id) = self.thread_of(key, &started.thread_id) else {
             return;
         };
-        if let types::ThreadItem::FileChange { id, changes, .. } = &started.item {
-            // The patch's approval arrives after this, and is decided by these paths.
-            if let Some(attached) = self
+        if let types::ThreadItem::FileChange { id, changes, .. } = &started.item
+            && let Some(attached) = self
                 .threads
                 .get_mut(&thread_id)
                 .and_then(ThreadState::attached_mut)
-            {
-                attached
-                    .file_items
-                    .insert(id.clone(), wire::file_changes(changes));
-            }
+        {
+            attached
+                .file_items
+                .insert(id.clone(), wire::file_changes(changes));
         }
         if let Some(item) = wire::agent_item(&started.item) {
             self.hub.publish(

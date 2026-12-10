@@ -1,12 +1,6 @@
-//! Native CLI discovery with explicit override and PATH search diagnostics.
-
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-/// Finds the native executable from `CLAUDE_EXE`, otherwise the first matching PATH entry.
-///
-/// # Errors
-/// Returns the override or searched directories when no runnable native CLI is found.
 pub fn locate_claude(
     claude_exe: Option<&OsStr>,
     path: Option<&OsStr>,
@@ -66,7 +60,6 @@ fn runnable(path: &Path) -> bool {
     }
 }
 
-/// Search evidence for a missing native installation.
 #[derive(Debug, thiserror::Error)]
 pub enum LocateError {
     #[error("CLAUDE_EXE names {}, which is not a runnable file", .0.display())]

@@ -1,5 +1,3 @@
-//! Archiving a thread, against real git in temporary repositories.
-
 use std::path::Path;
 use std::time::Instant;
 
@@ -53,8 +51,6 @@ fn branch_exists(repository: &Path, branch: &str) -> bool {
 
 #[test]
 fn archiving_waits_for_the_turn_then_ends_the_threads_process_and_refuses_new_messages() {
-    // Catches an archive that strands a running turn, leaves the agent's process running in the
-    // thread's folder, lets a message start the thread again, or touches the project folder.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     std::fs::write(repository.join("notes.txt"), "mine\n").unwrap();
@@ -110,8 +106,6 @@ fn archiving_waits_for_the_turn_then_ends_the_threads_process_and_refuses_new_me
 
 #[test]
 fn a_thread_running_a_background_command_cannot_be_archived_until_it_ends() {
-    // Catches an archive that kills a dev server or build the agent left running after its turn,
-    // or removes the worktree it runs in.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -153,8 +147,6 @@ fn a_thread_running_a_background_command_cannot_be_archived_until_it_ends() {
 
 #[test]
 fn an_unused_clean_worktree_is_removed_and_its_branch_kept() {
-    // Catches a worktree left behind once its only thread is archived, or a removal that deletes
-    // the branch and the commits on it.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -180,8 +172,6 @@ fn an_unused_clean_worktree_is_removed_and_its_branch_kept() {
 
 #[test]
 fn a_worktree_holding_files_a_removal_would_delete_stays_until_the_user_discards_them() {
-    // Catches a removal that deletes files git ignores, which `git worktree remove` does without
-    // `--force`, or changed and untracked files, before the user chose to.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     std::fs::write(repository.join(".gitignore"), "*.log\n").unwrap();
@@ -223,8 +213,6 @@ fn a_worktree_holding_files_a_removal_would_delete_stays_until_the_user_discards
 
 #[test]
 fn a_commit_no_branch_holds_keeps_the_worktree_even_when_files_are_discarded() {
-    // Catches a removal that drops the worktree's HEAD when it is a commit on no branch, which
-    // only that worktree's HEAD kept reachable.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -258,8 +246,6 @@ fn a_commit_no_branch_holds_keeps_the_worktree_even_when_files_are_discarded() {
 
 #[test]
 fn a_worktree_stays_while_a_project_opened_in_it_has_a_thread() {
-    // Catches a removal that counts only threads attached to the worktree, and so deletes the
-    // folder a thread of another project, opened at the worktree, works in.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -281,8 +267,6 @@ fn a_worktree_stays_while_a_project_opened_in_it_has_a_thread() {
 
 #[test]
 fn a_thread_cannot_start_in_a_worktree_an_archive_is_removing() {
-    // Catches a removal that looks for threads in the worktree only before it marks it as being
-    // removed: a project thread started there while the removal waits on git loses its folder.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let remote = root.path().join("remote.git");
@@ -335,9 +319,6 @@ fn a_thread_cannot_start_in_a_worktree_an_archive_is_removing() {
 
 #[test]
 fn concurrent_archives_of_the_same_worktree_serialize_and_record_removed() {
-    // Catches two concurrent `remove_worktree` calls both passing `begin_removal`, letting Keep
-    // reset DB state to `ready` before Discard deletes the folder and `end_removal(Removed)`
-    // updates zero rows.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let remote = root.path().join("remote.git");
@@ -404,8 +385,6 @@ fn concurrent_archives_of_the_same_worktree_serialize_and_record_removed() {
 
 #[test]
 fn a_worktree_stays_while_a_thread_works_in_a_worktree_made_inside_it() {
-    // Catches a removal that counts only project threads inside the worktree, and so deletes a
-    // worktree made from a project opened there along with it.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -421,7 +400,6 @@ fn a_worktree_stays_while_a_thread_works_in_a_worktree_made_inside_it() {
     assert!(Path::new(&nested_path).exists());
 }
 
-/// Waits until the engine records the worktree at `path` in `state`.
 fn wait_for_worktree_state(engine: &RunningEngine, path: &str, state: &str) {
     let database = rusqlite::Connection::open(engine.home().join("kratos.db")).unwrap();
     let deadline = Instant::now() + WAIT;
@@ -443,7 +421,6 @@ fn wait_for_worktree_state(engine: &RunningEngine, path: &str, state: &str) {
 
 #[test]
 fn a_worktree_stays_while_another_thread_works_in_it() {
-    // Catches a removal that pulls the folder out from under a thread still working in it.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -461,7 +438,6 @@ fn a_worktree_stays_while_another_thread_works_in_it() {
 
 #[test]
 fn a_borrowed_worktree_is_never_removed() {
-    // Catches Kratos deleting a worktree the user made, even when asked to discard files.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let theirs = root.path().join("feature");
@@ -494,8 +470,6 @@ fn a_borrowed_worktree_is_never_removed() {
 
 #[test]
 fn a_folder_that_is_no_longer_a_worktree_is_removed_only_while_empty() {
-    // Catches git run in a folder that lost its `.git` file, which reads the project's repository
-    // instead, and a leftover folder deleted with the files still in it.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -518,8 +492,6 @@ fn a_folder_that_is_no_longer_a_worktree_is_removed_only_while_empty() {
 
 #[test]
 fn removing_a_leftover_forgets_only_that_worktree() {
-    // Catches `git worktree prune`, which also deletes git's record of every other worktree whose
-    // folder is out of reach for now, such as one on a drive that is not plugged in.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let users = root.path().join("users");
@@ -576,9 +548,6 @@ fn commit_status(client: &Client, thread: &Thread) -> u16 {
 
 #[test]
 fn a_checkout_that_took_a_moved_worktrees_place_is_never_taken_for_kratoss() {
-    // Catches Kratos knowing its worktrees only by path: once the user moves one away and makes
-    // another checkout where it stood, the listing calls the newcomer Kratos's, the old thread
-    // commits into it, and archive deletes it.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -610,9 +579,6 @@ fn a_checkout_that_took_a_moved_worktrees_place_is_never_taken_for_kratoss() {
 
 #[test]
 fn a_checkout_git_made_again_where_kratoss_worktree_stood_is_never_taken_for_kratoss() {
-    // Catches telling Kratos's worktree apart by the folder git keeps for it: once the user
-    // removes the worktree and makes another at its path, git gives the newcomer a folder of the
-    // same name, and archive deletes the user's checkout.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -643,8 +609,6 @@ fn a_checkout_git_made_again_where_kratoss_worktree_stood_is_never_taken_for_kra
 
 #[test]
 fn git_refuses_to_move_or_remove_a_worktree_kratos_made() {
-    // Catches a worktree git lets the user move or remove while Kratos works in it, so another
-    // checkout can take its path between Kratos's check of the path and its use.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -676,8 +640,6 @@ fn git_refuses_to_move_or_remove_a_worktree_kratos_made() {
 
 #[test]
 fn a_worktree_that_holds_a_submodule_stays_unless_files_are_discarded() {
-    // Catches a removal through Kratos's own lock with git's double force, which also skips git's
-    // refusal to delete a submodule and the history it holds.
     let root = TempDir::new().unwrap();
     let library_root = TempDir::new_in(root.path()).unwrap();
     let library = new_repository(&library_root);
@@ -728,14 +690,12 @@ fn a_worktree_that_holds_a_submodule_stays_unless_files_are_discarded() {
 
 #[test]
 fn the_next_engine_leaves_a_kept_worktree_the_user_locked() {
-    // Catches a removal that passes the user's own git lock, which only Kratos's lock may.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let home = root.path().join("kratos");
     let engine = RunningEngine::start(&home);
     let workspace = workspace_at(&engine, &repository);
     let client = engine.client();
-    // The sweep goes in reservation order, so once "later" is gone it has passed "locked".
     let worktrees = ["locked", "later"].map(|title| {
         let thread = create(&client, &workspace, title, PlaceRequest::NewWorktree);
         let path = worktree_of(&client, &thread).path;
@@ -763,8 +723,6 @@ fn the_next_engine_leaves_a_kept_worktree_the_user_locked() {
 
 #[test]
 fn an_archived_threads_finished_work_stops_once_its_worktree_is_gone() {
-    // Catches a thread whose worktree Kratos removed committing into whatever checkout later
-    // stands at the same path.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -788,12 +746,9 @@ fn an_archived_threads_finished_work_stops_once_its_worktree_is_gone() {
     );
 }
 
-/// Windows refuses to remove a folder that a running program works in.
 #[cfg(windows)]
 #[test]
 fn a_removal_a_held_folder_blocks_is_tried_again_by_the_next_archive() {
-    // Catches a blocked removal reported as done, or one that stays blocked after the folder is
-    // free again.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -821,8 +776,6 @@ fn a_removal_a_held_folder_blocks_is_tried_again_by_the_next_archive() {
 #[cfg(windows)]
 #[test]
 fn a_discard_a_held_subfolder_blocks_is_tried_again_by_the_next_archive() {
-    // Catches a Discard that deletes part of a held worktree, `.git` included, so no later
-    // archive can recognize and finish it.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -854,7 +807,6 @@ fn a_discard_a_held_subfolder_blocks_is_tried_again_by_the_next_archive() {
     assert_eq!(worktree_count(&repository), 1);
 }
 
-/// Waits for the engine's startup sweep to leave `expected` worktrees registered in `repository`.
 fn wait_for_worktree_count(repository: &Path, expected: usize) {
     let deadline = Instant::now() + WAIT;
     while worktree_count(repository) != expected {
@@ -867,7 +819,6 @@ fn wait_for_worktree_count(repository: &Path, expected: usize) {
     }
 }
 
-/// Waits for the engine's startup sweep to remove `folder`.
 fn wait_until_gone(folder: &Path) {
     let deadline = Instant::now() + WAIT;
     while folder.exists() {
@@ -882,7 +833,6 @@ fn wait_until_gone(folder: &Path) {
 
 #[test]
 fn the_next_engine_finishes_a_removal_git_could_not() {
-    // Catches a blocked removal that stays forever when no thread is archived again.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let home = root.path().join("kratos");
@@ -901,7 +851,6 @@ fn the_next_engine_finishes_a_removal_git_could_not() {
     let _engine = RunningEngine::start(&home);
 
     wait_until_gone(folder);
-    // The sweep deletes git's record of the worktree just after the folder.
     let deadline = Instant::now() + WAIT;
     while worktree_count(&repository) != 1 {
         assert!(Instant::now() < deadline, "git still records the worktree");
@@ -911,8 +860,6 @@ fn the_next_engine_finishes_a_removal_git_could_not() {
 
 #[test]
 fn the_next_engine_removes_a_worktree_whose_archive_stopped_before_removal_began() {
-    // Catches a worktree left for good when an archive recorded the thread as archived and then
-    // failed before marking the worktree for removal, which the next start never looked at.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let home = root.path().join("kratos");
@@ -945,13 +892,10 @@ fn the_next_engine_removes_a_worktree_whose_archive_stopped_before_removal_began
 
 #[test]
 fn the_next_engine_removes_a_clean_checkout_no_thread_took_and_keeps_one_with_files() {
-    // Catches a worktree an engine made and then stopped before its thread was recorded, left
-    // behind for good, or one holding files deleted without the user's choice.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let home = root.path().join("kratos");
     let store = Store::open(&home).unwrap();
-    // The sweep goes in reservation order, so once "clean" is gone it has passed "dirty".
     let dirty = reserve_and_check_out(&store, &repository, "dirty");
     let clean = reserve_and_check_out(&store, &repository, "clean");
     drop(store);
@@ -967,8 +911,6 @@ fn the_next_engine_removes_a_clean_checkout_no_thread_took_and_keeps_one_with_fi
 
 #[test]
 fn the_next_engine_removes_a_checkout_it_made_but_stopped_before_locking() {
-    // Catches a checkout git finished for a reservation whose lock Kratos never wrote, which the
-    // sweep took for someone else's and forgot while its folder and git's record stayed.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let home = root.path().join("kratos");
@@ -995,8 +937,6 @@ fn the_next_engine_removes_a_checkout_it_made_but_stopped_before_locking() {
 
 #[test]
 fn the_next_engine_removes_a_partial_checkout_no_thread_took() {
-    // Catches a reservation whose checkout stopped partway, leaving files but no worktree, which
-    // the sweep refused to delete and so kept marked as being removed at every start.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let home = root.path().join("kratos");
@@ -1013,13 +953,10 @@ fn the_next_engine_removes_a_partial_checkout_no_thread_took() {
 
 #[test]
 fn a_leftover_the_next_engine_keeps_for_its_files_is_never_given_to_a_thread() {
-    // Catches a kept reservation marked ready, which a borrowing thread then joins as if a thread
-    // of Kratos's had once taken it.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let home = root.path().join("kratos");
     let store = Store::open(&home).unwrap();
-    // The sweep goes in reservation order, so once "clean" is gone it has passed "dirty".
     let dirty = reserve_and_check_out(&store, &repository, "dirty");
     let clean = reserve_and_check_out(&store, &repository, "clean");
     drop(store);
@@ -1048,8 +985,6 @@ fn a_leftover_the_next_engine_keeps_for_its_files_is_never_given_to_a_thread() {
 
 #[test]
 fn a_checkout_that_took_the_place_of_a_blocked_removal_can_be_borrowed() {
-    // Catches Kratos's record of a worktree whose removal git refused staying at its path after
-    // the user made another checkout there, so no thread could ever borrow that checkout.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -1078,7 +1013,6 @@ fn a_checkout_that_took_the_place_of_a_blocked_removal_can_be_borrowed() {
     );
 }
 
-/// Reserves a worktree named `name`, as an engine does before it makes one.
 fn reserve(store: &Store, repository: &Path, name: &str) -> (WorktreeId, std::path::PathBuf) {
     let path = repository.join(".kratos-worktrees").join(name);
     let reservation = WorktreeReservation {
@@ -1093,7 +1027,6 @@ fn reserve(store: &Store, repository: &Path, name: &str) -> (WorktreeId, std::pa
     (id, path)
 }
 
-/// Reserves a worktree named `name`, as an engine does before it makes one, and has git make it.
 fn reserve_and_check_out(store: &Store, repository: &Path, name: &str) -> std::path::PathBuf {
     let (id, path) = reserve(store, repository, name);
     git(
@@ -1132,8 +1065,6 @@ fn trash_entries(repository: &Path) -> Vec<(std::path::PathBuf, serde_json::Valu
 
 #[test]
 fn a_clean_keep_archive_moves_the_worktree_to_trash_and_keeps_repo_status_clean() {
-    // Catches Keep deleting a clean worktree outright instead of moving it to `.kratos-trash`,
-    // lengthening its path past the original worktree path, or dirtying the project's `git status`.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -1177,7 +1108,6 @@ fn a_clean_keep_archive_moves_the_worktree_to_trash_and_keeps_repo_status_clean(
         "gitdir: .kratos-archived-worktree\n"
     );
 
-    // Discard deletes immediately and leaves no new trash entry.
     let discard_thread = create(&client, &workspace, "drop", PlaceRequest::NewWorktree);
     let discard_wt = worktree_of(&client, &discard_thread);
     std::fs::write(Path::new(&discard_wt.path).join("scratch.txt"), "bye\n").unwrap();
@@ -1192,8 +1122,6 @@ fn a_clean_keep_archive_moves_the_worktree_to_trash_and_keeps_repo_status_clean(
 #[cfg(unix)]
 #[test]
 fn an_open_directory_save_after_keep_check_survives_in_trash() {
-    // Catches Keep deleting saves written through an already-open directory handle (a shell or
-    // editor inside the worktree) after Kratos's last clean scan.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     std::fs::write(repository.join(".gitignore"), "*.local\n").unwrap();
@@ -1252,8 +1180,6 @@ fn an_open_directory_save_after_keep_check_survives_in_trash() {
 #[cfg(windows)]
 #[test]
 fn a_windows_long_path_worktree_archives_cleanly_under_keep_and_discard() {
-    // Catches quarantine names or `git worktree remove` pushing valid <=240-char Windows paths
-    // past MAX_PATH with `core.longpaths=false` and leaving a broken checkout.
     for files in [LeftFiles::Keep, LeftFiles::Discard] {
         let root = TempDir::new().unwrap();
         let repository = new_repository(&root);
@@ -1301,8 +1227,6 @@ fn a_windows_long_path_worktree_archives_cleanly_under_keep_and_discard() {
 
 #[test]
 fn expired_trash_is_emptied_on_startup_without_deleting_recent_saves() {
-    // Catches trash accumulating forever, or startup emptying trash that is still within the
-    // 7-day retention window based on `trashedAt`.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let home = root.path().join("kratos");
@@ -1335,7 +1259,6 @@ fn expired_trash_is_emptied_on_startup_without_deleting_recent_saves() {
 
     let _restarted = RunningEngine::start(&home);
 
-    // The engine deletes a slot's folder before its record, so the record going means it is done.
     wait_until_gone(&expired_dir.with_extension("json"));
     assert!(!expired_dir.exists());
     assert!(fresh_dir.exists());
@@ -1343,8 +1266,6 @@ fn expired_trash_is_emptied_on_startup_without_deleting_recent_saves() {
 
 #[test]
 fn git_in_a_trashed_worktree_fails_and_never_touches_the_project() {
-    // Catches Keep removing `<slot>/.git` so a terminal left open inside the trashed worktree (or
-    // a subdirectory of it) walks up to the project's repository and commits project edits.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     std::fs::create_dir_all(repository.join("nested")).unwrap();
@@ -1388,8 +1309,6 @@ fn git_in_a_trashed_worktree_fails_and_never_touches_the_project() {
                 dir.display(),
                 String::from_utf8_lossy(&output.stdout)
             );
-            // Git 2.47 says "not a git repository"; later versions say the gitfile "does not point
-            // to a valid repository". Both mean git stopped at the sentinel.
             let stderr_lower = stderr.to_ascii_lowercase();
             assert!(
                 stderr_lower.contains("not a git repository")

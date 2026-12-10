@@ -1,8 +1,3 @@
-//! Starting a thread's CLI process and ending it. Each thread has a process of its own, started
-//! when its next message needs one, or when the usage scheduler or the skills route needs
-//! a session to ask. A CLI that failed to start is tried again by a message, by the user, or by
-//! the next usage read or skills request, each of which asks for a session.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -20,7 +15,6 @@ use super::{ClaudeSettings, ProviderError, hooks, permissions, release, wire};
 const DISALLOWED_TOOLS: [&str; 1] = ["Monitor"];
 
 impl Actor {
-    /// The thread's state, read from the store the first time the actor sees the thread.
     pub(super) async fn load(&mut self, thread_id: &ThreadId) -> Result<(), ProviderError> {
         if self.threads.contains_key(thread_id) {
             return Ok(());
@@ -60,11 +54,6 @@ impl Actor {
         Ok(())
     }
 
-    /// Starts the thread's CLI. Inside the wait after a failure it starts nothing: the message
-    /// stays queued and a timer asks again when the wait ends. A start that cannot happen at all,
-    /// such as one past the failure limit, pauses the thread and leaves its message queued. The
-    /// error says why nothing started, and `waiters` hear it too; otherwise they wait for the
-    /// start.
     pub(super) async fn open_session(
         &mut self,
         thread_id: &ThreadId,
@@ -145,8 +134,6 @@ impl Actor {
         Ok(())
     }
 
-    /// Runs `waiter` once the thread's CLI is up, starting one when none runs. A CLI that cannot
-    /// start answers the waiter with why.
     pub(super) async fn when_open(&mut self, thread_id: &ThreadId, waiter: Waiter) {
         match &self.lifecycle {
             ProviderLifecycle::Running => {}
@@ -195,8 +182,6 @@ impl Actor {
         }
     }
 
-    /// Asks the thread to look for work again once `wait` has passed. One timer serves the thread,
-    /// however many sends and retries ask in the meantime.
     fn start_after(&mut self, thread_id: &ThreadId, wait: Duration) {
         let thread = self.threads.get_mut(thread_id).expect("dispatch loaded it");
         if thread.restarts.is_waiting() {
@@ -207,14 +192,12 @@ impl Actor {
             let thread_id = thread_id.clone();
             async move {
                 tokio::time::sleep(wait).await;
-                // The actor holds the receiver for as long as it runs.
                 let _ = done.send(Done::RestartDue { thread_id });
             }
         });
         thread.restarts.wait_with(timer.abort_handle());
     }
 
-    /// The wait after a failure ended. The thread starts its CLI if a message still waits.
     pub(super) async fn on_restart_due(&mut self, thread_id: ThreadId) {
         if let Some(thread) = self.threads.get_mut(&thread_id) {
             thread.restarts.cancel_timer();
@@ -313,10 +296,7 @@ impl Actor {
         answer_stops(nothing_to_stop);
     }
 
-    /// Ends the thread's CLI while it is idle, so the next message starts one with the settings
-    /// then in force. Its exit is not heard.
     pub(super) fn retire_session(&mut self, thread_id: &ThreadId) {
-        // A closing CLI is already ending, and its close task in `retiring` covers it.
         if self
             .threads
             .get(thread_id)
@@ -331,8 +311,6 @@ impl Actor {
         }
     }
 
-    /// Ends an archived thread's CLI and answers once it exited, so no process holds the thread's
-    /// folder. Nothing starts it again: the store refuses an archived thread's messages.
     pub(super) fn close_archived(&mut self, thread_id: &ThreadId, reply: Reply<()>) {
         let taken = self.take_session(thread_id, "The thread is archived");
         self.retiring.spawn(async move {
@@ -343,8 +321,6 @@ impl Actor {
         });
     }
 
-    /// Takes the thread's CLI out of its state. Callers waiting for a CLI that was still starting
-    /// hear `why_waiters_fail`, and stops are answered: nothing is left running to stop.
     fn take_session(
         &mut self,
         thread_id: &ThreadId,
@@ -360,7 +336,6 @@ impl Actor {
         Some(process)
     }
 
-    /// The native updater replaces files the CLI may still have open.
     pub(super) async fn hold_for_update(&mut self, reply: Reply<()>) {
         if reply.is_closed() {
             return;
@@ -465,8 +440,6 @@ impl Actor {
         }
     }
 
-    /// Ends the thread's CLI because Kratos chose to. Its exit arrives as usual, and `reason`
-    /// stands in for the exit's own text.
     pub(super) fn close_session(&mut self, thread_id: &ThreadId, reason: &str) {
         let Some(claude) = self
             .threads
@@ -492,9 +465,6 @@ pub(super) fn fail_all(waiters: Vec<Waiter>, why: &str) {
     }
 }
 
-/// The launch of `thread`'s CLI. Refuses a thread whose saved session has no transcript left to
-/// resume, because starting a new session in its place would lose the thread's history without
-/// telling the user.
 fn launch(
     settings: &ClaudeSettings,
     thread: &mut ThreadState,
@@ -515,7 +485,6 @@ fn launch(
     );
     launch.model = config.model.clone();
     launch.permission_mode = config.mode;
-    // The user's own settings, never the folder's: a repository cannot change what the agent may do.
     launch.setting_sources = vec![SettingSource::User];
     launch.disallowed_tools = DISALLOWED_TOOLS.map(str::to_owned).to_vec();
     launch.env_set = settings.env_set.clone();
@@ -524,7 +493,6 @@ fn launch(
     Ok(launch)
 }
 
-/// Hands the actor each frame the CLI writes, tagged with its session.
 async fn forward(
     thread_id: ThreadId,
     epoch: u64,

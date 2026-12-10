@@ -1,8 +1,3 @@
-//! Probe tests. The reviewer can leave probe tests while it proves a bug. The user decides
-//! which become permanent tests, or hands the choice to the implementer inside recorded
-//! constraints. Only the implementer adds a probe to the project, and the approval report always
-//! lists what was kept and what was not, with the output that showed each bug.
-
 use kratos_teams::decisions::{Decision, DecisionKind, approval_report};
 use kratos_teams::evidence::ProbeCapture;
 use kratos_teams::facts::{ChangeSize, Ended, Fact, ProbePolicy};
@@ -40,8 +35,6 @@ fn implements_adding(from: &str, to: &str) -> Ended {
     )
 }
 
-/// Round 1 finds a bug and leaves a probe. Round 2 fixes it, and `implementer` is what the fix
-/// does.
 fn script_with_probe(implementer: Ended, reviewer_after: Vec<Ended>) -> Script {
     let mut reviewer = vec![requests_changes(vec![with_probes(
         bug("null-deref", "cmd1"),
@@ -231,7 +224,6 @@ fn an_implementer_who_forgets_a_pick_is_sent_the_missing_path() {
 
 #[test]
 fn the_reviewer_cannot_get_a_probe_into_the_project_and_the_implementer_needs_permission_to() {
-    // The user did not delegate and did not pick, so adding a probe is not allowed.
     let mut script = script_with_probe(
         implements_adding(PROBE, "tests/null_session.rs"),
         vec![approves()],
@@ -428,7 +420,6 @@ fn a_delegated_implementer_is_told_the_constraints_and_gets_the_probe_for_its_fi
     assert!(text.contains("#[test] fn null_session() {}"));
 }
 
-/// The view as it was when the engine delivered `message`.
 fn view_before(task: &ScriptedTask, message: &str) -> kratos_teams::view::TaskView {
     for n in 1..=task.log().len() {
         let view = kratos_teams::fold::fold(&task.log()[..n]).expect("folds");

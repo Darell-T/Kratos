@@ -1,5 +1,3 @@
-//! Windows startup must settle sandbox setup before even attaching a thread.
-
 use kratos_protocol::{MessageStatus, PauseReason, ThreadEventBody};
 use serde_json::{Value, json};
 

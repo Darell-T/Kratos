@@ -1,6 +1,3 @@
-//! A thread's session lifecycle across parking, archiving, closing, and stopping: what a session
-//! owns must end with it.
-
 use std::time::Duration;
 
 use kratos_engine::providers::ProviderError;
@@ -39,8 +36,6 @@ async fn claude_starts_a_background_report_turn(harness: &mut Harness, launch: &
         .await;
 }
 
-/// Asks with `steer` until the provider stops refusing it as having no running turn, and returns
-/// what it answered then. A parked provider refuses it as unavailable; a dead actor as stopped.
 async fn steer_once_the_turn_is_gone(harness: &Harness) -> Result<(), ProviderError> {
     let deadline = tokio::time::Instant::now() + WAIT;
     loop {
@@ -62,8 +57,6 @@ async fn steer_once_the_turn_is_gone(harness: &Harness) -> Result<(), ProviderEr
 
 #[tokio::test]
 async fn a_failed_write_while_a_background_turn_ends_parks_the_provider_instead_of_killing_it() {
-    // Catches `on_result` recording the end of a turn that parking already cleared: with no
-    // running turn and no message to name one, the actor indexed an empty list and died.
     let mut harness = Harness::start(Options::default()).await;
     let launch = finished_turn(&mut harness).await;
     claude_starts_a_background_report_turn(&mut harness, &launch).await;
@@ -97,8 +90,6 @@ async fn a_failed_write_while_a_background_turn_ends_parks_the_provider_instead_
 
 #[tokio::test]
 async fn archiving_a_thread_whose_cli_is_starting_answers_the_callers_waiting_for_it() {
-    // Catches `close_archived` taking a starting session without its waiters, which left a usage
-    // read waiting until the engine shut down.
     let harness = Harness::start(Options::default()).await;
     let mut usage_read = Box::pin(harness.provider.refresh_usage(harness.thread_id.clone()));
     assert!(
@@ -123,8 +114,6 @@ async fn archiving_a_thread_whose_cli_is_starting_answers_the_callers_waiting_fo
 
 #[tokio::test]
 async fn a_cli_closed_by_kratos_leaves_no_close_reason_for_the_next_process() {
-    // Catches a close reason kept on the thread after its process exited, which the next
-    // process's exit reported in place of its own.
     let limit = 128 * 1024;
     let mut harness = Harness::start(Options {
         max_line_bytes: limit,
@@ -165,8 +154,6 @@ async fn a_cli_closed_by_kratos_leaves_no_close_reason_for_the_next_process() {
 
 #[tokio::test]
 async fn an_idle_cli_kratos_is_closing_takes_no_new_message_and_the_next_cli_runs_it() {
-    // Catches a message written to a CLI that Kratos is already closing, which failed it as never
-    // sent instead of waiting for the CLI to exit and starting it on the next one.
     let limit = 128 * 1024;
     let mut harness = Harness::start(Options {
         max_line_bytes: limit,
@@ -193,10 +180,6 @@ async fn an_idle_cli_kratos_is_closing_takes_no_new_message_and_the_next_cli_run
 
 #[tokio::test]
 async fn a_stop_asked_while_kratos_closes_an_idle_cli_leaves_the_next_session_free_to_work() {
-    // Catches a stop asked while Kratos closes an idle CLI reaching the next session: that
-    // session's turn then denied its tools and was closed by the old stop's timer. A stop left
-    // behind by a message that never reached Claude is covered by the SessionWork unit tests in
-    // providers/claude/threads.rs.
     let limit = 128 * 1024;
     let mut harness = Harness::start(Options {
         max_line_bytes: limit,

@@ -1,7 +1,3 @@
-//! What handles ask of the actor. `on_command` hands each command to the method that serves it,
-//! and the two commands that only pass a request through to Codex, listing skills and running a
-//! command, are served here.
-
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -15,7 +11,7 @@ use super::servers::ServerKey;
 use super::{ProviderError, wire};
 
 impl Actor {
-    // #lizard forgives: one arm per command, each a call.
+    // #lizard forgives
     pub(super) async fn on_command(&mut self, command: Command) {
         match command {
             Command::Send {
@@ -254,7 +250,6 @@ async fn exec(
     }
     params.process_id = Some(process_id.to_owned());
     params.timeout_ms = Some(i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX));
-    // The runner's own deadline answers first; this one only bounds a Codex that never answers.
     let deadline = timeout + Duration::from_secs(10);
     let result = codex
         .request_within::<methods::CommandExec>(&params, deadline)
@@ -262,7 +257,6 @@ async fn exec(
     wire::command_outcome(result)
 }
 
-// The pinned schema exposes this operation; the shared client does not name it yet.
 struct Terminate;
 
 impl kratos_codex_client::Method for Terminate {

@@ -6,19 +6,12 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
-/// How long an ordinary git command may take, such as reading a branch name.
 pub(super) const QUICK: Duration = Duration::from_secs(30);
 
-/// How long `git worktree add` may take. Checking out a large repository writes every tracked
-/// file, and users saw removals of big worktrees time out.
 pub(super) const CHECKOUT: Duration = Duration::from_secs(600);
 
-/// The most of git's error output kept for a message. The rest is read and dropped, so git never
-/// waits on a full pipe.
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 
-/// Runs Kratos's own git commands with the repository's hooks turned off, so a hook a repository
-/// ships never runs outside every sandbox when Kratos makes a worktree or a branch.
 #[derive(Debug)]
 pub(super) struct Git {
     hooks_off: PathBuf,
@@ -41,20 +34,16 @@ pub(crate) enum GitError {
 }
 
 impl GitError {
-    /// Whether git ran and exited with `code`.
     pub(super) fn exited_with(&self, wanted: i32) -> bool {
         matches!(self, GitError::Failed { code: Some(code), .. } if *code == wanted)
     }
 }
 
-/// What a command wrote, up to a limit.
 pub(super) struct Capped {
     pub text: String,
-    /// Whether git wrote more than the limit, so `text` ends at the last whole line within it.
     pub is_cut: bool,
 }
 
-/// One record from `git ls-files -v` (with or without `--stage`) under `-z`.
 pub(super) struct LsFileEntry<'a> {
     pub tag: u8,
     pub mode: Option<&'a [u8]>,
@@ -100,12 +89,10 @@ pub(super) fn file_in(folder: &Path, path: &[u8]) -> Option<PathBuf> {
 }
 
 impl Git {
-    /// `hooks_off` is an empty folder that git reads as the hooks folder.
     pub(super) fn new(hooks_off: PathBuf) -> Git {
         Git { hooks_off }
     }
 
-    /// Runs `git -C folder args…` and returns its standard output without the final newline.
     pub(super) async fn run(
         &self,
         folder: &Path,
@@ -115,8 +102,6 @@ impl Git {
         Ok(text_of(&self.output(folder, args, budget, None).await?))
     }
 
-    /// [`Git::run`] that returns standard output as git wrote it, for file names, which need not
-    /// be UTF-8.
     pub(super) async fn run_bytes(
         &self,
         folder: &Path,
@@ -126,8 +111,6 @@ impl Git {
         self.output(folder, args, budget, None).await
     }
 
-    /// [`Git::run`] with `index` as git's index file instead of the worktree's own, so staging
-    /// there leaves the user's staged changes as they were.
     pub(super) async fn run_in_index(
         &self,
         folder: &Path,
@@ -140,8 +123,6 @@ impl Git {
         ))
     }
 
-    /// [`Git::run_in_index`] with `input` as git's standard input, for lists too long for a
-    /// command line.
     pub(super) async fn run_in_index_with_input(
         &self,
         folder: &Path,
@@ -157,8 +138,6 @@ impl Git {
             .stderr(Stdio::piped());
         let mut child = git.spawn().map_err(GitError::Missing)?;
         let mut stdin = child.stdin.take().expect("stdin is piped");
-        // Written while git's answer is read, since git may answer as it reads and would stop on
-        // a full pipe before reading the rest.
         let write = async move { stdin.write_all(&input).await };
         let ran = tokio::time::timeout(budget, async {
             tokio::join!(write, child.wait_with_output())
@@ -188,8 +167,6 @@ impl Git {
         }
     }
 
-    /// [`Git::run_in_index`] that keeps at most `max_bytes` of standard output, as git wrote it,
-    /// and stops git once it writes more.
     pub(super) async fn read_in_index(
         &self,
         folder: &Path,
@@ -233,7 +210,6 @@ impl Git {
     }
 }
 
-/// Git's standard output, once it succeeded.
 fn succeeded(command: String, output: Output) -> Result<Vec<u8>, GitError> {
     if !output.status.success() {
         return Err(GitError::Failed {
@@ -245,24 +221,17 @@ fn succeeded(command: String, output: Output) -> Result<Vec<u8>, GitError> {
     Ok(output.stdout)
 }
 
-/// `stdout` as text without the final newline.
 fn text_of(stdout: &[u8]) -> String {
     let text = String::from_utf8_lossy(stdout);
     text.trim_end_matches(['\r', '\n']).to_owned()
 }
 
-/// Reads `child`'s output, keeping at most `max_bytes` of standard output and stopping the child
-/// once it writes more. Standard error is read at the same time, so the child never waits on a
-/// full pipe.
 async fn read_child(mut child: Child, max_bytes: usize) -> io::Result<(Output, bool)> {
     let stdout = child.stdout.take().expect("stdout is piped");
     let mut stderr = child.stderr.take().expect("stderr is piped");
     let out = async {
         let mut stdout = stdout;
         let read = read_capped(&mut stdout, max_bytes).await?;
-        // The kill reaches only the child. Closing the pipe also stops a process it started that
-        // writes there, such as the git that Git for Windows' launcher runs, which would otherwise
-        // hold standard error open while it waits on a pipe nobody reads.
         drop(stdout);
         if read.1 {
             child.start_kill()?;
@@ -288,9 +257,6 @@ async fn read_child(mut child: Child, max_bytes: usize) -> io::Result<(Output, b
     ))
 }
 
-/// `bytes` as text of at most `max_bytes`, which ends at the last whole line within the limit when
-/// git wrote more (`is_cut`) or when decoding made it longer: each byte that is not UTF-8 becomes
-/// a three-byte replacement character.
 fn capped_text(bytes: &[u8], is_cut: bool, max_bytes: usize) -> Capped {
     let mut text = String::from_utf8_lossy(bytes).into_owned();
     let is_cut = is_cut || text.len() > max_bytes;
@@ -305,8 +271,6 @@ fn capped_text(bytes: &[u8], is_cut: bool, max_bytes: usize) -> Capped {
     Capped { text, is_cut }
 }
 
-/// Reads `reader` until it ends or has given more than `max_bytes`, and keeps at most `max_bytes`
-/// of it. Returns what it kept and whether there was more.
 async fn read_capped(
     reader: &mut (impl AsyncRead + Unpin),
     max_bytes: usize,
@@ -333,8 +297,6 @@ mod tests {
 
     #[tokio::test]
     async fn reading_stops_at_the_limit_however_much_more_there_is() {
-        // Catches a reader that buffers all of git's output before applying the limit: on an
-        // endless stream it never returns.
         let mut endless = tokio::io::repeat(b'x');
         let read = tokio::time::timeout(Duration::from_secs(10), read_capped(&mut endless, 1000))
             .await
@@ -346,8 +308,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_child_started_through_a_launcher_still_stops_at_the_limit() {
-        // Catches stopping only the launcher, as Git for Windows' `cmd\git.exe` is: the git it
-        // started keeps the pipes open, blocked on output nobody reads, until the budget ends.
         let repository = tempfile::TempDir::new().unwrap();
         let folder = repository.path();
         std::fs::write(folder.join("big.txt"), "x".repeat(1024 * 1024)).unwrap();
@@ -374,7 +334,6 @@ mod tests {
         assert_eq!((output.stdout.len(), is_cut), (1000, true));
     }
 
-    /// A shell that runs git as its own child and waits for it, as a launcher does.
     fn launcher_of(folder: &Path) -> Command {
         if cfg!(windows) {
             let mut shell = Command::new("cmd");
@@ -385,7 +344,6 @@ mod tests {
             shell
         } else {
             let mut shell = Command::new("sh");
-            // The `:` after git keeps the shell from replacing itself with git.
             shell
                 .args(["-c", "git -C \"$0\" cat-file blob HEAD:big.txt; :"])
                 .arg(folder);

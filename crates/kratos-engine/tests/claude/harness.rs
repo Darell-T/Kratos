@@ -1,7 +1,3 @@
-//! A Claude provider over a real store and hub, driving `fake-claude` in its scripted mode. The
-//! fake accepts and finishes nothing by itself: a test emits each frame, as the Claude CLI
-//! would, and reads back what the provider wrote to the CLI.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,7 +25,6 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
-/// How long a test waits for something it expects. Generous: CI machines stall.
 pub const WAIT: Duration = Duration::from_secs(20);
 
 pub const A: &str = "00000000-0000-4000-8000-00000000000a";
@@ -47,7 +42,6 @@ pub fn initialize() -> Value {
     } })
 }
 
-/// The terminal result of a turn the user stopped.
 pub fn interrupted() -> Value {
     json!({
         "subtype": "error_during_execution",
@@ -65,16 +59,10 @@ pub struct Options {
     pub restart_wait: Duration,
     pub max_restarts: u32,
     pub settings: ThreadSettings,
-    /// The time the account's usage is judged at, when a test moves it by hand.
     pub clock: Option<Arc<dyn Clock>>,
-    /// The release `claude update` installs, or `fail` for an updater that fails. The installed
-    /// release is the text of `root/release`, 2.1.303 when it is absent, and the newest release
-    /// the feed names is the text of `root/feed/latest`.
     pub update_to: &'static str,
-    /// The method `claude doctor` says installed the CLI.
     pub install: &'static str,
     pub update_delay: Duration,
-    /// How long a session process lives on after Kratos closes its input.
     pub exit_delay: Duration,
     pub report_turn_wait: Duration,
 }
@@ -99,7 +87,6 @@ impl Default for Options {
     }
 }
 
-/// A `file://` feed in `root/feed`, so a test names the newest release without the network.
 fn release_feed(root: &std::path::Path) -> String {
     let feed = root.join("feed");
     std::fs::create_dir_all(&feed).unwrap();
@@ -107,7 +94,6 @@ fn release_feed(root: &std::path::Path) -> String {
     format!("file:///{}", path.trim_start_matches('/'))
 }
 
-/// One process the provider started: where the test reaches it, and how it was launched.
 #[derive(Clone, Debug)]
 pub struct Launch {
     pub pid: u32,
@@ -121,7 +107,6 @@ impl Launch {
         self.arguments.iter().any(|given| given == argument)
     }
 
-    /// The value of a `--name=value` argument.
     pub fn value(&self, name: &str) -> Option<&str> {
         let prefix = format!("{name}=");
         self.arguments
@@ -129,7 +114,6 @@ impl Launch {
             .find_map(|given| given.strip_prefix(&prefix))
     }
 
-    /// The session the process was started to create or resume.
     pub fn session(&self) -> SessionId {
         let id = self
             .value("--session-id")
@@ -140,19 +124,16 @@ impl Launch {
 }
 
 pub struct Harness {
-    /// Holds the store's data directory, the thread's folder, Claude's home, and the fake's log.
     pub root: TempDir,
     pub hub: Hub,
     pub store: StoreThread,
     pub provider: ClaudeProvider,
     pub usage: UsageTracker,
-    /// Usage-limit stops, until a test starts the scheduler, which takes them.
     pub stops: Option<mpsc::UnboundedReceiver<LimitStop>>,
     pub scheduler: Option<SchedulerHandle>,
     pub thread_id: ThreadId,
     store_runner: std::thread::JoinHandle<()>,
     events: EventPages,
-    /// Events read from the log and not yet taken by a test.
     seen: Vec<ThreadEvent>,
     log: PathBuf,
     fail_start: PathBuf,
@@ -164,8 +145,6 @@ impl Harness {
         Self::start_in(root, options, None).await
     }
 
-    /// Starts on `root`'s records, as an engine restarted on the same data directory does.
-    /// `thread_id` names the thread to follow when the records already hold it.
     pub async fn start_in(root: TempDir, options: Options, thread_id: Option<ThreadId>) -> Harness {
         #[cfg(windows)]
         kratos_process::contain_current_process().unwrap();
@@ -255,8 +234,6 @@ impl Harness {
         }
     }
 
-    /// Starts the usage scheduler on the clock of the harness's tracker (`Options::clock`), as the
-    /// engine does after the providers.
     pub async fn start_scheduler(&mut self) -> SchedulerHandle {
         let providers = Providers {
             codex: Err("Codex is not running in this test".to_owned()),
@@ -265,7 +242,6 @@ impl Harness {
         self.start_scheduler_with(providers).await
     }
 
-    /// Starts the usage scheduler with the providers a test chooses.
     pub async fn start_scheduler_with(&mut self, providers: Providers) -> SchedulerHandle {
         let stops = self.stops.take().expect("the scheduler starts once");
         let handle = scheduler::start(
@@ -281,8 +257,6 @@ impl Harness {
         handle
     }
 
-    /// Shuts the provider down and closes the store, then hands back the data directory, for a
-    /// restart. The CLIs go without settling anything, as when the engine is killed.
     pub async fn stop(self) -> (TempDir, ThreadId) {
         self.provider.shutdown().await;
         let Harness {
@@ -312,17 +286,14 @@ impl Harness {
         self.root.path().join("project")
     }
 
-    /// Claude's home folder, where its transcripts live.
     pub fn claude_home(&self) -> PathBuf {
         self.root.path().join("home")
     }
 
-    /// Makes every start of the fake after this one sign in under the subscription `plan`.
     pub fn set_plan(&self, plan: &str) {
         std::fs::write(self.root.path().join("plan"), plan).unwrap();
     }
 
-    /// Creates another Claude thread with default settings, in a folder of its own named `name`.
     pub async fn another_thread(&self, name: &str) -> ThreadId {
         let folder = self.root.path().join(name);
         std::fs::create_dir_all(&folder).unwrap();
@@ -331,7 +302,6 @@ impl Harness {
             .await
     }
 
-    /// Makes every start of the fake fail with `code` until [`Self::start_working`].
     pub fn start_failing(&self, code: i32) {
         std::fs::write(&self.fail_start, code.to_string()).unwrap();
     }
@@ -352,9 +322,6 @@ impl Harness {
             .unwrap()
     }
 
-    // The fake processes.
-
-    /// Every process the fake logged starting, oldest first.
     pub fn launches(&self) -> Vec<Launch> {
         let Ok(log) = std::fs::read_to_string(&self.log) else {
             return Vec::new();
@@ -372,7 +339,6 @@ impl Harness {
             .collect()
     }
 
-    /// The `n`th process the provider started (from 1), waiting for it to start.
     pub async fn launch(&self, n: usize) -> Launch {
         let deadline = tokio::time::Instant::now() + WAIT;
         loop {
@@ -387,7 +353,6 @@ impl Harness {
         }
     }
 
-    /// A `test/*` request to the process.
     pub async fn call(&self, launch: &Launch, method: &str, params: Value) -> Value {
         let stream = TcpStream::connect(("127.0.0.1", launch.port))
             .await
@@ -407,7 +372,6 @@ impl Harness {
         answer["result"].clone()
     }
 
-    /// Every frame the provider wrote to the process, oldest first.
     pub async fn received(&self, launch: &Launch) -> Vec<Value> {
         self.call(launch, "test/received", json!({}))
             .await
@@ -416,7 +380,6 @@ impl Harness {
             .clone()
     }
 
-    /// The uuids of the user messages the provider wrote to the process, oldest first.
     pub async fn written(&self, launch: &Launch) -> Vec<String> {
         self.received(launch)
             .await
@@ -426,7 +389,6 @@ impl Harness {
             .collect()
     }
 
-    /// How many controls of `subtype` the provider sent the process.
     pub async fn controls(&self, launch: &Launch, subtype: &str) -> usize {
         self.received(launch)
             .await
@@ -435,7 +397,6 @@ impl Harness {
             .count()
     }
 
-    /// Waits until the process has been written exactly `expected`, and returns.
     pub async fn wait_written(&self, launch: &Launch, expected: &[&str]) {
         let deadline = tokio::time::Instant::now() + WAIT;
         loop {
@@ -451,7 +412,6 @@ impl Harness {
         }
     }
 
-    /// Asserts, after the provider had time to act, that the process was written exactly `expected`.
     pub async fn assert_written(&self, launch: &Launch, expected: &[&str]) {
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(self.written(launch).await, expected);
@@ -462,7 +422,6 @@ impl Harness {
             .await;
     }
 
-    /// Claude begins a turn.
     pub async fn init(&self, launch: &Launch) {
         let session = launch.session().to_string();
         self.emit(
@@ -473,7 +432,6 @@ impl Harness {
         .await;
     }
 
-    /// Claude writes the message to its transcript and echoes it back, which is how it accepts it.
     pub async fn accept(&self, launch: &Launch, id: &str) {
         self.record(launch, id);
         let session = launch.session().to_string();
@@ -485,8 +443,6 @@ impl Harness {
         .await;
     }
 
-    /// The transcript holds the message, as it does once Claude has taken it, whether or not the
-    /// provider heard of it.
     pub fn record(&self, launch: &Launch, id: &str) {
         let path = transcript_path(&self.claude_home(), &self.folder(), launch.session());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -496,7 +452,6 @@ impl Harness {
         std::fs::write(path, text).unwrap();
     }
 
-    /// Claude ends the turn it ran for `ids`; `outcome` changes or adds fields of the result.
     pub async fn finish(&self, launch: &Launch, ids: &[&str], outcome: Value) {
         let mut result = json!({
             "type": "result", "subtype": "success", "is_error": false, "result": "Done",
@@ -508,8 +463,6 @@ impl Harness {
         self.emit(launch, result).await;
     }
 
-    /// Sends message `id` and plays Claude taking it up on process `n`: the process starts and is
-    /// initialized, and the message is accepted, so its turn runs. Returns the process.
     pub async fn begin(&self, id: &str, n: usize) -> Launch {
         self.send(id, id).await;
         let launch = self.launch(n).await;
@@ -524,9 +477,7 @@ impl Harness {
             .await;
     }
 
-    /// Ends the process with `code`, as a crash does, and waits until it is gone.
     pub async fn exit(&self, launch: &Launch, code: i32) {
-        // The fake exits without answering, so only the connection's end is awaited.
         let stream = TcpStream::connect(("127.0.0.1", launch.port))
             .await
             .unwrap();
@@ -545,7 +496,6 @@ impl Harness {
         self.wait_ended(launch).await;
     }
 
-    /// Waits until the process has ended.
     pub async fn wait_ended(&self, launch: &Launch) {
         let deadline = tokio::time::Instant::now() + WAIT;
         while fake_agents::process_is_running(launch.pid) {
@@ -562,9 +512,6 @@ impl Harness {
         fake_agents::process_is_running(launch.pid)
     }
 
-    // The records.
-
-    /// The next event of the thread, waiting for it.
     pub async fn next_event(&mut self) -> ThreadEvent {
         if self.seen.is_empty() {
             let page = tokio::time::timeout(WAIT, self.events.next())
@@ -577,7 +524,6 @@ impl Harness {
         self.seen.remove(0)
     }
 
-    /// Skips events until one that `wanted` picks, and returns it.
     pub async fn wait_for(
         &mut self,
         mut wanted: impl FnMut(&ThreadEventBody) -> bool,
@@ -590,7 +536,6 @@ impl Harness {
         }
     }
 
-    /// Every event stored so far, oldest first.
     pub async fn log(&self) -> Vec<ThreadEventBody> {
         let thread_id = self.thread_id.clone();
         self.store
@@ -619,7 +564,6 @@ impl Harness {
             .expect("the message is stored")
     }
 
-    /// Waits until message `id` is in the status `wanted` names, and returns it.
     pub async fn message_becomes(
         &self,
         id: &str,
@@ -640,7 +584,6 @@ impl Harness {
         }
     }
 
-    /// Waits until the thread is paused for a reason `wanted` picks, and returns it.
     pub async fn paused_for(
         &self,
         wanted: impl Fn(&kratos_protocol::PauseReason) -> bool,

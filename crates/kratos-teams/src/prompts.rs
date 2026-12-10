@@ -1,24 +1,3 @@
-//! Every message an agent receives. The functions are pure, so the same view and run always give
-//! the same text.
-//!
-//! Members never talk to each other. Kratos writes each message from the record, so Kratos alone
-//! decides what each member sees.
-//!
-//! | Work      | Sections |
-//! | --------- | -------- |
-//! | Plan      | intro, task, the user's constraints and directions, project instructions, the previous plan and the user's feedback when revising, plan format |
-//! | Implement | intro, task, how to work, project instructions, the approved plan, the brief, the answers and decisions so far, carried messages, report format |
-//! | Answer    | planner intro, task, approved plan, the question and what the asker had done, answer format |
-//! | Rule      | planner intro, task, approved plan, each disputed finding with its evidence and the implementer's reason, ruling format |
-//! | Review    | reviewer intro, task, directions, plan and scope, files outside the scope, what to diff, project rules, open findings, findings already reported, evidence rules, probe rules, report format |
-//!
-//! A message that corrects the previous one in the same session carries only the problem and what
-//! to do. A new or replacement session always gets the full text, because it has seen nothing.
-//!
-//! A message never holds the implementer's conversation or summary for the reviewer, the
-//! findings Kratos dropped or listed for the implementer, or the reviewer's conversation for
-//! anyone.
-
 use crate::evidence::{EVIDENCE_TIMEOUT, MIN_QUOTE_LEN};
 use crate::facts::ProbePolicy;
 use crate::members::Role;
@@ -29,36 +8,26 @@ use crate::view::{
     PlanState, Probe, ProbeStatus, Question, Resolution, ReviewJob, Run, TaskView, Work,
 };
 
-/// Whether the member's provider session has seen this task. Only the engine knows, so it says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
-    /// A new or replacement session. The message must carry everything.
     Fresh,
-    /// The session has the task already.
     Continuing,
 }
 
-/// Evidence commands are written for the platform's shell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
-    /// PowerShell.
     Windows,
-    /// `sh`.
     Unix,
 }
 
 pub struct PromptContext<'a> {
     pub session: Session,
-    /// `git diff --stat` for a review, as the engine ran it.
     pub diff_stat: &'a str,
     pub platform: Platform,
 }
 
-/// The message for `run`. This is the only entry point the engine needs.
 pub fn message(view: &TaskView, run: &Run, ctx: &PromptContext<'_>) -> String {
     if let (Some(note), Session::Continuing) = (&run.note, ctx.session) {
-        // Keep the user's queued messages in the correction. Otherwise they would be marked
-        // delivered unread.
         return sections([Some(correction(note)), carried_text(&run.carried)]);
     }
     let body = match &run.work {
@@ -90,7 +59,6 @@ fn sections<I: IntoIterator<Item = Option<String>>>(parts: I) -> String {
         .join("\n\n")
 }
 
-/// Kratos's own step-back prompt, so the user can send it with one click.
 pub const STEP_BACK_TEXT: &str = "The work has not converged, so the approach may be wrong. Before you change more code, step back. Reread the task and the findings, write down what your earlier fixes had in common and why they did not hold, then choose a different approach.";
 
 fn correction(note: &Note) -> String {
@@ -127,8 +95,6 @@ fn task_section(view: &TaskView) -> String {
     format!("# Task\n\n{}", view.request.trim())
 }
 
-/// What the user said when they started the task and what they have said since, to anyone. Every
-/// member sees all of it, so each works to what the user wants now.
 fn user_words(view: &TaskView) -> Option<String> {
     let constraints = view
         .constraints
@@ -430,7 +396,6 @@ fn new_session_text(view: &TaskView, plan: Option<String>) -> String {
     ])
 }
 
-/// A replacement session has seen nothing, so it gets the task and the state of the work.
 fn takeover(view: &TaskView) -> String {
     sections([
         Some("You are the implementer on a Kratos Team, taking over this task from an earlier session that was cut off. Inspect this folder with git status, git diff, and git log before you change anything.".to_owned()),
@@ -443,8 +408,6 @@ fn takeover(view: &TaskView) -> String {
     ])
 }
 
-/// The brief of a step that is not the first one. `Start` and `Planned` are written by
-/// `new_session_text`.
 fn brief_text(view: &TaskView, brief: &Brief) -> String {
     match brief {
         Brief::Start | Brief::Planned => String::new(),
@@ -537,8 +500,6 @@ fn history(finding: &Finding) -> Option<String> {
     )
 }
 
-/// When the user delegated probe retention, the implementer gets the probes for the findings it
-/// fixes and the user's constraints.
 fn probe_offer(view: &TaskView) -> Option<String> {
     let ProbePolicy::Delegated { constraints } = &view.policy.probes else {
         return None;
@@ -565,7 +526,6 @@ fn probe_offer(view: &TaskView) -> Option<String> {
     ]))
 }
 
-/// How much of a probe file a message shows, so one big file cannot fill the implementer's context.
 const PROBE_SHOWN_CHARS: usize = 4000;
 
 fn probe_text(probe: &Probe) -> String {
@@ -611,8 +571,6 @@ fn answer_message(view: &TaskView, question: &Question) -> String {
     ])
 }
 
-/// What the implementer reported at each handoff, so a planner can answer a reviewer's question
-/// about the implementer's reasons without the implementer's conversation.
 fn implementer_record(view: &TaskView) -> Option<String> {
     let lines: Vec<String> = view
         .rounds
@@ -708,8 +666,6 @@ fn what_to_review(view: &TaskView, job: &ReviewJob, diff_stat: &str) -> String {
     ])
 }
 
-/// The changed files the agreed scope does not cover. The reviewer judges them, because lockfiles
-/// and generated files change as side effects.
 fn outside_scope_text(view: &TaskView) -> Option<String> {
     let outside = view.outside_scope();
     if outside.is_empty() {

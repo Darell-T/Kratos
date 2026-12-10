@@ -1,6 +1,3 @@
-//! The usage scheduler continuing a turn that stopped at a usage limit, on a clock
-//! the test moves by hand.
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,7 +16,6 @@ use tokio::sync::{mpsc, watch};
 use crate::harness::{Harness, Options, WAIT};
 
 const THREAD: &str = "thread-A";
-/// When the spent window resets, in seconds since the epoch: 2100-01-01.
 const RESET: u64 = 4_102_444_800;
 const HOUR: u64 = 3_600;
 
@@ -27,8 +23,6 @@ fn at(seconds: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
 }
 
-/// A clock that moves only when the test moves it, and remembers every wake-up asked of it and
-/// which of them still wait.
 struct ManualClock {
     now: watch::Sender<SystemTime>,
     asked: Mutex<Vec<SystemTime>>,
@@ -125,7 +119,6 @@ impl Clock for ManualClock {
     }
 }
 
-/// A full read of the account: `allowed` is Codex's answer, `bucket` the spent or free bucket.
 fn read(account: &str, allowed: bool, bucket: Value) -> Value {
     json!({ "accountId": account, "ordinaryUsageAllowed": allowed, "rateLimits": bucket })
 }
@@ -143,7 +136,6 @@ fn free() -> Value {
     read("account-1", true, five_hour_window(0, RESET + 5 * HOUR))
 }
 
-/// Runs turn-1 until it stops at the usage limit with `usage` as Codex's account read.
 async fn stop_at_the_limit(harness: &mut Harness, usage: Value) {
     stop_at_the_limit_as(harness, usage, MessageOrigin::User).await;
 }
@@ -170,7 +162,6 @@ async fn next_continuation(harness: &mut Harness) -> Continuation {
     continuation
 }
 
-/// Waits for the continuation's message to start as a turn, and checks it is the continuation's.
 async fn continuation_starts(harness: &mut Harness) {
     let started = harness.held("turn/start", 2).await;
     let text = started[1]["params"]["input"][0]["text"]
@@ -182,8 +173,6 @@ async fn continuation_starts(harness: &mut Harness) {
 
 #[tokio::test]
 async fn a_stop_at_the_five_hour_window_continues_at_the_reset_once_codex_allows_it() {
-    // Catches a continuation sent before the reset, or sent at the reset on the strength of the
-    // reset time alone instead of a fresh read.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -243,8 +232,6 @@ async fn a_stop_at_the_five_hour_window_continues_at_the_reset_once_codex_allows
 
 #[tokio::test]
 async fn a_continuation_runs_with_no_more_than_the_turn_it_carries_on() {
-    // Catches a turn another thread asked for that stops at the usage limit and then carries on
-    // with the receiver's own wider permission.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let full_access = ThreadSettings {
         permission: Permission::FullAccess,
@@ -280,8 +267,6 @@ async fn a_continuation_runs_with_no_more_than_the_turn_it_carries_on() {
 
 #[tokio::test]
 async fn a_reset_that_finds_the_limit_still_spent_waits_for_the_next_reset() {
-    // Catches a continuation sent while Codex still says the account is spent, or sent on the
-    // strength of a rolling update, which never says whether the account may run.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -324,7 +309,6 @@ async fn a_reset_that_finds_the_limit_still_spent_waits_for_the_next_reset() {
 
 #[tokio::test]
 async fn a_locked_store_keeps_the_continuation_timer_until_the_update_succeeds() {
-    // Catches a failed wait-again or hand-to-user write silently consuming the only timer.
     for account in ["account-1", "account-2"] {
         let clock = ManualClock::starting_at(at(RESET - HOUR));
         let mut harness = Harness::start(Options::default()).await;
@@ -368,7 +352,6 @@ async fn a_locked_store_keeps_the_continuation_timer_until_the_update_succeeds()
 
 #[tokio::test]
 async fn a_weekly_limit_waits_for_the_user_s_go() {
-    // Catches Kratos resuming on its own after a wait longer than the five-hour window.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     let scheduler = harness.start_scheduler(clock.clone()).await;
@@ -399,9 +382,6 @@ async fn a_weekly_limit_waits_for_the_user_s_go() {
 #[tokio::test]
 async fn a_checked_box_stays_checked_through_a_still_spent_reset_and_continues_once_usage_is_back()
 {
-    // Catches the scheduler unchecking the user's box when the reset finds the weekly limit still
-    // spent, so the turn never continues once usage is back. The wait's length decides only
-    // whether the box starts checked.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     let scheduler = harness.start_scheduler(clock.clone()).await;
@@ -442,8 +422,6 @@ async fn a_checked_box_stays_checked_through_a_still_spent_reset_and_continues_o
 
 #[tokio::test]
 async fn an_unchecked_box_sends_nothing_at_the_reset_until_it_is_checked_again() {
-    // Catches an unchecked box whose timer still waits for the reset or fires and continues the
-    // turn, and a box checked again that never wakes.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     let scheduler = harness.start_scheduler(clock.clone()).await;
@@ -474,8 +452,6 @@ async fn an_unchecked_box_sends_nothing_at_the_reset_until_it_is_checked_again()
 
 #[tokio::test]
 async fn checks_without_an_answer_keep_the_box_checked_until_codex_says_the_account_may_run() {
-    // Catches a scheduler that unchecks the box when Codex is briefly unreachable or silent, so
-    // the turn never continues, or that treats no answer as permission.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -515,9 +491,6 @@ async fn checks_without_an_answer_keep_the_box_checked_until_codex_says_the_acco
 
 #[tokio::test]
 async fn a_spent_read_whose_reset_already_passed_backs_off_and_keeps_the_box_checked() {
-    // Catches a reset time that has passed armed again: the timer fires at once, so the scheduler
-    // reads Codex and records the same plan in a tight loop. Also catches the box unchecked over a
-    // read that a later one corrects.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -547,8 +520,6 @@ async fn a_spent_read_whose_reset_already_passed_backs_off_and_keeps_the_box_che
 
 #[tokio::test]
 async fn a_different_account_at_the_reset_hands_the_decision_to_the_user() {
-    // Catches a continuation sent on another account's quota after the user signed in as someone
-    // else.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -573,8 +544,6 @@ async fn a_different_account_at_the_reset_hands_the_decision_to_the_user() {
 
 #[tokio::test]
 async fn the_user_resuming_the_thread_cancels_the_continuation() {
-    // Catches a continuation sent after the user took over, which would add a turn they did not
-    // ask for.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -601,7 +570,6 @@ async fn the_user_resuming_the_thread_cancels_the_continuation() {
 
 #[tokio::test]
 async fn a_scheduled_continuation_survives_a_restart() {
-    // Catches a plan kept only in memory, which a restart before the reset would lose.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -645,7 +613,6 @@ async fn a_durable_limit_pause_recovers_when_the_stop_report_was_lost() {
         harness.message("a").await.status,
         MessageStatus::Accepted { .. }
     ));
-    // The durable completion survives; the unconsumed in-memory report does not.
     let (root, thread_id) = harness.stop().await;
     let state = root.path().join("codex-state.json");
     std::fs::write(&state, json!({ "rateLimits": spent() }).to_string()).unwrap();
@@ -734,8 +701,6 @@ fn stop_report(harness: &Harness) -> LimitStop {
     }
 }
 
-/// A distinct read proves the stop handler is running; the following scheduler request waits
-/// behind that handler's transaction, so assertions cannot race its write.
 async fn settle_late_report(
     harness: &mut Harness,
     scheduler: &SchedulerHandle,
@@ -859,8 +824,6 @@ async fn a_stop_report_cannot_plan_after_the_user_changes_the_pause() {
 
 #[tokio::test]
 async fn one_bucket_still_spent_holds_the_continuation_though_the_account_may_run() {
-    // Catches a continuation sent when Codex allows the account but a bucket the turn waited on
-    // is still spent.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -902,8 +865,6 @@ async fn one_bucket_still_spent_holds_the_continuation_though_the_account_may_ru
 
 #[tokio::test]
 async fn a_message_waiting_on_the_user_holds_the_continuation() {
-    // Catches a continuation that lifts the pause around a message whose delivery is uncertain,
-    // which would leave that message holding a queue that no longer shows why.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -982,8 +943,6 @@ async fn a_message_codex_refused_unchecks_the_box_at_the_reset() {
 
 #[tokio::test]
 async fn a_full_queue_at_the_reset_hands_the_continuation_to_the_user() {
-    // Catches a continuation that goes past the ten-message bound, or one left scheduled
-    // with no timer after the queue had no room.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     let scheduler = harness.start_scheduler(clock.clone()).await;
@@ -1013,9 +972,6 @@ async fn a_full_queue_at_the_reset_hands_the_continuation_to_the_user() {
 
 #[tokio::test]
 async fn a_pause_that_changed_before_the_reset_hands_the_continuation_to_the_user() {
-    // Catches a continuation the store refuses to send because the thread is no longer paused at
-    // its stop, which the scheduler took for closed: the row stayed scheduled with no timer, and
-    // every later stop on the thread found it open and planned nothing.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -1046,8 +1002,6 @@ async fn a_pause_that_changed_before_the_reset_hands_the_continuation_to_the_use
 
 #[tokio::test]
 async fn a_later_limit_stop_replaces_the_open_continuation_of_an_earlier_one() {
-    // Catches a stop at a later turn, while the thread still held the plan for an earlier stop,
-    // left with no plan: the old plan could no longer send, and it kept the new stop from planning.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     let (scheduler, reports) = start_with_reports(&mut harness, clock.clone()).await;
@@ -1101,9 +1055,6 @@ async fn a_later_limit_stop_replaces_the_open_continuation_of_an_earlier_one() {
 
 #[tokio::test]
 async fn a_message_still_sending_at_the_reset_holds_the_continuation_until_it_is_sent() {
-    // Catches a continuation queued ahead of a steered message that is still being sent, which
-    // lifts the pause before Codex has answered for that message, and a box unchecked over a
-    // message that settles on its own.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -1150,8 +1101,6 @@ async fn a_message_still_sending_at_the_reset_holds_the_continuation_until_it_is
 
 #[tokio::test]
 async fn a_reset_that_finds_other_buckets_spent_waits_on_those_buckets() {
-    // Catches a re-planned wait that keeps the buckets of the first stop, so a bucket spent since
-    // then is never checked and the continuation goes while it is still spent.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;
@@ -1182,8 +1131,6 @@ async fn a_reset_that_finds_other_buckets_spent_waits_on_those_buckets() {
 
 #[tokio::test]
 async fn the_user_s_go_after_an_account_change_keeps_checking_without_an_answer() {
-    // Catches a box the user checked again after an account change that stops checking when
-    // Codex gives no answer.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     let scheduler = harness.start_scheduler(clock.clone()).await;
@@ -1226,8 +1173,6 @@ async fn the_user_s_go_after_an_account_change_keeps_checking_without_an_answer(
 
 #[tokio::test]
 async fn an_archived_thread_s_continuation_never_fires_again() {
-    // Catches a timer armed before the thread was archived that keeps reading usage and trying to
-    // send into the archived thread every five minutes.
     let clock = ManualClock::starting_at(at(RESET - HOUR));
     let mut harness = Harness::start(Options::default()).await;
     harness.start_scheduler(clock.clone()).await;

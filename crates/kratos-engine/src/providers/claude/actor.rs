@@ -1,10 +1,3 @@
-//! The actor: its inputs, its state, and the loop that serves them one at a time.
-//!
-//! Three inputs: commands from handles, frames from the CLI processes, and completions of the work
-//! the actor started (opening a process, writing a message, a timer). Each handler runs to its
-//! end before the next input, so no two handlers see a thread half changed. A handler awaits only
-//! the store, never a CLI.
-
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::time::Duration;
@@ -27,11 +20,7 @@ use crate::hub::Hub;
 use crate::store_thread::StoreThread;
 use crate::usage::{LimitStop, UsageTracker};
 
-/// How many frames from the CLI processes wait for the actor. A full queue stops the readers,
-/// which stops the CLIs writing, so a slow actor slows Claude instead of growing without bound.
 const QUEUED_FRAMES: usize = 256;
-/// How often the actor looks for sessions idle past the idle window, so one closes at most this
-/// long after its window ends.
 const IDLE_CHECK_EVERY: Duration = Duration::from_secs(60);
 
 pub(super) type Reply<T> = oneshot::Sender<Result<T, ProviderError>>;
@@ -84,20 +73,15 @@ pub(super) enum Command {
         continuation_id: ContinuationId,
         reply: Reply<Continued>,
     },
-    /// Reads the account's usage through the open session used last, and starts none.
     RefreshOpenUsage {
         reply: Reply<()>,
     },
-    /// Closes every session and starts none until `EndUpdateHold`, so Claude Code's updater
-    /// replaces no file a CLI uses. Refused while a thread works or another update runs.
     HoldForUpdate {
         reply: Reply<()>,
     },
-    /// Ends the hold: queued messages start on the release now installed.
     EndUpdateHold {
         reply: Reply<()>,
     },
-    /// Runs `waiter` once the thread's CLI is up, starting one when none runs.
     WhenOpen {
         thread_id: ThreadId,
         waiter: Waiter,
@@ -119,12 +103,10 @@ pub(super) enum Command {
         thread_id: ThreadId,
         reply: Reply<AccessLimit>,
     },
-    /// Whether the thread still runs a background command, which outlives its turns.
     RunsBackgroundWork {
         thread_id: ThreadId,
         reply: Reply<bool>,
     },
-    /// Ends the thread's process and answers once it exited. Sent for an archived thread only.
     Close {
         thread_id: ThreadId,
         reply: Reply<()>,
@@ -134,7 +116,6 @@ pub(super) enum Command {
     },
 }
 
-/// A frame from a CLI process, with the session that read it.
 pub(super) struct SessionEvent {
     pub thread_id: ThreadId,
     pub epoch: u64,
@@ -147,25 +128,19 @@ pub(super) struct Connected {
     pub initialized: Initialized,
 }
 
-/// What a transcript was read for.
 pub(super) enum TranscriptWork {
-    /// A process ended with messages in flight.
     Settle(Settling),
-    /// The user discards a message whose delivery is uncertain.
     Discard {
         message_id: MessageId,
         reply: Reply<Message>,
     },
 }
 
-/// Finished work that changes actor state. Work for a session that has ended carries its `epoch`
-/// and is dropped.
 pub(super) enum Done {
     Opened {
         thread_id: ThreadId,
         epoch: u64,
         config: SessionConfig,
-        /// Why the CLI did not start, when it did not.
         result: Result<Box<Connected>, String>,
         connect_finished: oneshot::Sender<()>,
     },
@@ -184,8 +159,9 @@ pub(super) enum Done {
         thread_id: ThreadId,
         stop_id: StopId,
     },
-    /// The wait after a CLI failure ended.
-    RestartDue { thread_id: ThreadId },
+    RestartDue {
+        thread_id: ThreadId,
+    },
     ReportOverdue {
         thread_id: ThreadId,
         epoch: u64,
@@ -196,9 +172,6 @@ pub(super) enum Done {
         work: TranscriptWork,
         result: Result<DeliveredMessages, TranscriptError>,
     },
-    /// A `get_usage` read finished. The account's usage outlives the session that read it, so the
-    /// answer needs no epoch; a read of an account that has since changed is dropped by its
-    /// generation.
     UsageRead {
         generation: u64,
         plan: Option<String>,
@@ -215,8 +188,6 @@ pub(super) enum ProviderLifecycle {
 }
 
 impl ProviderLifecycle {
-    /// Whether queued messages may start: the provider is neither parked nor holding Claude for an
-    /// update.
     pub(super) fn may_start_messages(&self) -> bool {
         matches!(self, Self::Running)
     }
@@ -231,9 +202,6 @@ pub(crate) struct Actor {
     pub(super) hub: Hub,
     pub(super) store: StoreThread,
     pub(super) usage: UsageTracker,
-    /// The plan of the session that initialized last, which is the account that is signed in.
-    /// `None` for an account with no plan. Every read and event comes from a session that
-    /// initialized, so it is never read before a session has set it.
     pub(super) signed_in: Option<String>,
     pub(super) limit_stops: mpsc::UnboundedSender<LimitStop>,
     pub(super) threads: HashMap<ThreadId, ThreadState>,
@@ -300,19 +268,17 @@ impl Actor {
         }
     }
 
-    /// Starts `work` in a task of its own and hands its result back as a completion.
     pub(super) fn spawn<F>(&self, work: F)
     where
         F: Future<Output = Done> + Send + 'static,
     {
         let done = self.done.clone();
         tokio::spawn(async move {
-            // The actor holds the receiver for as long as it runs.
             let _ = done.send(work.await);
         });
     }
 
-    // #lizard forgives: one arm per kind of completion, each a call.
+    // #lizard forgives
     async fn on_done(&mut self, done: Done) {
         match done {
             Done::Opened {
@@ -357,8 +323,6 @@ impl Actor {
         }
     }
 
-    /// Runs `job` as one write to the thread's records. A write that fails parks the provider
-    /// rather than let Claude run unrecorded, and the caller gets the error.
     pub(super) async fn write<T, F>(
         &mut self,
         thread_id: &ThreadId,
@@ -381,9 +345,6 @@ impl Actor {
         }
     }
 
-    /// Ends every CLI and refuses new work, because the records can no longer keep up with Claude.
-    /// Messages in flight stay as they are; the next engine start settles them from the
-    /// transcript.
     fn park(&mut self, reason: String) {
         if self.lifecycle.is_parked() {
             return;
@@ -410,8 +371,6 @@ impl Actor {
         }
     }
 
-    /// The error that refuses work while the provider is parked. Work is still taken while Claude
-    /// is held for an update; it waits for the hold to end.
     pub(super) fn refuse_if_parked(&self) -> Result<(), ProviderError> {
         match &self.lifecycle {
             ProviderLifecycle::Parked { reason } => Err(ProviderError::Unavailable(reason.clone())),
@@ -430,7 +389,6 @@ impl Actor {
 
         for thread in self.threads.values_mut() {
             thread.restarts.cancel_timer();
-            // Dropping the callers that waited for a start tells them the provider stopped.
             if let Some(taken) = thread.take_session() {
                 self.retiring.spawn(taken.process.close());
             }

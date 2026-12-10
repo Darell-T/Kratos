@@ -1,7 +1,3 @@
-//! The TypeScript engine's Claude reliability scenarios against the Rust provider:
-//! what becomes of a message when Claude exits, what an engine restart leaves, and what a change
-//! of settings does to the process.
-
 use kratos_engine::providers::{ProviderError, Sent};
 use kratos_protocol::{
     MessageOrigin, MessageStatus, PauseReason, Permission, ThreadEventBody, ThreadSettings,
@@ -18,9 +14,6 @@ fn accepted_by(status: &MessageStatus, turn: &str) -> bool {
 #[tokio::test]
 async fn fails_a_message_the_process_never_started_and_judges_later_losses_by_the_transcript_only_for_messages_the_lost_process_received()
  {
-    // Catches a message resent after Claude may have taken it, a message called delivered
-    // that its transcript lacks, a message Claude never began a turn for that cannot be sent again,
-    // and a queue that runs on past a message the user has not settled.
     let harness = Harness::start(Options::default()).await;
     harness.send(A, "A").await;
     let first = harness.launch(1).await;
@@ -120,8 +113,6 @@ async fn fails_a_message_the_process_never_started_and_judges_later_losses_by_th
 
 #[tokio::test]
 async fn a_message_in_flight_when_claude_exits_stays_unknown_until_the_user_settles_it() {
-    // Catches a queue that resumes before a lost message is settled, which would run work behind a
-    // message Claude may or may not have taken, and a settled message started again by a resume.
     let harness = Harness::start(Options::default()).await;
     let first = harness.begin(A, 1).await;
     harness.send(E, "E").await;
@@ -156,9 +147,6 @@ async fn a_message_in_flight_when_claude_exits_stays_unknown_until_the_user_sett
 
 #[tokio::test]
 async fn a_restart_before_claude_echoes_the_first_message_resumes_that_session() {
-    // Catches the thread's first session forgotten when the engine stops after Claude took the
-    // first message but before Kratos saw it: the message was called unknown, and the next one
-    // started a new conversation without it.
     let harness = Harness::start(Options::default()).await;
     harness.send(A, A).await;
     let first = harness.launch(1).await;
@@ -180,9 +168,6 @@ async fn a_restart_before_claude_echoes_the_first_message_resumes_that_session()
 
 #[tokio::test]
 async fn restores_a_thread_after_an_engine_restart_without_resending_delivered_work() {
-    // Catches a restart that starts Claude again for a thread that only needs settling, a message
-    // in the transcript that is called unknown, one it lacks that is called delivered, and a
-    // thread that still shows a turn running with no process.
     let harness = Harness::start(Options::default()).await;
     let thread_id = harness.thread_id.clone();
     let launch = harness.begin(A, 1).await;
@@ -248,9 +233,6 @@ async fn restores_a_thread_after_an_engine_restart_without_resending_delivered_w
 #[tokio::test]
 async fn relaunches_an_idle_session_when_its_settings_change_and_never_launches_a_mode_that_skips_the_ask()
  {
-    // Catches a changed model that runs in the old process, a settings change that restarts a
-    // turn that is running, a launch that bypasses permissions before Kratos's own rules
-    // exist, and a plan setting that does not reach the process.
     let mut harness = Harness::start(Options::default()).await;
     let first = harness.begin(A, 1).await;
     harness.finish(&first, &[A], json!({})).await;
@@ -326,9 +308,6 @@ async fn relaunches_an_idle_session_when_its_settings_change_and_never_launches_
 
 #[tokio::test]
 async fn rejects_unknown_threads_shares_duplicate_sends_and_closes_every_thread_at_shutdown() {
-    // Catches a message to a thread that does not exist, a duplicate send that queues a second
-    // copy, a different message under a taken id, a message id that is not a uuid and is lost on
-    // the way to Claude, and a CLI left running after shutdown.
     let harness = Harness::start(Options::default()).await;
     let missing = harness
         .provider
@@ -398,7 +377,6 @@ async fn starts_a_session_with_initialize_first_and_registers_only_kratos_hooks(
 
     assert_eq!(received[0]["type"], "control_request");
     assert_eq!(received[0]["request"], crate::harness::initialize());
-    // The usage read and the message are written together once Claude is up, in either order.
     let mut after: Vec<_> = received[1..]
         .iter()
         .map(|frame| {

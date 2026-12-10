@@ -1,8 +1,3 @@
-//! The wire types against literal JSON in the TypeScript engine's shapes.
-//!
-//! The engine and kratos-client share these types, so a wrong rename would round-trip between them
-//! and pass every engine test. Only a comparison with the TypeScript text catches it.
-
 use std::ops::RangeInclusive;
 
 use kratos_protocol::{
@@ -23,8 +18,6 @@ fn parse<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
 
 #[test]
 fn socket_messages_match_the_typescript_json() {
-    // Catches snake_case or untagged socket messages, which the TypeScript engine and the future UI
-    // would not understand, and an `after` that accepts a negative or fractional cursor.
     let subscribe: ClientMessage =
         parse(r#"{"type":"subscribe","threadId":"t","after":2}"#).unwrap();
     assert_eq!(
@@ -53,8 +46,6 @@ fn socket_messages_match_the_typescript_json() {
         );
     }
 
-    // A quote, a newline, U+2028, and an emoji: JSON.stringify escapes the first two and keeps the
-    // others.
     let event = ServerMessage::Event {
         event: ThreadEvent {
             thread_id: ThreadId::new("t".into()),
@@ -81,9 +72,6 @@ fn socket_messages_match_the_typescript_json() {
 
 #[test]
 fn agent_types_match_the_typescript_json() {
-    // Catches variant fields left in snake_case (`exit_code`), which would break the Teams rules'
-    // replay of recorded TypeScript facts, and a provider name that drifts from the database's
-    // CHECK constraint.
     assert_eq!(json(&Permission::ApproveForMe), r#""approveForMe""#);
     assert_eq!(
         parse::<Permission>(r#""askMe""#).unwrap(),
@@ -137,9 +125,6 @@ fn agent_types_match_the_typescript_json() {
 
 #[test]
 fn required_text_trims_exactly_what_javascript_trims() {
-    // Catches `str::trim`, which keeps U+FEFF and strips U+0085, so a client could post text the
-    // TypeScript engine would refuse or store differently. Scanning Node 24 over all of Unicode
-    // found these characters.
     const REMOVED_BY_JAVASCRIPT: [RangeInclusive<u32>; 10] = [
         0x9..=0xd,
         0x20..=0x20,
@@ -166,9 +151,6 @@ fn required_text_trims_exactly_what_javascript_trims() {
 
 #[test]
 fn ids_follow_the_typescript_schemas() {
-    // Catches ids that are trimmed or refused uniformly. In TypeScript the thread-creation body
-    // trims its workspace id (`requiredText`), the listing query only refuses an empty one
-    // (`z.string().min(1)`), and a socket or path thread id may be any string.
     let create: CreateThread =
         parse(r#"{"workspaceId":"  w  ","title":" chat ","provider":"codex"}"#).unwrap();
     assert_eq!(create.workspace_id, WorkspaceId::new("w".into()));
@@ -197,8 +179,6 @@ fn ids_follow_the_typescript_schemas() {
 
 #[test]
 fn timestamps_have_the_javascript_iso_shape() {
-    // Catches `YYYY-MM-DDTHH:MM:SSZ` or nanosecond precision, which would sort wrongly against the
-    // rows the TypeScript engine wrote and differ from what `Date.toISOString()` produces.
     let now = Timestamp::now().unwrap();
     let text = now.as_str();
     assert_eq!(text.len(), 24, "{text}");

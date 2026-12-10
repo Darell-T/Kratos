@@ -1,9 +1,3 @@
-//! Approvals and questions: requests from an agent that wait on the user.
-//!
-//! The first decision on a request is the one that counts. Settling is one conditional
-//! update, so two devices deciding at once record one decision, and the other gets that recorded
-//! outcome back instead of an error.
-
 use kratos_protocol::{
     Approval, ApprovalDecision, ApprovalId, ApprovalOutcome, Question, QuestionId, QuestionOutcome,
     ThreadEventBody, ThreadId,
@@ -13,15 +7,12 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::columns::{decision_name, from_stored_name, required_column, to_column};
 use crate::{Store, StoreError, ThreadWrite};
 
-/// How a waiting request is settled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Settle<D> {
     Decide(D),
-    /// It ended without a decision, for example because its turn ended.
     Close(String),
 }
 
-/// An approval with the thread it belongs to and what became of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredApproval {
     pub thread_id: ThreadId,
@@ -52,9 +43,6 @@ impl ThreadWrite<'_> {
         Ok(())
     }
 
-    /// Settles a waiting approval and records how, or, when it was already settled, returns what
-    /// was recorded then and writes nothing. `Err(UnknownApproval)` when this thread has no such
-    /// approval.
     pub fn settle_approval(
         &mut self,
         id: &ApprovalId,
@@ -116,8 +104,6 @@ impl ThreadWrite<'_> {
         Ok(())
     }
 
-    /// As [`ThreadWrite::settle_approval`], for a question. An answer's text is never stored,
-    /// because it may be a secret.
     pub fn settle_question(
         &mut self,
         id: &QuestionId,
@@ -173,7 +159,6 @@ impl Store {
         stored_question(&self.connection, id)
     }
 
-    /// The thread's approvals that wait on the user, oldest first.
     pub fn waiting_approvals(&self, thread_id: &ThreadId) -> Result<Vec<Approval>, StoreError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT approval FROM approvals WHERE thread_id = ?1 AND settled_at IS NULL
@@ -192,8 +177,6 @@ impl Store {
         Ok(questions.collect::<Result<_, _>>()?)
     }
 
-    /// Every thread with an approval or a question still waiting. After a restart nothing can
-    /// answer them, because the provider process that asked is gone.
     pub fn threads_with_waiting_requests(&self) -> Result<Vec<ThreadId>, StoreError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT thread_id FROM approvals WHERE settled_at IS NULL

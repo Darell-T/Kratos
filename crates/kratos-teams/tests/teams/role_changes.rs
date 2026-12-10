@@ -1,7 +1,3 @@
-//! Role changes. The user can move roles between the Team's own members without losing either
-//! member's thread or history. The change becomes pending, the running step finishes, and the
-//! change applies right before the next new step. Nothing finished is repeated.
-
 use kratos_teams::decisions::{Decision, DecisionKind, allowed_decisions};
 use kratos_teams::facts::Fact;
 use kratos_teams::fold::Rejection;
@@ -393,8 +389,6 @@ fn applying_a_change_gives_the_new_holder_fresh_fix_attempts_but_no_extra_rounds
     );
     script_commands(&mut script, "cmd1", vec![fails(), fails(), passes()]);
     let mut task = Task::two().script(script);
-    // Stop while round 2 is being checked, after one fix attempt on F1. The next new step is the
-    // implementer's third, and the change applies right before it.
     task.step_until(|task| {
         matches!(task.next(), Step::Check { .. }) && task.view().rounds.len() == 2
     });

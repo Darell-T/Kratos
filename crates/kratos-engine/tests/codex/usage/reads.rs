@@ -1,5 +1,3 @@
-//! What Codex says about the account's usage, and a turn that stops at its limit.
-
 use kratos_engine::usage::LimitStop;
 use kratos_protocol::{Allowance, PauseReason, Provider, ThreadEventBody};
 use serde_json::json;
@@ -18,8 +16,6 @@ fn read(allowed: Option<bool>, used_percent: i64) -> serde_json::Value {
 
 #[tokio::test]
 async fn a_turn_stopped_at_the_usage_limit_pauses_and_goes_to_the_scheduler() {
-    // Catches a limit stop treated as an ordinary failure, which nobody would continue, or one the
-    // queue runs past.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
 
@@ -58,7 +54,6 @@ async fn a_turn_stopped_at_the_usage_limit_pauses_and_goes_to_the_scheduler() {
 
 #[tokio::test]
 async fn a_full_read_sets_the_allowance_and_a_missing_answer_never_allows() {
-    // Catches a read without Codex's answer counted as permission to run.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
 
@@ -83,7 +78,6 @@ async fn a_full_read_sets_the_allowance_and_a_missing_answer_never_allows() {
 
 #[tokio::test]
 async fn a_failed_read_leaves_the_allowance_unavailable() {
-    // Catches a stale "allowed" kept after Codex stopped answering.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     harness
@@ -108,8 +102,6 @@ async fn a_failed_read_leaves_the_allowance_unavailable() {
 
 #[tokio::test]
 async fn a_rolling_update_merges_and_an_account_change_forgets_everything() {
-    // Catches an update that drops the buckets it leaves out, and a snapshot of the previous
-    // account outliving a sign-in as someone else.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     harness

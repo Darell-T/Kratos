@@ -34,8 +34,6 @@ pub struct Harness {
 }
 
 impl Harness {
-    /// The home must be an empty, dedicated test home provisioned with the pinned CLI's
-    /// `sandbox setup --elevated --current-user --codex-home <home>`. Run these tests serially.
     pub async fn start(settings: ThreadSettings, replies: Vec<Reply>) -> Self {
         #[cfg(windows)]
         kratos_process::contain_current_process().unwrap();
@@ -92,7 +90,6 @@ impl Harness {
         let records = Store::open(&home).unwrap();
         let token = ClientToken::issue(&home).unwrap();
         let (store, jobs) = store_thread::channel();
-        // The store runner stops when the server, provider and event stream drop their handles.
         std::thread::spawn(move || jobs.run(records));
         let hub = Hub::new(store.clone());
         let usage = UsageTracker::default();

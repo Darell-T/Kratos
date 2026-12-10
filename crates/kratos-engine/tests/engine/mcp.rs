@@ -1,6 +1,3 @@
-//! The `kratos-engine mcp` server Codex starts for each thread: the tools it offers, and what it
-//! refuses an agent so that no tool gives it more than its own permission.
-
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -69,7 +66,6 @@ impl Mcp {
         self.input.flush().unwrap();
     }
 
-    /// The server's answer to request `id`, skipping answers to other requests.
     fn answer_to(&mut self, id: &Value) -> Value {
         let mut line = String::new();
         loop {
@@ -128,9 +124,6 @@ fn thread(
 
 #[test]
 fn the_server_lists_kratos_tools_and_speaks_for_its_thread() {
-    // Catches a server Codex cannot list tools from, one that does not know which thread's agent
-    // it serves, which every label and refusal depends on, and arguments of the wrong shape that
-    // fall back to defaults instead of being refused.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let workspace = workspace(&engine);
@@ -186,8 +179,6 @@ fn the_server_lists_kratos_tools_and_speaks_for_its_thread() {
 
 #[test]
 fn a_long_wait_holds_up_no_other_call_and_ends_when_codex_cancels_it() {
-    // Catches a server that answers one call at a time, so a wait of up to 30 minutes blocks
-    // every Kratos tool the agent calls next, and one that keeps waiting after Codex cancels it.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let workspace = workspace(&engine);
@@ -228,10 +219,6 @@ fn a_long_wait_holds_up_no_other_call_and_ends_when_codex_cancels_it() {
 
 #[test]
 fn an_agent_messages_another_thread_under_its_own_name_but_never_itself() {
-    // Catches a label whose wording reaches Codex mangled, a message the receiving agent cannot
-    // trace to its sender, one that records the receiver's permission as its limit instead of the
-    // sender's, a label stored as if the sender had written it, and an agent that queues work for
-    // itself, which would loop.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let workspace = workspace(&engine);
@@ -296,8 +283,6 @@ fn an_agent_messages_another_thread_under_its_own_name_but_never_itself() {
 
 #[test]
 fn a_thread_another_thread_lowered_cannot_create_its_way_back_to_full_access() {
-    // Catches a Full access thread lowered by an Approve for me sender's message that creates a
-    // Full access thread, which would hand the sender's request to an agent with no sandbox.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let workspace = workspace(&engine);
@@ -333,9 +318,6 @@ fn a_thread_another_thread_lowered_cannot_create_its_way_back_to_full_access() {
 
 #[test]
 fn the_engine_acts_for_a_thread_only_on_another_thread_that_exists() {
-    // Catches a label naming a thread that does not exist, a client that makes a thread queue work
-    // for itself or stop its own turn, and a message to a thread whose agent cannot run that is
-    // stored anyway, so its sender is told nothing.
     let home = tempfile::tempdir().unwrap();
     let missing = home.path().join("no-claude-here");
     let engine = RunningEngine::start_with_claude(home.path(), &missing);
@@ -389,9 +371,6 @@ fn the_engine_acts_for_a_thread_only_on_another_thread_that_exists() {
 
 #[test]
 fn a_request_naming_a_thread_reaches_only_the_routes_kratos_s_tools_call() {
-    // Catches a route that runs an agent's request with the user's power because its handler never
-    // reads Kratos-Thread, such as a settings change that raises a thread to Full access, and a
-    // refusal that comes only after the route has acted.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -474,8 +453,6 @@ fn a_request_naming_a_thread_reaches_only_the_routes_kratos_s_tools_call() {
 
 #[test]
 fn a_new_thread_never_gets_more_permission_than_the_agent_that_creates_it() {
-    // Catches an Ask me agent that escapes its sandbox by creating a Full access thread and
-    // messaging it.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let workspace = workspace(&engine);
@@ -502,8 +479,6 @@ fn a_new_thread_never_gets_more_permission_than_the_agent_that_creates_it() {
 
 #[test]
 fn only_a_full_access_agent_decides_another_thread_s_approval() {
-    // Catches a sandboxed agent that approves what its own permission would have to ask about,
-    // and an agent that approves its own request.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let workspace = workspace(&engine);
@@ -567,7 +542,6 @@ fn only_a_full_access_agent_decides_another_thread_s_approval() {
 
 #[test]
 fn a_next_turn_upgrade_does_not_widen_mcp_child_permissions() {
-    // Catches next-turn settings granting tools more access during a starting or completed turn.
     for (permission, plan_mode) in [(Permission::AskMe, false), (Permission::FullAccess, true)] {
         let home = tempfile::tempdir().unwrap();
         let engine = RunningEngine::start(home.path());
@@ -656,7 +630,6 @@ fn a_next_turn_upgrade_does_not_widen_mcp_child_permissions() {
 
 #[test]
 fn a_next_turn_upgrade_does_not_widen_a_running_senders_message_limit() {
-    // Catches an Ask me turn labelling its delegated message with a future Full access limit.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let workspace = workspace(&engine);
@@ -699,7 +672,6 @@ fn a_next_turn_upgrade_does_not_widen_a_running_senders_message_limit() {
 
 #[test]
 fn a_next_turn_upgrade_does_not_authorize_peer_approval_decisions() {
-    // Catches an active restricted turn approving a peer's request using saved future settings.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let workspace = workspace(&engine);
@@ -769,7 +741,6 @@ fn a_next_turn_upgrade_does_not_authorize_peer_approval_decisions() {
 
 #[test]
 fn mcp_permissions_follow_idle_settings_until_the_first_turn_then_keep_the_turns_settings() {
-    // Catches freezing an unused thread's settings, or applying a queued downgrade to active tools.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let workspace = workspace(&engine);
@@ -815,7 +786,6 @@ fn mcp_permissions_follow_idle_settings_until_the_first_turn_then_keep_the_turns
 
 #[test]
 fn an_old_mcp_connection_cannot_gain_future_permission_after_an_engine_restart() {
-    // Catches an old agent reconnecting with a new token before a turn grants its saved upgrade.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let workspace = workspace(&engine);
@@ -867,7 +837,6 @@ fn an_old_mcp_connection_cannot_gain_future_permission_after_an_engine_restart()
 
 #[test]
 fn a_question_answer_cannot_exceed_the_senders_or_the_receivers_turn_permission() {
-    // Catches question answers bypassing the sender limit, or using the receiver's future settings.
     for (sender_permission, sender_plans, receiver_permission, next_permission, refused) in [
         (
             Permission::AskMe,
@@ -1241,7 +1210,6 @@ fn an_archived_thread_cannot_act_through_kratos_thread_header() {
         .unwrap();
     assert_eq!(other_read.status, 200, "{}", other_read.body);
 
-    // An archived Claude thread with no Claude binary must fail 409 before touching the provider.
     let claude_request = ApiRequest::new("POST", "/api/threads")
         .header(ACTING_THREAD_HEADER, archived_claude.id.as_str())
         .header("Content-Type", "application/json")

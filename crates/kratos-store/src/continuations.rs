@@ -1,9 +1,3 @@
-//! The usage scheduler's durable plans to carry on turns that stopped at a usage limit.
-//!
-//! A thread has at most one open continuation, `scheduled` or `awaitingUser`, which a unique index
-//! enforces. Sending one queues its message and marks it `sent` in the same write, so a crash
-//! between the two cannot send the continuation twice.
-
 use kratos_protocol::{
     Continuation, ContinuationId, ContinuationState, MessageId, MessageInput, MessageOrigin,
     PauseReason, Provider, ThreadEventBody, ThreadId, Timestamp, TurnId, UsageWait,
@@ -15,12 +9,9 @@ use crate::columns::{
 };
 use crate::{ActiveThreadState, Enqueued, QueuePlace, Store, StoreError, ThreadWrite};
 
-/// Why a thread's continuation cannot queue its message now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContinuationNotSendable {
-    /// The continuation is not scheduled: it was sent, cancelled, or handed to the user.
     NotScheduled,
-    /// A turn runs in the thread, as an agent's own background turn can while the queue is paused.
     TurnRunning,
 }
 
@@ -31,16 +22,11 @@ pub enum ContinueCheckbox {
 }
 
 impl ThreadWrite<'_> {
-    /// Records a new continuation. A previously planned source turn returns false, including one
-    /// already sent or cancelled. `Err(Sqlite)` when another source turn still has an open plan.
-    /// `Err(ContinuationNotAtItsStop)` for an open continuation while the thread is not paused at
-    /// the usage-limit stop it carries on.
     pub fn add_continuation(&mut self, continuation: Continuation) -> Result<bool, StoreError> {
         let active = self.require_active_thread()?;
         if has_continuation(&self.transaction, self.thread_id(), &continuation.turn_id)? {
             return Ok(false);
         }
-        // Another open plan is refused by the one-open-plan index below, as Err(Sqlite).
         if is_open(&continuation.state)
             && self.open_continuation()?.is_none()
             && !is_its_stop(active.pause_reason.as_ref(), &continuation.turn_id)
@@ -68,11 +54,6 @@ impl ThreadWrite<'_> {
         Ok(true)
     }
 
-    /// Replaces an open continuation's reset time and state and records the change. Returns
-    /// `None`, writing nothing, when the continuation is no longer open: a stale timer or a late
-    /// request then changes nothing. `Err(ContinuationNotAtItsStop)` for `scheduled` while the
-    /// thread is not paused at the usage-limit stop the continuation carries on, because nothing
-    /// could send it there.
     pub fn update_continuation(
         &mut self,
         id: &ContinuationId,
@@ -111,11 +92,6 @@ impl ThreadWrite<'_> {
         Ok(Some(continuation))
     }
 
-    /// Sets the user's "continue when usage is back" checkbox on an open continuation: checked
-    /// schedules it, unchecked leaves it waiting for the user. Returns the continuation unchanged,
-    /// writing nothing, when the box already shows the choice, and `None` when the continuation is
-    /// no longer open. `Err(ContinuationNotAtItsStop)` either way while the thread is not paused
-    /// at the stop the continuation carries on, where the box does not apply.
     pub fn set_continue_checkbox(
         &mut self,
         id: &ContinuationId,
@@ -153,10 +129,6 @@ impl ThreadWrite<'_> {
         self.update_continuation(id, found.resets_at, chosen)
     }
 
-    /// Replaces a scheduled continuation's plan, after a fresh read found its limit still spent:
-    /// the buckets and account it waits on, and its reset time. It stays scheduled, because the
-    /// user's checked box holds until usage is back. Returns `None`, writing nothing, when the
-    /// continuation is no longer open.
     pub fn replan_continuation(
         &mut self,
         id: &ContinuationId,
@@ -174,9 +146,6 @@ impl ThreadWrite<'_> {
         self.update_continuation(id, resets_at, ContinuationState::Scheduled)
     }
 
-    /// Moves the open continuation off its stop when the thread's pause becomes `new_pause`, in
-    /// the same write, so a scheduled continuation never sits beside a pause it cannot lift. A
-    /// later usage-limit stop cancels it; any other pause, or none, hands it to the user.
     pub(crate) fn move_open_continuation_for_new_pause(
         &mut self,
         new_pause: Option<&PauseReason>,
@@ -204,11 +173,6 @@ impl ThreadWrite<'_> {
         Ok(())
     }
 
-    /// Queues the continuation's message ahead of every waiting message and marks it sent, in this
-    /// one write. It can send only while it is scheduled and no turn runs; otherwise it writes
-    /// nothing and returns the reason. A scheduled continuation's thread is always paused at its
-    /// stop, because the store refuses any write that would part them.
-    /// `Err(UnknownContinuation)` when this thread has no such continuation.
     pub fn send_continuation(
         &mut self,
         id: &ContinuationId,
@@ -252,15 +216,12 @@ impl ThreadWrite<'_> {
         Ok(Ok(found))
     }
 
-    /// The thread's open continuation, as this write sees it.
     pub fn open_continuation(&self) -> Result<Option<Continuation>, StoreError> {
         open_continuation(&self.transaction, self.thread_id())
     }
 }
 
 impl Store {
-    /// Durable quota stops whose report was lost before the scheduler recorded a plan. Terminal
-    /// plans also count, so recovery cannot recreate a sent or cancelled continuation.
     pub fn unplanned_usage_stops(
         &self,
         provider: Provider,
@@ -298,7 +259,6 @@ impl Store {
         continuation(&self.connection, id)
     }
 
-    /// Every open continuation, for re-arming the scheduler's timers after a restart.
     pub fn open_continuations(&self) -> Result<Vec<(ThreadId, Continuation)>, StoreError> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {COLUMNS} FROM continuations WHERE state IN ({OPEN})
@@ -311,8 +271,6 @@ impl Store {
 
 const COLUMNS: &str = "thread_id, id, turn_id, waits_on, resets_at, state, detail, message_id";
 
-/// The states of an open continuation. [`is_open`] and the `open_continuation_per_thread` index in
-/// migration 5, which has shipped and cannot change, name the same states.
 const OPEN: &str = "'scheduled', 'awaitingUser'";
 
 fn has_continuation(

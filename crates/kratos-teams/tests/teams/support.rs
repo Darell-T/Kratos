@@ -1,12 +1,3 @@
-//! A scripted task is the engine's loop in miniature, with scripted agents, git, and evidence
-//! commands.
-//!
-//! Every scenario builds a `ScriptedTask`, lets it run until the task waits, and asserts on the
-//! view and on the steps it ran. The loop is the one the engine runs, so these tests also prove
-//! that the public interface is enough to drive a task: `fold`, `next_step`, `accepts`,
-//! `allowed_decisions`, and the two-call evidence check. It reads nothing but facts and writes
-//! nothing but facts.
-
 use std::collections::{BTreeMap, VecDeque};
 
 use kratos_protocol::{CommandResult, Permission, Provider, TurnChanges};
@@ -33,7 +24,6 @@ use kratos_teams::view::{Activity, Phase, TaskView};
 
 use crate::observe::tag_of;
 
-/// No scenario needs more steps than this from one helper call, so more means the rules loop.
 const MAX_STEPS: usize = 300;
 
 pub enum Scheduler {
@@ -41,30 +31,20 @@ pub enum Scheduler {
     Declines(Declined),
 }
 
-/// What each role's next turns end with, and what evidence commands print. Running dry panics with
-/// the role's name, because a scenario that asks for more turns than it scripted is wrong.
 #[derive(Default)]
 pub struct Script {
     pub planner: VecDeque<Ended>,
     pub implementer: VecDeque<Ended>,
     pub reviewer: VecDeque<Ended>,
-    /// Results of an evidence command, by command text. They are used in order, and the last
-    /// repeats.
     pub commands: BTreeMap<String, Vec<CommandResult>>,
-    /// Hits the security scan returns, one entry per scan.
     pub scans: VecDeque<Vec<TriggerHit>>,
-    /// Findings that land outside the lines changed since the last review, by class.
     pub outside_diff: Vec<String>,
     pub scheduler: VecDeque<Scheduler>,
     pub handoffs: VecDeque<HandoffOutcome>,
     pub role_change_fails: bool,
-    /// Sizes of the commits, by round. Rounds not listed are small.
     pub sizes: BTreeMap<u32, ChangeSize>,
-    /// What git shows about each added probe, by the reviewer's path.
     pub probe_runs: BTreeMap<String, ProbeRun>,
-    /// Files the reviewer left, copied before the evidence run.
     pub probes: Vec<kratos_teams::evidence::ProbeCapture>,
-    /// The files each round's commit changed.
     pub files: Vec<String>,
 }
 
@@ -82,8 +62,6 @@ impl Script {
             .unwrap_or_else(|| panic!("the {role} script ran out"))
     }
 
-    /// The command's scripted results in order, then the last one again. A command nobody scripted
-    /// exits 0.
     fn run_command(&self, ran: &mut CommandsRan, command: &str) -> CommandResult {
         let count = ran.entry(command.to_owned()).or_default();
         let result = self
@@ -99,8 +77,6 @@ impl Script {
         let outside = self.outside_diff.clone();
         let mut checks = BTreeMap::new();
         for candidate in &step.candidates {
-            // Every confirmed finding is inside the diff, except the classes the scenario put
-            // outside it.
             let diff =
                 (step.ranges_base.is_some()).then(|| diff_covering(&candidate.report, &outside));
             let seen = Seen {
@@ -142,7 +118,6 @@ impl Script {
     }
 }
 
-/// A diff whose changed lines include the finding's line, unless its class is in `outside`.
 fn diff_covering(report: &FindingReport, outside: &[String]) -> Diff {
     if outside.contains(&report.class) {
         return Diff::default();
@@ -179,12 +154,10 @@ impl ScriptedTask {
         }
     }
 
-    /// How many evidence commands ran, counting a rerun of the same command again.
     pub fn commands_run(&self) -> usize {
         self.commands_ran.values().sum()
     }
 
-    /// A restart folds the same facts again.
     pub fn view(&self) -> TaskView {
         fold(&self.log).expect("a log the harness built folds")
     }
@@ -193,8 +166,6 @@ impl ScriptedTask {
         &self.log
     }
 
-    /// The engine's short transaction. It folds the latest facts, asks whether the fact still
-    /// applies, and appends it once.
     pub fn append(&mut self, fact: Fact) -> Result<(), Rejection> {
         self.view().accepts(&fact)?;
         let seq = FactSeq(self.log.len() as u64 + 1);
@@ -216,7 +187,6 @@ impl ScriptedTask {
         next_step(&self.view())
     }
 
-    /// Runs the one step the rules name next, unless the task waits. Returns its name.
     pub fn step(&mut self) -> Option<String> {
         let view = self.view();
         let step = next_step(&view);
@@ -235,7 +205,6 @@ impl ScriptedTask {
         Some(name)
     }
 
-    /// Runs steps until the task waits, and returns their names.
     pub fn run(&mut self) -> Vec<String> {
         let mut ran = Vec::new();
         while let Some(name) = self.step() {
@@ -248,9 +217,6 @@ impl ScriptedTask {
         ran
     }
 
-    /// Runs steps until `reached` holds. A task that stops to wait for the user first fails the
-    /// test at once, naming the step it stopped at, so a broken rule fails a test instead of
-    /// hanging it.
     pub fn step_until(&mut self, reached: impl Fn(&ScriptedTask) -> bool) {
         for _ in 0..MAX_STEPS {
             if reached(self) {
@@ -265,7 +231,6 @@ impl ScriptedTask {
         panic!("the step the test waits for did not come within {MAX_STEPS} steps");
     }
 
-    /// The scheduled continuation's turn ends with the next scripted result for its role.
     fn continuation_result(&mut self, view: &TaskView, message: MessageId) -> Fact {
         let role = match &view.phase {
             Phase::Active {
@@ -292,13 +257,11 @@ impl ScriptedTask {
         self.run()
     }
 
-    /// A decision the user makes while an agent works. The loop does not run afterwards.
     pub fn decide_while_working(&mut self, decision: Decision) {
         self.append(Fact::UserDecided { decision })
             .expect("the decision applies");
     }
 
-    /// A fact outside the loop, such as a user message, a disposition, or a failed step.
     pub fn record(&mut self, fact: Fact) {
         self.append(fact).expect("the fact applies");
     }
@@ -325,7 +288,6 @@ impl ScriptedTask {
         }
     }
 
-    /// Another account takes the role, unless the script says nobody can.
     fn hand_off(&mut self, step: StepId) -> Fact {
         let outcome = self
             .script
@@ -335,7 +297,6 @@ impl ScriptedTask {
         Fact::AccountHandoff { step, outcome }
     }
 
-    /// The scheduler takes the step with a continuation of its own, or declines.
     fn schedule(&mut self, step: StepId) -> Fact {
         if let Some(Scheduler::Declines(why)) = self.script.scheduler.pop_front() {
             return Fact::ContinuationDeclined { step, why };
@@ -475,7 +436,6 @@ pub fn swapped_members() -> Bindings {
 pub const REQUEST: &str = "# Add a login page\n\nUse the existing session helper.";
 pub const AGENTS_RULE: &str = "Every public function needs a test.";
 
-/// The task every scenario starts from, changed field by field.
 pub struct Task(TaskStarted);
 
 impl Task {
@@ -577,7 +537,6 @@ pub fn reported(reported: Reported) -> Ended {
     Ended::Reported { reported }
 }
 
-/// A turn that ran its checks after its last edit.
 pub fn checked() -> TurnChanges {
     TurnChanges {
         files: vec!["src/a.rs".to_owned()],
@@ -593,7 +552,6 @@ pub fn edited_after_check() -> TurnChanges {
     }
 }
 
-/// A turn that ran no command and edited nothing.
 pub fn untouched() -> TurnChanges {
     TurnChanges {
         files: Vec::new(),
@@ -634,7 +592,6 @@ fn implementer_report(report: Report<ImplementerDone>, changes: TurnChanges) -> 
     reported(Reported::Implementer { report, changes })
 }
 
-/// An implementer handoff with a clean report.
 pub fn implements() -> Ended {
     implementer_report(Report::Finished { done: done() }, checked())
 }
@@ -651,12 +608,10 @@ pub fn implements_with(done: ImplementerDone, changes: TurnChanges) -> Ended {
     implementer_report(Report::Finished { done }, changes)
 }
 
-/// A handoff whose turn left an edit that no command checked.
 pub fn implements_unchecked() -> Ended {
     implementer_report(Report::Finished { done: done() }, edited_after_check())
 }
 
-/// A handoff that ran no command and so cannot clear an earlier unchecked edit.
 pub fn implements_without_running() -> Ended {
     implementer_report(Report::Finished { done: done() }, untouched())
 }
@@ -701,7 +656,6 @@ pub fn lost() -> Ended {
     }
 }
 
-/// The provider stopped the turn at a usage limit after the message was delivered.
 pub fn hits_usage_limit() -> Ended {
     Ended::QuotaLimit { delivered: true }
 }
@@ -804,12 +758,10 @@ fn review(verdict: Verdict, findings: Vec<FindingReport>, still_open: Vec<StillO
     })
 }
 
-/// A reviewer who approves with nothing to report.
 pub fn approves() -> Ended {
     review(Verdict::Approve, Vec::new(), Vec::new())
 }
 
-/// A reviewer who approves and still mentions findings that cannot block.
 pub fn approves_listing(findings: Vec<FindingReport>) -> Ended {
     review(Verdict::Approve, findings, Vec::new())
 }
@@ -876,12 +828,10 @@ fn finding(severity: Severity, kind: Kind, class: &str, evidence: &str) -> Findi
     }
 }
 
-/// An important bug whose evidence is `command`.
 pub fn bug(class: &str, command: &str) -> FindingReport {
     finding(Severity::Important, Kind::Bug, class, command)
 }
 
-/// An important requirement whose evidence is a quote.
 pub fn requirement(class: &str, quote: &str) -> FindingReport {
     finding(Severity::Important, Kind::Requirement, class, quote)
 }
@@ -923,7 +873,6 @@ pub fn fix_f1() -> Ended {
     implements_answering(vec![fixed(1)])
 }
 
-/// A three-member task whose plan the user approved, ready for the implementer.
 pub fn approved_team(
     planner: Vec<Ended>,
     implementer: Vec<Ended>,

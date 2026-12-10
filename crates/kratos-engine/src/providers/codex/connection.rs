@@ -21,7 +21,6 @@ use crate::providers::queue;
 
 const FIRST_RETRY_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_RETRY_WAIT: Duration = Duration::from_secs(60);
-/// An exit sooner than this after the start counts as a failed start.
 const SETTLED_AFTER: Duration = Duration::from_secs(60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -31,7 +30,6 @@ type PendingStarts = HashMap<(ServerKey, u64), Vec<Reply<()>>>;
 pub(super) enum StartError {
     #[error(transparent)]
     Connect(#[from] ConnectError),
-    /// The server started, but its sandbox is not ready, so it was closed.
     #[cfg(windows)]
     #[error("Codex did not complete the handshake: {0}")]
     Sandbox(#[source] super::sandbox::SandboxError),
@@ -48,7 +46,6 @@ impl Restarts {
         self.may_start().is_err()
     }
 
-    /// `Err` with the wait left while the last failure's backoff runs.
     pub(super) fn may_start(&self) -> Result<(), Duration> {
         match self.not_before {
             Some(not_before) if Instant::now() < not_before => Err(not_before - Instant::now()),
@@ -60,7 +57,6 @@ impl Restarts {
         *self = Self::default();
     }
 
-    /// A failed start, a forced close, or an exit soon after a start.
     fn failed(&mut self) {
         let wait = FIRST_RETRY_WAIT
             .saturating_mul(1 << self.failures_in_a_row.min(6))
@@ -69,7 +65,6 @@ impl Restarts {
         self.not_before = Some(Instant::now() + wait);
     }
 
-    /// The process that connected at `started_at` exited.
     fn exited(&mut self, started_at: Instant) {
         if started_at.elapsed() >= SETTLED_AFTER {
             self.failures_in_a_row = 0;
@@ -80,7 +75,6 @@ impl Restarts {
     }
 }
 
-/// So a `wait_for_turn` answers `timedOut` itself before Codex gives up on the call.
 const MCP_TOOL_TIMEOUT_SECONDS: u64 = mcp::MAX_WAIT_SECONDS + 100;
 
 fn thread_config(
@@ -99,8 +93,6 @@ fn thread_config(
         kratos["tool_timeout_sec"] = json!(MCP_TOOL_TIMEOUT_SECONDS);
         config.insert("mcp_servers".to_owned(), json!({ "kratos": kratos }));
     }
-    // Always write `shell_environment_policy.set` so resuming a previously sandboxed thread under
-    // Full access clears Kratos's temp-folder override while keeping any user config.toml entries.
     let env_set = match npm_cache.path() {
         Some(path) => json!({ "npm_config_cache": path.to_string_lossy() }),
         None => json!({}),
@@ -122,7 +114,6 @@ pub(super) fn launch(settings: &CodexSettings) -> Launch {
         program: settings.program.clone(),
         args,
         cwd: settings.server_folder.clone(),
-        // Codex and the tools it runs get none of Kratos's own settings.
         env_remove: std::env::vars_os()
             .map(|(name, _)| name)
             .filter(|name| is_kratos_variable(name))
@@ -139,8 +130,6 @@ pub(super) fn launch(settings: &CodexSettings) -> Launch {
     }
 }
 
-/// One of Kratos's own variables. Windows ignores the case of a variable's name, so `kratos_x`
-/// is read as `KRATOS_X` there; the check folds case on every system, as Claude's launch does.
 fn is_kratos_variable(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy()
         .to_ascii_uppercase()
@@ -219,8 +208,6 @@ impl Actor {
         });
     }
 
-    /// Loads the thread into the running app-server, resuming its Codex thread or starting one for
-    /// a thread that has none. Returns its Codex id once loaded; `None` while that is under way.
     pub(super) async fn attached(
         &mut self,
         thread_id: &ThreadId,
@@ -349,7 +336,6 @@ impl Actor {
         }
     }
 
-    /// A fresh session keeps the history but drops approvals granted under wider access.
     pub(super) fn fork_for_access(
         &mut self,
         thread_id: &ThreadId,
@@ -421,8 +407,6 @@ impl Actor {
         true
     }
 
-    /// Loads each thread waiting on Codex's history, starting Codex when it is down. A thread
-    /// keeps its place while Codex starts; a start that fails leaves it for the user to settle.
     pub(super) async fn reconcile_waiting(&mut self) {
         for thread_id in std::mem::take(&mut self.reconcile) {
             let key = ServerKey::Thread(thread_id.clone());
@@ -438,10 +422,6 @@ impl Actor {
         }
     }
 
-    /// Settles each message whose delivery was uncertain against Codex's history: a message the
-    /// history holds was accepted. One the history lacks stays uncertain for the user. Once
-    /// nothing uncertain is left, the pause lifts, unless messages wait: the turn that took the
-    /// message ended with the Codex that ran it, so it counts as interrupted.
     pub(super) async fn reconcile_history(
         &mut self,
         thread_id: &ThreadId,
@@ -632,7 +612,6 @@ impl Actor {
         }
     }
 
-    /// The thread's state, read from the store the first time the actor sees the thread.
     pub(super) async fn load(&mut self, thread_id: &ThreadId) -> Result<(), ProviderError> {
         if self.threads.contains_key(thread_id) {
             return Ok(());
@@ -698,9 +677,6 @@ fn needs_access_fork(
     thread.turn_settings.is_some() && !effective.access().covers(session_access)
 }
 
-/// Codex applies a context limit and `shell_environment_policy` only when it loads the thread, so
-/// a thread whose limit or npm cache scope changed is unloaded and loaded again unless a pending
-/// access-reduction fork is about to replace the session.
 fn attach_action(
     thread: &ThreadState,
     effective: &kratos_protocol::ThreadSettings,
@@ -710,7 +686,6 @@ fn attach_action(
         ThreadLink::Attached(attached) => {
             let matches = attached.context_limit == effective.context_limit_tokens
                 && attached.npm_cache == desired_npm_cache;
-            // Loading again would let go of the turn and steers under way.
             if attached.is_busy()
                 || needs_access_fork(thread, effective, attached.access)
                 || matches
@@ -740,8 +715,6 @@ fn fail_discards(
     }
 }
 
-/// Resumes the Codex thread `native_id`, or starts one in `folder`, with every turn's approvals
-/// routed to Kratos.
 async fn open_thread(
     codex: &Codex,
     native_id: Option<String>,
@@ -825,8 +798,6 @@ mod tests {
 
     #[test]
     fn app_server_launch_does_not_override_npm_config_cache() {
-        // Catches setting `npm_config_cache` process-wide on the Codex app-server, which leaks the
-        // sandbox-writable temp cache into Full access threads and account/MCP processes.
         let settings = CodexSettings {
             program: "codex".into(),
             extra_args: Vec::new(),

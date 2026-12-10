@@ -1,7 +1,3 @@
-//! A thread's turns: when the next queued message starts, how a queued message steers the running
-//! turn, how a start or steer whose answer was lost is settled, how a turn is stopped, and how it
-//! ends.
-
 use std::time::Duration;
 
 use kratos_codex_client::{Codex, RequestError, methods, rejected_before_execution, types};
@@ -21,15 +17,11 @@ use super::{ProviderError, policy, wire};
 use crate::providers::worktree_gone;
 use crate::providers::{queue, report_item};
 
-/// How long `turn/interrupt` may take to answer.
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What follows a turn's end for the messages queued behind it.
 pub(super) enum After {
     Continue,
-    /// Pause when messages wait, so none starts after a turn that did not finish cleanly.
     PauseIfWaiting(PauseReason),
-    /// Pause whatever waits, because something other than the queue decides what comes next.
     Pause(PauseReason),
 }
 
@@ -43,14 +35,11 @@ impl After {
     }
 }
 
-/// The request whose answer was lost: a start or a steer.
 pub(super) enum Delivery {
     Start,
     Steer,
 }
 
-/// A `turn/start` sent for a message. Its answer changes nothing unless the message is still the
-/// one the thread is starting.
 pub(super) struct StartRequest {
     pub(super) thread_id: ThreadId,
     pub(super) message_id: MessageId,
@@ -58,16 +47,12 @@ pub(super) struct StartRequest {
     pub(super) attempt: StartTry,
 }
 
-/// Codex may refuse a start before running it. The actor then sends it once more, on the
-/// `Last` try.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum StartTry {
     First,
     Last,
 }
 
-/// The users who asked Codex to stop a turn. They hear whether Codex stopped it, and may ask
-/// again.
 pub(super) struct StopWaiters(pub(super) Vec<Reply<()>>);
 
 impl StopWaiters {
@@ -79,9 +64,6 @@ impl StopWaiters {
 }
 
 impl Actor {
-    /// Starts the thread's next queued message when nothing holds the queue: the turn before it is
-    /// confirmed finished, no steer is out, the queue is not paused, and Codex has the thread
-    /// loaded. Safe to call at any time; it does nothing otherwise.
     pub(super) async fn dispatch(&mut self, thread_id: &ThreadId) {
         if self.threads.get(thread_id).is_none_or(ThreadState::is_busy) {
             return;
@@ -103,7 +85,6 @@ impl Actor {
         }
         let native_id = match self.attached(thread_id, next.origin.limit()).await {
             Ok(Some(native_id)) => native_id,
-            // Loading; the load's completion dispatches again.
             Ok(None) => return,
             Err(error) => {
                 let error = error.to_string();
@@ -117,8 +98,6 @@ impl Actor {
         self.start_turn(thread_id, native_id, next).await;
     }
 
-    /// The thread's first waiting message when it may start: the queue is not paused, and the
-    /// message is queued. A failed or uncertain message holds the queue until the user settles it.
     async fn next_to_start(&self, thread_id: &ThreadId) -> Option<(Message, Place)> {
         let thread_id = thread_id.clone();
         let next = self
@@ -220,7 +199,6 @@ impl Actor {
             return;
         }
         match result {
-            // A Stop asked for meanwhile interrupts the turn once it is accepted.
             Ok(turn) => self.accept_start(&thread_id, &message_id, *turn).await,
             Err(RequestError::Rpc { code, message }) if rejected_before_execution(code) => {
                 self.refuse_start(&thread_id, &message_id, message).await;
@@ -231,8 +209,6 @@ impl Actor {
         }
     }
 
-    /// A refused start is sent once more only when the refusal proves the first try never ran,
-    /// the same message is still the one starting, and the user has not asked to stop it.
     fn may_retry_start(
         &self,
         request: &StartRequest,
@@ -250,8 +226,6 @@ impl Actor {
         never_ran && still_wanted && matches!(request.attempt, StartTry::First)
     }
 
-    /// Whether `message_id` is the message the thread is starting a turn for. A `turn/start`
-    /// answer or history check for any other message belongs to a start that already ended.
     fn is_starting(&self, thread_id: &ThreadId, message_id: &MessageId) -> bool {
         matches!(
             self.turn_of(thread_id),
@@ -259,9 +233,6 @@ impl Actor {
         )
     }
 
-    /// Whether `message_id` is being steered into the thread's current session. A `turn/steer`
-    /// answer or history check for any other message belongs to a steer already settled, by its
-    /// own answer or by Codex letting go of the thread.
     fn is_steering(&self, thread_id: &ThreadId, message_id: &MessageId) -> bool {
         self.threads
             .get(thread_id)
@@ -276,7 +247,6 @@ impl Actor {
             .map(|attached| &attached.turn)
     }
 
-    /// Codex refused the message before acting on it. It may be sent again, by the user.
     async fn refuse_start(&mut self, thread_id: &ThreadId, message_id: &MessageId, error: String) {
         self.end_start(thread_id);
         let message_id = message_id.clone();
@@ -339,8 +309,6 @@ impl Actor {
         Ok(submitting)
     }
 
-    /// Records `message_id` as submitting once it may steer the turn. Returns the message, the
-    /// server to send it to, and the message as recorded.
     async fn submit_steer(
         &mut self,
         thread_id: &ThreadId,
@@ -383,7 +351,6 @@ impl Actor {
             (Err(RequestError::Rpc { code, .. }), _)
                 if kratos_codex_client::rejected_before_execution(code) =>
             {
-                // Refused before it ran: the message goes back to the queue.
                 MessageStatus::Queued
             }
             (result, _) => {
@@ -391,7 +358,6 @@ impl Actor {
                     || "The turn ended before Codex confirmed the steer".to_owned(),
                     |error| error.to_string(),
                 );
-                // The message stays in `steering` until the history check settles it.
                 self.check_delivery(&thread_id, &message_id, Delivery::Steer, error);
                 return;
             }
@@ -403,8 +369,6 @@ impl Actor {
         self.dispatch(&thread_id).await;
     }
 
-    /// The answer to `turn/start` or `turn/steer` was lost, so Codex may or may not have taken the
-    /// message. Codex's history says which; the message is never sent again to find out.
     pub(super) fn check_delivery(
         &self,
         thread_id: &ThreadId,
@@ -502,9 +466,6 @@ impl Actor {
             .await;
     }
 
-    /// Codex took the message into `turn`. A turn already finished, by the time its id was known,
-    /// ends here too. Until the acceptance is recorded the turn stays starting, so a failed write
-    /// leaves Codex's exit to settle the message as uncertain and answer the stops.
     async fn accept_start(
         &mut self,
         thread_id: &ThreadId,
@@ -550,8 +511,6 @@ impl Actor {
         }
     }
 
-    /// Leaves the starting state. No turn runs, so any stop that waited for the start succeeded,
-    /// and the requests Codex sent during the start wait outside any turn.
     pub(super) fn end_start(&mut self, thread_id: &ThreadId) {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
@@ -563,8 +522,6 @@ impl Actor {
         }
     }
 
-    /// Codex reported `turn` finished. A completion that arrives before the start's answer waits
-    /// for it; one for a turn not running, such as one already recorded, changes nothing.
     pub(super) async fn finish_turn(&mut self, thread_id: &ThreadId, turn: types::Turn) {
         let Some(attached) = self
             .threads
@@ -592,7 +549,6 @@ impl Actor {
                 error: "Codex reported the turn finished while still in progress".to_owned(),
             })
         };
-        // Whether the turn stopped because the account ran out of its included usage.
         let at_limit = !stopped
             && matches!(
                 turn.error
@@ -629,9 +585,6 @@ impl Actor {
         self.dispatch(thread_id).await;
     }
 
-    /// Records how a turn ended and closes what waited on it, then pauses the queue as `after`
-    /// says. The waiting requests close only once that is recorded; a write that fails leaves the
-    /// turn's end, and the requests, for Codex's exit to settle.
     pub(super) async fn record_turn_end(
         &mut self,
         thread_id: &ThreadId,
@@ -640,8 +593,6 @@ impl Actor {
         mut work: TurnWork,
         after: After,
     ) -> Result<(), ProviderError> {
-        // Codex holds the final reply to the format, so a reply that is not JSON means the turn
-        // did not end on its report, and none is recorded.
         let report: Option<serde_json::Value> = self
             .threads
             .get(thread_id)
@@ -712,7 +663,6 @@ impl Actor {
                 let _ = reply.send(Ok(()));
                 return;
             }
-            // Stopped as soon as its id is known.
             Some(TurnState::Starting { work, .. }) => work.stop.request(Some(reply)),
             Some(TurnState::Running { work, .. }) => {
                 let new_stop = work.stop.request(None);

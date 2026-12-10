@@ -75,8 +75,6 @@ async fn powershell_quoting_cannot_hide_a_web_launch_from_the_check() {
 
 #[tokio::test]
 async fn powershell_windows_path_runs_without_asking_under_approve_for_me() {
-    // Catches POSIX `shlex::split` treating a trailing backslash in a Windows path as an
-    // unterminated escape and asking the user as `AskReason::Dangerous`.
     let harness = Harness::start(Options {
         settings: ThreadSettings {
             permission: Permission::ApproveForMe,
@@ -241,7 +239,6 @@ async fn unknown_tools_and_bad_inputs_never_gain_automatic_permission() {
 
 #[tokio::test]
 async fn file_writes_follow_d84_and_d93_and_every_protected_folder_always_asks() {
-    // Catches outside writes incorrectly asking under automatic permissions or protected paths being allowed.
     for permission in Permission::ALL {
         for plan_mode in [false, true] {
             let mut harness = Harness::start(Options {
@@ -317,7 +314,6 @@ async fn file_writes_follow_d84_and_d93_and_every_protected_folder_always_asks()
 
 #[tokio::test]
 async fn native_file_writes_ask_outside_the_workspace_and_temp_under_approve_for_me() {
-    // Catches automatic native writes beyond workspace and temp while preserving Full access and temp writes.
     let parent = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
     let outside = tempfile::Builder::new()
         .prefix("claude-outside-")
@@ -413,7 +409,6 @@ async fn a_shell_approval_shows_the_command_and_the_thread_folder() {
 
 #[tokio::test]
 async fn a_write_path_is_judged_where_it_resolves_not_by_how_it_is_spelled() {
-    // Catches a `..` climb out of the thread's folder, or a different letter case, being judged by its text.
     let harness = Harness::start(Options {
         settings: ThreadSettings {
             permission: Permission::ApproveForMe,
@@ -494,8 +489,6 @@ fn drive_forms(path: &std::path::Path) -> Vec<String> {
 
 #[tokio::test]
 async fn paths_claude_expands_are_judged_as_the_files_they_name() {
-    // Catches `~` and `/c/...` being joined to the workspace as plain folder names, so a write to the
-    // user's Claude settings, where a planted hook runs outside every sandbox, looks like a workspace file.
     for permission in [
         Permission::ApproveForMe,
         Permission::FullAccess,
@@ -568,7 +561,6 @@ async fn paths_claude_expands_are_judged_as_the_files_they_name() {
 
 #[tokio::test]
 async fn a_tilde_form_claude_may_expand_to_another_user_is_refused() {
-    // Catches `~name/...` being judged as a workspace folder when the CLI may resolve it elsewhere.
     let harness = Harness::start(Options {
         settings: ThreadSettings {
             permission: Permission::ApproveForMe,

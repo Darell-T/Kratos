@@ -32,8 +32,6 @@ fn refuse_archived(deferred: Vec<DeferrableCommand>) {
 }
 
 impl Actor {
-    /// The running server for `key` and a count of the request about to use it. `None` while it
-    /// starts, closes, or waits for room; a down server is started or put in line for room.
     pub(super) fn connection(
         &mut self,
         key: &ServerKey,
@@ -122,8 +120,6 @@ impl Actor {
         true
     }
 
-    /// Asks the thread's server whether a background terminal still runs. A thread with no
-    /// server up runs none, since closing a server ends its terminals.
     pub(super) fn runs_background_work(&mut self, thread_id: &ThreadId, reply: Reply<bool>) {
         let key = ServerKey::Thread(thread_id.clone());
         let native_id = self
@@ -157,8 +153,6 @@ impl Actor {
         });
     }
 
-    /// Ends an archived thread's server and answers once its processes exited, so none holds the
-    /// thread's folder. Nothing starts it again: the store refuses an archived thread's messages.
     pub(super) fn close_archived(&mut self, thread_id: &ThreadId, reply: Reply<()>) {
         let key = ServerKey::Thread(thread_id.clone());
         let Some(slot) = self.servers.get_mut(&key) else {
@@ -201,7 +195,6 @@ impl Actor {
         }
     }
 
-    /// Codex can finish a background terminal without notifying the engine.
     pub(super) fn retire_idle(&mut self, now: Instant) {
         self.make_room_if_waited_for();
         self.servers.recheck_busy_unused(now);
@@ -270,9 +263,6 @@ impl Actor {
         });
     }
 
-    /// The answer to [`Actor::retire_if_quiet`]'s question. A server found busy counts as used
-    /// now, so the idle sweep asks again only after another idle time. A server Codex would not
-    /// answer for counts as busy: closing it could end a terminal Kratos cannot see.
     pub(super) async fn on_quiet(&mut self, key: ServerKey, quiet: Result<bool, String>) {
         if self.servers.running(&key).is_none() {
             return;

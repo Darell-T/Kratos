@@ -49,7 +49,6 @@ async fn a_same_settings_message_waits_for_the_background_reply() {
         "task_id":"t1","status":"completed","summary":SUMMARY}),
         )
         .await;
-    // The next control response fences earlier frames on the same stdout pipe.
     crate::requests::send(
         &harness,
         &launch,
@@ -91,8 +90,6 @@ async fn a_background_report_after_the_wait_is_recorded_once_in_its_own_turn() {
     report_is_recorded_once(Duration::from_millis(300)).await;
 }
 
-/// Claude reports a finished background command while message B waits for that report. When
-/// `report_turn_wait` passes first, B is written before the report arrives.
 async fn report_is_recorded_once(report_turn_wait: Duration) {
     const REPORT: &str = "The build finished cleanly.";
     let mut harness = Harness::start(Options {
@@ -108,7 +105,6 @@ async fn report_is_recorded_once(report_turn_wait: Duration) {
                     "status": "completed", "summary": SUMMARY }),
         )
         .await;
-    // The next control response fences earlier frames on the same stdout pipe.
     send(
         &harness,
         &launch,
@@ -429,8 +425,6 @@ async fn a_model_change_waits_for_a_background_command_and_the_turn_that_reports
 
 #[tokio::test]
 async fn a_background_command_counts_as_running_until_the_cli_reports_it_gone() {
-    // Catches an archive check that sees an idle thread while the command the agent left running
-    // after its turn, such as a dev server, still runs.
     let mut harness = Harness::start(Options::default()).await;
     let launch = a_command_runs_on_after_the_turn(&mut harness).await;
     let runs = || {

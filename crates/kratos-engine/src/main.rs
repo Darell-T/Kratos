@@ -1,16 +1,3 @@
-//! `kratos-engine` serves until Ctrl+C. `kratos-engine restore <backup-id>` makes a migration
-//! backup the live database again; it is refused while an engine runs on the same data directory.
-//! `kratos-engine mcp` is the MCP server Codex starts for each thread (see `kratos_engine::mcp`).
-//! On Windows, the serving engine joins its own kill-on-close job, so every child ends with it.
-//!
-//! Two threads. The main thread owns the store and runs its jobs (see `store_thread`). The server
-//! and its tokio runtime run on a second thread. So a panic in the store ends the process, and the
-//! database closes only after the server, and every socket its runtime ran, has stopped.
-//!
-//! Codex is found through `CODEX_EXE`, else `PATH`, and Claude through `CLAUDE_EXE`, else
-//! `PATH`. Without one the engine still serves, and a request that needs it answers 503
-//! saying why.
-
 use std::ffi::OsString;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
@@ -40,19 +27,12 @@ use kratos_engine::store_thread::{self, StoreThread};
 use kratos_engine::usage::{LimitStop, UsageTracker};
 use kratos_engine::worktrees::Worktrees;
 
-/// How long a request to Codex may take, from the TypeScript provider. A turn has no deadline: a
-/// live CLI is working, and every way it can die reports its own error.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CLAUDE_STOP_TIMEOUT: Duration = Duration::from_secs(10);
-/// Leaves one second of the five-second Stop budget for process exit and recording the turn.
 const CODEX_INTERRUPT_GRACE: Duration = Duration::from_secs(4);
 const SESSION_IDLE_CLOSE: Duration = Duration::from_secs(30 * 60);
-/// Claude Code 2.1.322 can start a report turn after its background task list empties.
 const REPORT_TURN_WAIT: Duration = Duration::from_secs(10);
-/// The feed `claude update` reads for a native install: `{feed}/latest` names the newest release.
 const CLAUDE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases";
-/// The wait after a Claude process's first failure, doubled by each failure in a row, and the
-/// failures after which only the user starts it again.
 const RESTART_WAIT: Duration = Duration::from_secs(1);
 const MAX_RESTARTS: u32 = 5;
 
@@ -113,8 +93,6 @@ fn serve(config: &Config) -> Result<(), StartError> {
     let worktrees =
         Worktrees::open(&config.home, config.gh_exe.clone()).map_err(StartError::Hooks)?;
     let unfinished = store.unfinished_worktrees()?;
-    // The listener already accepts into its backlog, so a client may connect as soon as it reads
-    // this.
     println!(
         "Kratos engine listening on http://127.0.0.1:{port} (data in {})",
         config.home.display()
@@ -174,7 +152,6 @@ fn run_server(
         let (worktrees, sweep_store) = (state.worktrees.clone(), state.store.clone());
         tokio::spawn(async move { worktrees.sweep(&sweep_store, unfinished).await });
         server::serve(listener, state.clone(), shutdown_signal()).await?;
-        // The agents end before the store closes, so nothing they report goes unrecorded.
         if let Ok(claude) = &state.providers.claude {
             claude.shutdown().await;
         }
@@ -185,7 +162,6 @@ fn run_server(
     })
 }
 
-/// Codex, or why it cannot run, which the engine reports and serves on without.
 async fn start_codex(
     config: &Config,
     port: u16,
@@ -208,7 +184,6 @@ async fn start_codex(
     }
 }
 
-/// Claude, or why it cannot run, which the engine reports and serves on without.
 async fn start_claude(
     config: &Config,
     hub: &Hub,
@@ -307,7 +282,6 @@ async fn shutdown_signal() {
     }
 }
 
-// A launcher that starts the engine in a new process group can stop it only with Ctrl+Break.
 #[cfg(windows)]
 async fn shutdown_signal() {
     let signals = (

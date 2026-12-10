@@ -37,7 +37,6 @@ pub(super) fn initialize(report_format: Option<ReportFormat>) -> Initialize {
     }
 }
 
-/// Asking here routes CLI allow rules through Kratos. In plan mode the CLI decides direct edits in its plans directory.
 fn pre_tool(hook: &HookCallback, home: Option<&Path>) -> Value {
     if home.is_some_and(|home| edits_in_plan_directory(hook, home)) {
         return json!({ "continue": true });

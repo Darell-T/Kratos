@@ -1,5 +1,3 @@
-//! A thread's lifecycle: an archived thread takes no more work, and a turn starts and ends once.
-
 use std::path::Path;
 
 use kratos_protocol::{
@@ -134,8 +132,6 @@ fn write<T>(
     value
 }
 
-/// Runs `change` and commits the write whatever it returned, so a refused change that still
-/// wrote something shows in the thread's log and row.
 fn attempt<T>(
     store: &mut Store,
     thread: &ThreadId,
@@ -155,8 +151,6 @@ type Change = fn(&mut ThreadWrite<'_>) -> Result<(), StoreError>;
 
 #[test]
 fn an_archived_thread_refuses_every_change_to_its_state() {
-    // Catches a mutator that only enqueue_message guarded: an archived thread that still takes
-    // settings, pauses, turns, provider sessions, requests, or continuations.
     let home = TempDir::new().unwrap();
     let (mut store, thread) = store_with_thread(home.path());
     write(&mut store, &thread, |write| {
@@ -229,8 +223,6 @@ fn an_archived_thread_refuses_every_change_to_its_state() {
 
 #[test]
 fn an_archived_thread_still_answers_a_repeated_request_with_what_was_recorded() {
-    // Catches an archive guard placed ahead of the idempotent replays: a client resending a
-    // message, or a second device settling an approval, after the thread was archived.
     let home = TempDir::new().unwrap();
     let (mut store, thread) = store_with_thread(home.path());
     let sent = MessageId::new("sent".into());
@@ -287,8 +279,6 @@ fn an_archived_thread_still_answers_a_repeated_request_with_what_was_recorded() 
 
 #[test]
 fn archiving_a_paused_thread_clears_the_pause_and_leaves_usage_recovery() {
-    // Catches an archive that keeps the pause, so recovery after a restart plans a continuation
-    // for a thread that takes no more work.
     let home = TempDir::new().unwrap();
     let (mut store, thread) = store_with_thread(home.path());
     write(&mut store, &thread, |write| {
@@ -312,8 +302,6 @@ fn archiving_a_paused_thread_clears_the_pause_and_leaves_usage_recovery() {
     );
 }
 
-/// Writes a version 8 database whose one thread is archived but still records `pause` and
-/// `running_turn`, as an earlier build's archive could leave it.
 fn version_8_database_with_an_archived_thread(
     home: &Path,
     pause: Option<&PauseReason>,
@@ -348,8 +336,6 @@ fn version_8_database_with_an_archived_thread(
 
 #[test]
 fn migrating_clears_the_pause_an_earlier_build_left_on_an_archived_thread() {
-    // Catches a migration that keeps the pause an earlier archive left, which usage recovery would
-    // read as work to continue.
     let home = TempDir::new().unwrap();
     version_8_database_with_an_archived_thread(home.path(), Some(&usage_limit("turn-1")), None);
     let thread = ThreadId::new("thread-1".into());
@@ -373,8 +359,6 @@ fn migrating_clears_the_pause_an_earlier_build_left_on_an_archived_thread() {
 
 #[test]
 fn migrating_ends_the_turn_an_earlier_build_left_on_an_archived_thread() {
-    // Catches a migration that keeps the running turn a background turn could leave on a thread
-    // archived under version 8: the read then fails, and turn recovery stops the engine starting.
     let home = TempDir::new().unwrap();
     version_8_database_with_an_archived_thread(home.path(), None, Some("turn-1"));
     let thread = ThreadId::new("thread-1".into());
@@ -389,8 +373,6 @@ fn migrating_ends_the_turn_an_earlier_build_left_on_an_archived_thread() {
 
 #[test]
 fn the_database_refuses_an_archived_thread_that_runs_a_turn_or_holds_a_pause() {
-    // Catches the invariant living only in Rust, where a write that skips ThreadWrite could store
-    // an archived thread with a running turn or a pause.
     let home = TempDir::new().unwrap();
     let (mut store, thread) = store_with_thread(home.path());
     archive(&mut store, &thread);
@@ -428,8 +410,6 @@ fn the_database_refuses_an_archived_thread_that_runs_a_turn_or_holds_a_pause() {
 
 #[test]
 fn an_archived_row_that_still_records_a_turn_fails_the_read() {
-    // Catches a damaged row read as an archived thread with a running turn, a state the rest of
-    // the engine assumes cannot exist.
     let home = TempDir::new().unwrap();
     let (mut store, thread) = store_with_thread(home.path());
     archive(&mut store, &thread);
@@ -455,8 +435,6 @@ fn an_archived_row_that_still_records_a_turn_fails_the_read() {
 
 #[test]
 fn starting_a_turn_while_another_runs_is_refused_and_records_nothing() {
-    // Catches a start that overwrites the running turn, which would lose the turn recovery must
-    // end after a restart and log a second start with no end for the first.
     let home = TempDir::new().unwrap();
     let (mut store, thread) = store_with_thread(home.path());
     write(&mut store, &thread, |write| {
@@ -485,8 +463,6 @@ fn starting_a_turn_while_another_runs_is_refused_and_records_nothing() {
 
 #[test]
 fn completing_a_turn_that_is_not_running_is_refused_and_records_nothing() {
-    // Catches a completion logged for a turn the thread is not running: on an idle thread, or
-    // under the wrong turn id while another turn runs, which would also leave that turn running.
     let home = TempDir::new().unwrap();
     let (mut store, thread) = store_with_thread(home.path());
     let complete = |turn_id: &'static str| {
@@ -523,8 +499,6 @@ fn completing_a_turn_that_is_not_running_is_refused_and_records_nothing() {
 
 #[test]
 fn a_running_turn_and_a_pause_can_hold_together_on_an_active_thread() {
-    // Catches a lifecycle model that makes a pause and a running turn exclusive: Codex pauses a
-    // thread whose steer it may not have taken while the turn still runs.
     let home = TempDir::new().unwrap();
     let (mut store, thread) = store_with_thread(home.path());
     let uncertain = PauseReason::DeliveryUncertain {

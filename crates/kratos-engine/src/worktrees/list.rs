@@ -1,5 +1,3 @@
-//! The worktrees of a project's repository, which a new thread may work in.
-
 use std::path::{Path, PathBuf};
 
 use kratos_protocol::{Ownership, ProjectWorktree};
@@ -9,9 +7,6 @@ use super::{PlaceError, Worktrees, git, is_same_checkout, resolved, text};
 use crate::store_thread::StoreThread;
 
 impl Worktrees {
-    /// Every worktree of the repository whose top folder is `project`, other than the project
-    /// folder itself. A worktree whose folder is gone is left out, since no thread can work there,
-    /// and so is one Kratos is making or removing.
     pub(crate) async fn list(
         &self,
         store: &StoreThread,
@@ -46,9 +41,6 @@ impl Worktrees {
     }
 }
 
-/// Whose the checkout at `recorded`'s path is, or `None` while no thread may start in it because
-/// Kratos is making or removing its own worktree there. Another checkout standing at the path of a
-/// worktree Kratos made is borrowed.
 async fn listed_ownership(recorded: &KratosWorktree) -> Option<Ownership> {
     match recorded.state {
         WorktreeState::Creating => None,
@@ -60,9 +52,6 @@ async fn listed_ownership(recorded: &KratosWorktree) -> Option<Ownership> {
     }
 }
 
-/// The folder and branch of each worktree in `git worktree list --porcelain -z` output, leaving
-/// out a bare repository and a worktree git marks prunable, whose folder is gone. Each field ends
-/// with a NUL, and an empty field ends a worktree.
 fn entries(listed: &str) -> Vec<(PathBuf, Option<String>)> {
     let mut entries = Vec::new();
     let mut current: Option<(PathBuf, Option<String>)> = None;

@@ -1,5 +1,3 @@
-//! Observable client behavior against a child process, including recorded protocol ordering.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -211,7 +209,6 @@ async fn feed_recorded(
 
 #[tokio::test]
 async fn initialize_is_first_and_recorded_init_and_replay_keep_the_submitted_uuid() {
-    // Catches sending user input before initialize or confusing the streamed init with acceptance.
     let (initialized, messages, _, sent) = play("s1-launch-and-stream").await;
     assert!(!initialized.models.is_empty());
     assert!(messages.iter().any(
@@ -230,7 +227,6 @@ async fn initialize_is_first_and_recorded_init_and_replay_keep_the_submitted_uui
 
 #[tokio::test]
 async fn recording_fake_substitutes_both_live_folded_message_uuids() {
-    // Catches substituting only the first UUID in replay, assistant correlation, or folded results.
     let (_, messages, _, sent) = play("s2-message-acknowledgement/b-fold").await;
     assert_eq!(sent.len(), 2);
     let result = messages
@@ -245,7 +241,6 @@ async fn recording_fake_substitutes_both_live_folded_message_uuids() {
 
 #[tokio::test]
 async fn permission_and_sdk_mcp_controls_round_trip_from_real_recordings() {
-    // Catches treating SDK MCP initialization as post-handshake or losing permission suggestions.
     let (_, _, controls, _) = play("s6-in-process-tool-server").await;
     assert!(controls.iter().any(|control| matches!(control, ControlRequest::McpMessage { message, .. } if message["method"] == "initialize")));
     assert!(controls.iter().any(|control| matches!(control, ControlRequest::McpMessage { message, .. } if message["method"] == "tools/call")));
@@ -261,7 +256,6 @@ async fn permission_and_sdk_mcp_controls_round_trip_from_real_recordings() {
 
 #[tokio::test]
 async fn recorded_interrupt_acknowledgement_does_not_finish_the_turn() {
-    // Catches treating the interrupt control acknowledgement as the terminal turn result.
     let (_, messages, _, sent) = play("s4-interrupt/a-running-tool").await;
     let results: Vec<_> = messages
         .into_iter()
@@ -278,7 +272,6 @@ async fn recorded_interrupt_acknowledgement_does_not_finish_the_turn() {
 
 #[tokio::test]
 async fn echoed_control_responses_are_dropped_without_an_active_turn() {
-    // Catches forwarding or answering the driver's own echoed reverse-control responses.
     let scenario = "s11-control-response-echo/with-replay-flag";
     let rows = rows(scenario);
     let answers: Arc<HashMap<_, _>> = Arc::new(
@@ -325,7 +318,6 @@ async fn echoed_control_responses_are_dropped_without_an_active_turn() {
 
 #[tokio::test]
 async fn unanswered_and_unsupported_controls_return_errors() {
-    // Catches hanging Claude when a consumer drops a request or a self-update adds a new subtype.
     let (claude, mut incoming, _) = fake().await;
     emit(&claude, json!({"type":"control_request", "request_id":"drop-me", "request":{"subtype":"mcp_message", "server_name":"kratos", "message":{"method":"tools/list"}}})).await;
     let Incoming::Control(control) = next(&mut incoming).await else {
@@ -359,7 +351,6 @@ async fn unanswered_and_unsupported_controls_return_errors() {
 
 #[tokio::test]
 async fn withdrawn_control_cannot_be_answered_or_answered_on_drop() {
-    // Catches sending a stale permission answer after Claude has cancelled its request.
     let (claude, mut incoming, _) = fake().await;
     emit(&claude, json!({"type":"control_request", "request_id":"withdrawn", "request":{"subtype":"elicitation", "mcp_server_name":"synthetic", "message":"Choose"}})).await;
     let Incoming::Control(control) = next(&mut incoming).await else {
@@ -385,7 +376,6 @@ async fn withdrawn_control_cannot_be_answered_or_answered_on_drop() {
 
 #[tokio::test]
 async fn malformed_and_dropped_hooks_explicitly_stop_instead_of_returning_no_decision() {
-    // Catches hook errors interpreted by Claude as no decision, which could let execution continue.
     let (claude, mut incoming, _) = fake().await;
     emit(&claude, json!({ "type": "control_request", "request_id": "malformed-hook", "request": { "subtype": "hook_callback" } })).await;
     assert!(matches!(next(&mut incoming).await, Incoming::Unreadable(_)));
@@ -411,7 +401,6 @@ async fn malformed_and_dropped_hooks_explicitly_stop_instead_of_returning_no_dec
 
 #[tokio::test]
 async fn expired_control_times_out_and_later_controls_still_work() {
-    // Catches a missing control deadline or leaving the connection unusable after timeout.
     let (claude, mut incoming, _) = fake().await;
     let request = claude
         .control_within(
@@ -431,7 +420,6 @@ async fn expired_control_times_out_and_later_controls_still_work() {
 
 #[tokio::test]
 async fn exit_fails_every_pending_request_once_with_the_complete_stderr_tail() {
-    // Catches orphaned pending futures or taking the stderr snapshot before its final diagnostic.
     let (claude, mut incoming, _) = fake().await;
     let mut requests = Vec::new();
     for _ in 0..3 {
@@ -470,7 +458,6 @@ async fn exit_fails_every_pending_request_once_with_the_complete_stderr_tail() {
 
 #[tokio::test]
 async fn a_cli_that_closes_stdout_is_given_time_to_finish_exiting() {
-    // Catches killing a CLI at stdout EOF before it flushes its transcript and exits with its own code.
     let directory = tempfile::tempdir().unwrap();
     let marker = directory.path().join("finished.txt");
     let (claude, mut incoming, _) = fake().await;
@@ -487,7 +474,6 @@ async fn a_cli_that_closes_stdout_is_given_time_to_finish_exiting() {
 
 #[tokio::test]
 async fn unanswered_controls_filling_the_reply_queue_end_the_session_with_a_reason() {
-    // Catches ending the session on a full reply queue with an exit that looks like a crash.
     let (claude, mut incoming, _) = fake().await;
     let flood = {
         let claude = claude.clone();
@@ -515,7 +501,6 @@ async fn unanswered_controls_filling_the_reply_queue_end_the_session_with_a_reas
 
 #[tokio::test]
 async fn typed_controls_serialize_with_their_subtype() {
-    // Catches a typed control reaching the CLI without the subtype tag that selects its handler.
     let (claude, _incoming, _) = fake().await;
     claude.interrupt().await.unwrap();
     let inspected = command(&claude, "test/inspect", json!({})).await;
@@ -532,7 +517,6 @@ async fn typed_controls_serialize_with_their_subtype() {
 
 #[tokio::test]
 async fn process_exit_settles_requests_even_when_the_event_queue_is_full() {
-    // Catches coupling pending-request failure to a consumer draining the incoming queue.
     let (claude, mut incoming, _) = fake().await;
     let request = claude.control(Control::Raw(json!({"subtype":"test/flood_then_exit"})));
     let failure = tokio::time::timeout(Duration::from_secs(5), request)
@@ -556,7 +540,6 @@ async fn process_exit_settles_requests_even_when_the_event_queue_is_full() {
 
 #[tokio::test]
 async fn oversized_and_malformed_lines_are_reported_and_the_next_frame_survives() {
-    // Catches an oversized line exhausting memory or terminating parsing before the next valid frame.
     let limit = 128 * 1024;
     let mut bounded = launch();
     bounded.max_line_bytes = limit;
@@ -579,7 +562,6 @@ async fn oversized_and_malformed_lines_are_reported_and_the_next_frame_survives(
 
 #[tokio::test]
 async fn dropping_the_last_handle_ends_the_process() {
-    // Catches internal tasks or retained connection state accidentally owning shutdown forever.
     let (claude, mut incoming, _) = fake().await;
     let inspected = command(&claude, "test/inspect", json!({})).await;
     let pid = u32::try_from(inspected["pid"].as_u64().unwrap()).unwrap();
@@ -590,7 +572,6 @@ async fn dropping_the_last_handle_ends_the_process() {
 
 #[tokio::test]
 async fn close_deadline_ends_a_child_that_ignores_closed_stdin() {
-    // Catches waiting forever for a CLI that remains alive after its input closes.
     let mut launch = launch();
     launch.close_timeout = Duration::from_millis(40);
     launch
@@ -608,7 +589,6 @@ async fn close_deadline_ends_a_child_that_ignores_closed_stdin() {
 
 #[tokio::test]
 async fn failed_and_cancelled_handshakes_end_the_process_tree() {
-    // Catches leaking the native process when initialization times out or connect is cancelled.
     let directory = tempfile::tempdir().unwrap();
     let pid_file = directory.path().join("pid");
     let mut launch = launch();
@@ -657,7 +637,6 @@ async fn failed_and_cancelled_handshakes_end_the_process_tree() {
 
 #[test]
 fn launch_filters_inherited_provider_and_engine_environment_in_a_helper_process() {
-    // Catches testing env_set instead of inherited filtering or changing the test runner's environment.
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "environment_probe_child", "--nocapture"])
         .env("FAKE_CLAUDE_ENVIRONMENT_PROBE", "1")
@@ -676,8 +655,6 @@ fn launch_filters_inherited_provider_and_engine_environment_in_a_helper_process(
 
 #[tokio::test]
 async fn environment_probe_child() {
-    // Catches leaked inherited prefixes, launch flags that disable subscription authentication,
-    // and a session left free to update the CLI by itself.
     if std::env::var_os("FAKE_CLAUDE_ENVIRONMENT_PROBE").is_none() {
         return;
     }

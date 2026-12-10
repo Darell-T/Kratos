@@ -88,7 +88,6 @@ fn seed_thread(store: &mut Store, title: &str) -> Thread {
         .unwrap()
 }
 
-/// A thread's place in the checkout standing at `reservation`'s path, as a borrowed worktree.
 fn borrowed_at(reservation: &WorktreeReservation) -> NewPlace {
     NewPlace::Borrowed(Checkout {
         path: reservation.path.clone(),
@@ -104,8 +103,6 @@ fn seqs(store: &Store, thread_id: &ThreadId, after: u64, max_bytes: usize) -> Ve
     events.iter().map(|event| event.seq.get()).collect()
 }
 
-/// Writes `home/kratos.db` at schema `version`, with one workspace, thread, and event, plus a Codex
-/// thread at version 2 and up and a Claude thread at version 3 and up.
 fn database_at_version(home: &Path, version: u32) {
     fs::create_dir_all(home).unwrap();
     let connection = Connection::open(live_database(home)).unwrap();
@@ -213,8 +210,6 @@ fn open_error(home: &Path) -> OpenError {
 
 #[test]
 fn numbers_events_per_thread_from_one() {
-    // Catches a seq shared across threads or starting at 0, and a last_seq that disagrees with the
-    // log.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let first = seed_thread(&mut store, "first");
@@ -246,8 +241,6 @@ fn numbers_events_per_thread_from_one() {
 
 #[test]
 fn keeps_events_across_reopening() {
-    // Catches commits lost on close, numbering that restarts, and a backup taken of a current
-    // database, which would add one to the disk on every start.
     let home = home();
     let thread = {
         let mut store = Store::open(home.path()).unwrap();
@@ -284,7 +277,6 @@ fn keeps_events_across_reopening() {
 
 #[test]
 fn appending_sets_the_thread_updated_at_to_the_event_time() {
-    // Catches an append that forgets the thread, which would sort the thread list wrongly.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let thread = seed_thread(&mut store, "clock");
@@ -300,7 +292,6 @@ fn appending_sets_the_thread_updated_at_to_the_event_time() {
 
 #[test]
 fn refuses_events_for_an_unknown_thread_without_writing() {
-    // Catches orphan event rows, and a missing thread reported as success.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let missing = ThreadId::new("missing".into());
@@ -318,7 +309,6 @@ fn refuses_events_for_an_unknown_thread_without_writing() {
 
 #[test]
 fn lists_only_a_workspace_own_threads_oldest_first() {
-    // Catches a missing WHERE (another workspace's threads leak in) or a descending order.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let mine = store
@@ -367,7 +357,6 @@ fn lists_only_a_workspace_own_threads_oldest_first() {
 
 #[test]
 fn refuses_a_thread_whose_stored_provider_it_does_not_know() {
-    // Catches a provider name this build does not know read back as some provider it does.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let thread = seed_thread(&mut store, "from a later build");
@@ -392,8 +381,6 @@ fn refuses_a_thread_whose_stored_provider_it_does_not_know() {
 
 #[test]
 fn reports_an_unknown_workspace_when_listing_or_creating_threads() {
-    // Catches an empty list where the API must answer 404, and a thread created in a missing
-    // workspace.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let unknown = WorkspaceId::new("nope".into());
@@ -415,12 +402,9 @@ fn reports_an_unknown_workspace_when_listing_or_creating_threads() {
 
 #[test]
 fn pages_events_by_size_and_always_moves_forward() {
-    // Catches a follower stuck forever behind one large event, and a page that overshoots its
-    // budget.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let thread = seed_thread(&mut store, "paged");
-    // Each of these events is stored as `{"kind":"user.message","text":"xxxx…"}`: 133 bytes.
     let text = "x".repeat(100);
     for _ in 0..3 {
         append(&mut store, &thread.id, message(&text)).unwrap();
@@ -449,8 +433,6 @@ fn pages_events_by_size_and_always_moves_forward() {
 
 #[test]
 fn backs_up_each_older_version_before_migrating_it() {
-    // Catches a missing, partial, or post-migration backup: the backup must be the database as the
-    // older build left it, and the migrated database must keep every row.
     for version in 1..SCHEMA_VERSION {
         let home = home();
         database_at_version(home.path(), version);
@@ -514,8 +496,6 @@ fn backs_up_each_older_version_before_migrating_it() {
 
 #[test]
 fn restores_a_backup_and_keeps_the_replaced_database_as_a_backup() {
-    // Catches a restore that overwrites a backup, loses the database it replaced, or leaves a log
-    // behind.
     for version in 1..SCHEMA_VERSION {
         let home = home();
         database_at_version(home.path(), version);
@@ -564,8 +544,6 @@ fn restores_a_backup_and_keeps_the_replaced_database_as_a_backup() {
 
 #[test]
 fn restores_into_a_home_that_lost_its_database() {
-    // Catches a restore that needs a live database to replace, when the case it exists for is a
-    // database that was moved aside after it broke.
     let home = home();
     database_at_version(home.path(), 2);
     let at_version = contents(&live_database(home.path()));
@@ -582,7 +560,6 @@ fn restores_into_a_home_that_lost_its_database() {
     assert_eq!(contents(&live_database(home.path())), at_version);
 }
 
-/// The write-ahead log is left behind, as a crash would leave it.
 fn crash_while_writing(home: &Path) {
     let status = Command::new(std::env::current_exe().unwrap())
         .args(["crashed_writer", "--exact", "--ignored", "--nocapture"])
@@ -618,8 +595,6 @@ fn crashed_writer() {
 
 #[test]
 fn restore_discards_the_log_a_crash_left_behind_and_saves_what_it_held() {
-    // Catches a stale write-ahead log replayed into the restored file, which would mix two
-    // databases.
     let home = home();
     database_at_version(home.path(), 2);
     let backup = Store::open(home.path())
@@ -651,7 +626,6 @@ fn restore_discards_the_log_a_crash_left_behind_and_saves_what_it_held() {
 
 #[test]
 fn refuses_orphaned_sidecars_without_installing_a_backup_or_losing_bytes() {
-    // A missing main file does not prove that an external SQLite writer has closed its sidecars.
     for sidecars in [vec!["wal", "shm"], vec!["wal"], vec!["shm"]] {
         let home = home();
         database_at_version(home.path(), 2);
@@ -699,7 +673,6 @@ fn refuses_orphaned_sidecars_without_installing_a_backup_or_losing_bytes() {
 
 #[test]
 fn refuses_a_damaged_backup_and_changes_nothing() {
-    // Catches a restore that installs a cut-short or mislabeled backup over a working database.
     let home = home();
     database_at_version(home.path(), 2);
     let backup = Store::open(home.path())
@@ -741,7 +714,6 @@ fn refuses_a_damaged_backup_and_changes_nothing() {
 
 #[test]
 fn refuses_a_database_newer_than_this_build_and_leaves_it_untouched() {
-    // Catches a build that downgrades or damages a database a newer build wrote.
     let home = home();
     database_at_version(home.path(), SCHEMA_VERSION);
     Connection::open(live_database(home.path()))
@@ -773,9 +745,6 @@ fn refuses_a_database_newer_than_this_build_and_leaves_it_untouched() {
 
 #[test]
 fn a_failed_migration_keeps_the_previous_version_and_its_backup() {
-    // Catches migrations run outside their own transaction: migration 4's first statement succeeds
-    // and its second fails, and a half-applied step would make every later start fail on a
-    // duplicate column.
     let home = home();
     database_at_version(home.path(), 3);
     let live = live_database(home.path());
@@ -815,8 +784,6 @@ fn a_failed_migration_keeps_the_previous_version_and_its_backup() {
 
 #[test]
 fn refuses_a_second_open_and_a_restore_while_the_directory_is_held() {
-    // Catches a missing lock, which would let two engines migrate and write one database, and a
-    // lock that is never released.
     let home = home();
     let store = Store::open(home.path()).unwrap();
     let id: BackupId = "018f0000-0000-7000-8000-000000000000".parse().unwrap();
@@ -850,8 +817,6 @@ fn refuses_a_second_open_and_a_restore_while_the_directory_is_held() {
 
 #[test]
 fn a_reserved_worktree_stays_reserved_until_a_thread_uses_it_or_git_never_made_it() {
-    // Catches a failed thread insert that drops the reservation, which would leave a worktree git
-    // made with no record of being Kratos's, or a released path that stays blocked.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let workspace = store
@@ -901,8 +866,6 @@ fn a_reserved_worktree_stays_reserved_until_a_thread_uses_it_or_git_never_made_i
 
 #[test]
 fn a_version_8_database_an_earlier_build_made_still_records_worktrees() {
-    // Catches a column added to step 8 after builds had run it: a database already at version 8
-    // never runs the step again, so every query of the new column fails there.
     let home = home();
     drop(Store::open(home.path()).unwrap());
     let connection = Connection::open(live_database(home.path())).unwrap();
@@ -982,8 +945,6 @@ fn a_version_9_database_keeps_every_message_and_takes_drafts_after_migrating() {
 
 #[test]
 fn a_worktree_is_removed_only_once_every_thread_in_it_is_archived_and_no_thread_joins_meanwhile() {
-    // Catches a removal that starts while a thread still works in the worktree, a thread that
-    // joins a worktree being removed, or a removed worktree whose path stays blocked.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let workspace = store
@@ -1042,8 +1003,6 @@ fn a_worktree_is_removed_only_once_every_thread_in_it_is_archived_and_no_thread_
 
 #[test]
 fn a_reservation_a_removal_keeps_stays_a_reservation_no_thread_can_join() {
-    // Catches a kept removal that marks a reservation no thread took as ready, which lets a
-    // borrowing thread attach to Kratos's half-made leftover.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let workspace = store
@@ -1078,8 +1037,6 @@ fn a_reservation_a_removal_keeps_stays_a_reservation_no_thread_can_join() {
 
 #[test]
 fn a_worktree_another_checkout_replaced_while_its_removal_was_blocked_can_be_closed() {
-    // Catches a close that only sees ready worktrees, so a checkout standing where a blocked
-    // removal left Kratos's record can never be borrowed.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let workspace = store
@@ -1116,8 +1073,6 @@ fn a_worktree_another_checkout_replaced_while_its_removal_was_blocked_can_be_clo
 
 #[test]
 fn a_transition_from_the_wrong_state_changes_nothing_and_a_refused_take_names_the_state() {
-    // Catches a transition that moves a worktree out of a state it does not start from, and a
-    // take of a worktree that exists but is no reservation reported as an unknown worktree.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let workspace = store

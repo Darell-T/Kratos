@@ -1,12 +1,3 @@
-//! The Kratos engine's wire types.
-//!
-//! Every type here serializes to the JSON the TypeScript engine sends and accepts: camelCase
-//! fields, `kind` tags on thread events, and `type` tags on socket messages. Parsing is the
-//! validation: blank text fails to parse, so a handler never sees it.
-
-/// Declares an id that is a string on the wire, with `new`, `as_str`, and `Display`. Each id gives
-/// its own doc comment and derives, and an id that refuses some strings writes its own
-/// `Deserialize`.
 macro_rules! string_id {
     ($(#[$attribute:meta])* $name:ident) => {
         $(#[$attribute])*
@@ -14,8 +5,6 @@ macro_rules! string_id {
         pub struct $name(String);
 
         impl $name {
-            /// Builds the id as given, without the checks an id's own `Deserialize` may apply.
-            /// The engine checks every id it receives.
             pub fn new(id: String) -> $name {
                 $name(id)
             }

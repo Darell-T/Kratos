@@ -1,9 +1,3 @@
-//! Settling unfinished Codex work after an engine restart or a runtime process exit.
-//!
-//! No Codex process outlives the engine that started it, so after a restart nothing runs: a turn
-//! the log shows running ended, a message being sent may or may not have reached Codex, and every
-//! approval or question waits on a process that is gone.
-
 use std::collections::{BTreeMap, HashMap};
 
 use kratos_protocol::{
@@ -64,8 +58,6 @@ pub(super) enum EndReason {
 }
 
 impl Actor {
-    /// Settles what the last engine left, then returns the actor and the threads whose uncertain
-    /// messages Codex's history may settle once Codex runs again.
     pub(super) async fn recover(
         settings: CodexSettings,
         hub: Hub,
@@ -106,8 +98,6 @@ impl Actor {
     }
 }
 
-/// Closes the thread's waiting requests, ends its running turn, and marks each
-/// message being sent as uncertain, in one write.
 pub(super) fn settle(
     write: &mut ThreadWrite<'_>,
     work: Unfinished,
@@ -168,7 +158,6 @@ fn unfinished_codex_work(store: &mut Store) -> Result<BTreeMap<ThreadId, Unfinis
     codex_threads_only(store, unfinished)
 }
 
-/// The work of Codex threads. Another provider's threads are not this actor's to settle.
 fn codex_threads_only(
     store: &Store,
     unfinished: BTreeMap<ThreadId, Unfinished>,
@@ -182,8 +171,6 @@ fn codex_threads_only(
     Ok(codex)
 }
 
-/// What the turn changed, counted from the items the log recorded for it the way the live turn
-/// counts them.
 fn recorded_changes(
     store: &Store,
     thread_id: &ThreadId,

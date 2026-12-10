@@ -1,5 +1,3 @@
-//! The thread records: the message queue, approvals, questions, continuations, and thread state.
-
 use std::path::Path;
 
 use kratos_protocol::{
@@ -119,8 +117,6 @@ fn approval(name: &str) -> Approval {
 
 #[test]
 fn a_full_queue_refuses_a_new_message_and_a_resent_id_stores_nothing_new() {
-    // Catches a limit checked outside the write that stores the message, which lets an eleventh
-    // message in, and a client retry that queues the same message twice.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     for n in 0..MAX_PENDING {
@@ -152,8 +148,6 @@ fn a_full_queue_refuses_a_new_message_and_a_resent_id_stores_nothing_new() {
 
 #[test]
 fn a_delivered_message_leaves_room_and_a_continuation_goes_ahead_of_the_waiting_ones() {
-    // Catches a limit that counts delivered messages, which would refuse work forever, and a
-    // continuation queued behind the messages written after the turn it carries on.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     for message in ["a", "b", "c"] {
@@ -172,8 +166,6 @@ fn a_delivered_message_leaves_room_and_a_continuation_goes_ahead_of_the_waiting_
 
 #[test]
 fn a_message_whose_delivery_is_uncertain_is_never_queued_again() {
-    // Catches a store that lets a caller resend a message the provider may already have acted on.
-    // Only the provider's history or the user may settle it.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     enqueue(&mut store, &thread, "m", QueuePlace::Back);
@@ -268,8 +260,6 @@ fn a_stop_takes_the_queue_back_as_drafts_that_leave_room_and_go_to_the_back_when
 
 #[test]
 fn a_write_that_fails_halfway_leaves_neither_its_change_nor_its_event() {
-    // Catches a compound write that commits its first step before a later one fails, which would
-    // leave an event that reports a change the records do not hold, or the reverse.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
 
@@ -293,8 +283,6 @@ fn a_write_that_fails_halfway_leaves_neither_its_change_nor_its_event() {
 
 #[test]
 fn the_first_decision_on_an_approval_counts_and_a_later_one_gets_it_back() {
-    // Catches a second device overwriting the first decision, or getting an error instead of the
-    // recorded outcome, and a close that reopens a decided request.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     let mut write = store.write_thread(&thread).unwrap();
@@ -333,8 +321,6 @@ fn the_first_decision_on_an_approval_counts_and_a_later_one_gets_it_back() {
 
 #[test]
 fn an_approval_of_another_thread_is_unknown_to_this_one() {
-    // Catches a decision routed through the wrong thread, which would record it in that thread's
-    // log.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     let workspace = store.list_workspaces().unwrap().remove(0);
@@ -366,8 +352,6 @@ fn an_approval_of_another_thread_is_unknown_to_this_one() {
 
 #[test]
 fn a_damaged_stored_time_fails_the_read_naming_its_column_and_value() {
-    // Catches a time that is not a timestamp being read as if it were one, to be replaced by a
-    // default later.
     for (table, column) in [("threads", "created_at"), ("thread_events", "at")] {
         let home = home();
         let (mut store, thread) = store_with_thread(home.path());
@@ -397,7 +381,6 @@ fn a_damaged_stored_time_fails_the_read_naming_its_column_and_value() {
 
 #[test]
 fn a_damaged_time_in_a_stored_pause_fails_the_read() {
-    // Catches an invalid reset time in JSON entering the scheduler as a valid pause reason.
     let home = home();
     let (store, thread) = store_with_thread(home.path());
     let pause = json!({"reason": "usageLimit", "turnId": "turn-1", "resetsAt": "last tuesday"});
@@ -413,7 +396,6 @@ fn a_damaged_time_in_a_stored_pause_fails_the_read() {
 
 #[test]
 fn a_damaged_time_in_a_stored_event_fails_the_read() {
-    // Catches invalid nested timestamps in event bodies being replayed as valid protocol values.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     enqueue(&mut store, &thread, "hello", QueuePlace::Back);
@@ -435,7 +417,6 @@ fn a_damaged_time_in_a_stored_event_fails_the_read() {
 
 #[test]
 fn an_answered_question_keeps_no_answer_text() {
-    // Catches answers written to the records, where a secret answer (a password) would stay.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     let question = Question {
@@ -483,8 +464,6 @@ fn continuation(name: &str, state: ContinuationState) -> Continuation {
 
 #[test]
 fn a_thread_has_one_open_continuation_and_sending_it_queues_its_message_once() {
-    // Catches two schedulers' timers each planning a continuation for one stop, and a send that
-    // queues the message but leaves the continuation open, so a restart would send it again.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     enqueue(&mut store, &thread, "later", QueuePlace::Back);
@@ -643,8 +622,6 @@ fn a_continuation_cannot_send_after_its_source_pause_changes() {
 
 #[test]
 fn a_pause_change_moves_the_open_continuation_off_its_stop_in_the_same_write() {
-    // Catches a scheduled continuation left beside a pause it can never lift, which the scheduler
-    // noticed only when its timer fired, hours later.
     let paused_elsewhere = ContinuationState::AwaitingUser {
         why: "The thread is paused for another reason; resume it yourself".into(),
     };
@@ -696,8 +673,6 @@ fn a_pause_change_moves_the_open_continuation_off_its_stop_in_the_same_write() {
 
 #[test]
 fn the_user_s_go_cannot_schedule_a_continuation_whose_thread_left_its_stop() {
-    // Catches a go that schedules a continuation nothing can send, so its timer hands it straight
-    // back to the user, as often as the user says go.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     let mut write = store.write_thread(&thread).unwrap();
@@ -795,8 +770,6 @@ fn the_continue_checkbox_toggles_at_the_stop_and_is_refused_both_ways_after_it()
 
 #[test]
 fn an_open_continuation_cannot_be_recorded_away_from_its_stop() {
-    // Catches a scheduled continuation written to a thread that is not paused at the stop it
-    // carries on, which nothing could ever send.
     for pause in [
         None,
         Some(PauseReason::Interrupted),
@@ -830,8 +803,6 @@ fn an_open_continuation_cannot_be_recorded_away_from_its_stop() {
 
 #[test]
 fn a_pause_change_records_the_pause_before_the_continuation_change_it_causes_once() {
-    // Catches the log naming the effect before its cause, and a second pause change that writes
-    // the same continuation event again.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     let mut write = store.write_thread(&thread).unwrap();
@@ -874,8 +845,6 @@ fn a_pause_change_records_the_pause_before_the_continuation_change_it_causes_onc
 
 #[test]
 fn a_thread_cannot_send_another_threads_continuation() {
-    // Catches a continuation planned for one thread queueing its message on a thread that is
-    // paused at the same turn id, which a timer or a stale request could name.
     let home = home();
     let (mut store, owner) = store_with_thread(home.path());
     let workspace_id = store.provider_thread(&owner).unwrap().thread.workspace_id;
@@ -926,8 +895,6 @@ fn a_thread_cannot_send_another_threads_continuation() {
 
 #[test]
 fn a_thread_stored_with_a_blank_model_still_loads_with_the_default_model() {
-    // Catches a thread written before the engine checked every provider's settings becoming
-    // unreadable, which would take its details and its events out of reach.
     let home = home();
     let (store, thread) = store_with_thread(home.path());
     drop(store);
@@ -948,9 +915,6 @@ fn a_thread_stored_with_a_blank_model_still_loads_with_the_default_model() {
 
 #[test]
 fn the_largest_context_limit_is_stored_and_read_back_unchanged() {
-    // Catches a limit above what the column holds answering 500 on insert, and a stored limit
-    // that reads back changed or not at all. The API refuses this limit for every provider now,
-    // so only the store can prove the round trip of the largest legal value.
     let home = home();
     let mut store = Store::open(home.path()).unwrap();
     let workspace: CreateWorkspace =
@@ -984,8 +948,6 @@ fn the_largest_context_limit_is_stored_and_read_back_unchanged() {
 
 #[test]
 fn settings_pauses_and_running_turns_survive_reopening() {
-    // Catches state kept only in memory: after a restart the engine must know a turn was running,
-    // why the queue waits, and what the next turn runs with.
     let home = home();
     let (mut store, thread) = store_with_thread(home.path());
     let settings = ThreadSettings {

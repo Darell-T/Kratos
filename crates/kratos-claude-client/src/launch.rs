@@ -1,5 +1,3 @@
-//! How the native CLI is launched: its flags, its environment, and its process tree.
-
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -10,7 +8,6 @@ use tokio::process::Command;
 
 use crate::{ConnectError, SessionStart};
 
-/// The CLI's permission setting. Approval policy itself belongs to the engine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PermissionMode {
     #[default]
@@ -31,7 +28,6 @@ impl PermissionMode {
     }
 }
 
-/// Settings sources are explicit so project settings are never loaded accidentally.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingSource {
     User,
@@ -49,7 +45,6 @@ impl SettingSource {
     }
 }
 
-/// The complete native CLI launch, with intentional overrides applied after inherited filtering.
 #[derive(Clone, Debug)]
 pub struct Launch {
     pub program: PathBuf,
@@ -62,12 +57,10 @@ pub struct Launch {
     pub env_set: Vec<(OsString, OsString)>,
     pub control_timeout: Duration,
     pub close_timeout: Duration,
-    /// The longest line Kratos reads from the CLI. A longer one is reported, not read.
     pub max_line_bytes: usize,
 }
 
 impl Launch {
-    /// Starts with no settings sources and the CLI's default model and permissions.
     #[must_use]
     pub fn new(program: PathBuf, cwd: PathBuf, session: SessionStart) -> Self {
         Self {
@@ -128,8 +121,6 @@ pub(crate) fn spawn(launch: &Launch) -> Result<OwnedChild, ConnectError> {
             .arg("--disallowedTools")
             .arg(launch.disallowed_tools.join(","));
     }
-    // A session never updates the CLI in the background: the updater would replace files running
-    // sessions load, and the user decides when to update (Kratos's update route).
     command.env("DISABLE_AUTOUPDATER", "1");
     set_environment(&mut command, &launch.env_set);
     OwnedChild::spawn(command).map_err(|source| ConnectError::Spawn {
@@ -138,8 +129,6 @@ pub(crate) fn spawn(launch: &Launch) -> Result<OwnedChild, ConnectError> {
     })
 }
 
-/// Removes every inherited `CLAUDE*`, `ANTHROPIC*`, and `KRATOS*` variable, so the CLI uses the
-/// subscription login and none of Kratos's secrets, then sets `env_set`.
 pub(crate) fn set_environment(command: &mut Command, env_set: &[(OsString, OsString)]) {
     for (name, _) in std::env::vars_os() {
         let upper = name.to_string_lossy().to_ascii_uppercase();

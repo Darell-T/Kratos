@@ -51,9 +51,6 @@ fn read_request(connection: &mut TcpStream) -> Vec<u8> {
 
 #[test]
 fn sends_the_request_as_given_and_adds_only_what_is_missing() {
-    // Catches a client that repairs the request, for example by replacing a foreign Host, which
-    // would make the engine's Host and Origin lanes pass without ever sending what they claim to
-    // send.
     let (client, server) = serve_once(FORBIDDEN);
     let request = ApiRequest::new("POST", "/api/workspaces")
         .header("Host", "evil.example")
@@ -237,7 +234,6 @@ fn host_header(request: &str) -> &str {
 
 #[test]
 fn unreadable_token_errors_name_the_file_for_http_and_sockets() {
-    // Catches unreadable credentials silently becoming an unauthenticated request.
     let home = TokenHome::new();
     let token_file = home.0.join(CLIENT_TOKEN_FILE);
     let client = Client::new("http://127.0.0.1:9")

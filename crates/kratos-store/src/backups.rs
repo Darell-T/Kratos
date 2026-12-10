@@ -29,8 +29,6 @@ impl fmt::Display for BackupId {
 impl FromStr for BackupId {
     type Err = InvalidBackupId;
 
-    /// Accepts the hyphenated form [`BackupId`] prints. `Uuid::try_parse` alone also takes forms
-    /// that no backup file name uses.
     fn from_str(text: &str) -> Result<BackupId, InvalidBackupId> {
         let invalid = || InvalidBackupId(text.to_owned());
         if text.len() != Hyphenated::LENGTH {
@@ -44,9 +42,6 @@ impl FromStr for BackupId {
 #[error("not a backup id: {0:?}")]
 pub struct InvalidBackupId(String);
 
-/// The file is `backups/kratos-v{source_version}-{id}.db`. The copy's own `user_version` is
-/// `source_version` (VACUUM keeps it), so the build that wrote that version opens the copy
-/// unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Backup {
     pub id: BackupId,
@@ -54,10 +49,6 @@ pub struct Backup {
     pub path: PathBuf,
 }
 
-/// `VACUUM INTO` writes `….db.partial`, which becomes `….db` only after SQLite reports success, so
-/// a backup exists exactly when its final name does. A failed copy leaves a `.partial` file that
-/// nothing reads. Every id is new and `VACUUM INTO` refuses an existing target, so no backup is
-/// ever overwritten.
 pub(crate) fn back_up(
     connection: &Connection,
     backups: &Path,
@@ -88,17 +79,9 @@ pub(crate) fn back_up(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Restored {
     pub restored: Backup,
-    /// The live database that the restore replaced, saved as an ordinary backup so `restore` can
-    /// bring it back. `None` when `home` had no database.
     pub replaced: Option<Backup>,
 }
 
-/// Makes backup `id` the live database of `home`. Refused while an engine holds `home`.
-///
-/// The restore is for going back to the build that wrote the backup, for example after a migration
-/// went wrong. It checks the backup first, then saves the live database, which therefore has to
-/// open. Nothing is replaced until the copy of the backup is complete, and running the restore
-/// again after a crash finishes the job.
 pub fn restore(home: &Path, id: &BackupId) -> Result<Restored, RestoreError> {
     let directory = DataDirectory::lock(home)?;
     let restored = find_backup(&directory.backups_path(), id)?;
@@ -165,10 +148,6 @@ fn verify(backup: &Backup) -> Result<(), RestoreError> {
     Ok(())
 }
 
-/// Closing the last connection checkpoints the write-ahead log into the main file and deletes
-/// `kratos.db-wal` and `kratos.db-shm`, so nothing of the old database can be replayed into the
-/// restored one. Surviving sidecars may still belong to another SQLite program. When the main
-/// file is missing, their ownership cannot be established, so leave them intact and refuse.
 fn save_live_database(directory: &DataDirectory) -> Result<Option<Backup>, RestoreError> {
     let database = directory.database_path();
     let saved = if database.try_exists().map_err(restore_io_error(&database))? {

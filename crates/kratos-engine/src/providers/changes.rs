@@ -1,5 +1,3 @@
-//! What a turn changed, counted from its finished items the same way for every provider.
-
 use kratos_protocol::{AgentItem, FileChangeKind, ItemStatus, TurnChanges};
 
 #[derive(Debug, Default)]
@@ -80,8 +78,6 @@ mod tests {
 
     #[test]
     fn a_turn_reports_each_edited_file_once_including_a_move_destination() {
-        // Catches a recorder that misses a rename's destination, repeats a file edited twice, or
-        // keeps reporting an edit as unchecked after a later command ran.
         let mut changes = ChangesRecorder::default();
         changes.record(&patch("a.rs", Some("b.rs")));
         changes.record(&patch("a.rs", None));

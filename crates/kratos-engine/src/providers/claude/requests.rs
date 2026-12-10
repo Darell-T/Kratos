@@ -1,6 +1,3 @@
-//! Claude controls waiting on the user, persisted through the same store and Hub flow as Codex.
-//! A waiting request belongs to the running turn that asked it, so it ends with that turn.
-
 use std::collections::{BTreeMap, HashMap};
 
 use kratos_claude_client::IncomingControl;
@@ -17,10 +14,8 @@ use super::actor::Actor;
 
 const NO_LONGER_NEEDED: &str = "Claude no longer needs an answer";
 
-/// A tool call that waits for the user's approval.
 pub(super) struct PendingApproval {
     pub control: IncomingControl,
-    /// The tool's input, handed back unchanged when the user allows the call.
     pub input: Value,
 }
 
@@ -32,15 +27,11 @@ impl PendingApproval {
     }
 }
 
-/// Who asked a waiting question, which decides how the answer is written back.
 pub(super) enum QuestionAsker {
-    /// The `AskUserQuestion` tool, whose input carries the answers back.
     Tool(Value),
-    /// An MCP server's elicitation.
     Elicitation,
 }
 
-/// A question that waits for the user's answer.
 pub(super) struct PendingQuestion {
     pub control: IncomingControl,
     pub asker: QuestionAsker,
@@ -58,8 +49,6 @@ impl PendingQuestion {
     }
 }
 
-/// The requests of a running turn that wait on the user. The store holds each one unsettled for
-/// as long as it is here.
 #[derive(Default)]
 pub(super) struct WaitingRequests {
     approvals: HashMap<ApprovalId, PendingApproval>,
@@ -123,7 +112,6 @@ impl Actor {
             .requests_mut()
     }
 
-    /// Allows the tool call unless Claude is stopping its turn, and denies it then.
     pub(super) fn allow_pending(&mut self, thread_id: &ThreadId, pending: PendingApproval) {
         let allowed = self
             .threads
@@ -138,7 +126,6 @@ impl Actor {
         }
     }
 
-    /// Takes the approval out of the turn that waits on it, with that turn's thread.
     fn take_approval(&mut self, id: &ApprovalId) -> Option<(ThreadId, PendingApproval)> {
         self.threads.iter_mut().find_map(|(thread_id, thread)| {
             let pending = thread
@@ -163,7 +150,6 @@ impl Actor {
         })
     }
 
-    /// Whether Claude still waits for the request's answer, so the user's answer can be honored.
     fn still_needed(&self, thread_id: &ThreadId, control: &IncomingControl) -> bool {
         control.is_pending()
             && self
@@ -259,7 +245,6 @@ impl Actor {
         outcome
     }
 
-    /// Whether the waiting question's turn runs with more access than `limit` allows.
     fn question_runs_above(&self, id: &QuestionId, limit: AccessLimit) -> bool {
         self.threads.values().any(|thread| {
             thread
@@ -270,8 +255,6 @@ impl Actor {
         })
     }
 
-    /// Closes the thread's waiting requests, or only the one `control_id` names, and denies them
-    /// to Claude. An error means the store did not record the close.
     pub(super) async fn close_requests(
         &mut self,
         thread_id: &ThreadId,

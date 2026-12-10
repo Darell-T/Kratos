@@ -1,15 +1,3 @@
-//! The one owner of automatic continuation.
-//!
-//! When a turn stops at a usage limit, the scheduler plans its continuation and keeps the plan in
-//! the store, so a restart picks it up. The user's "continue when usage is back" checkbox decides
-//! whether Kratos resumes on its own. The wait's length only decides whether it starts checked:
-//! checked for a stop at a five-hour window, unchecked for any longer or unknown wait. At the reset
-//! the scheduler asks the provider for the account's usage again, and sends the continuation only
-//! when that fresh read says the account may run and no bucket it waited on is still spent. A reset
-//! time is when to ask, never permission to send. A checked box stays checked through what passes
-//! on its own: a check with no answer, a turn running in the thread, or a message still being sent
-//! only moves the next check five minutes on.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -29,12 +17,8 @@ use crate::providers::{Agent, Continued, ProviderError, Providers};
 use crate::store_thread::StoreThread;
 use crate::usage::{LimitStop, UsageTracker};
 
-/// Only a stop at a window this long resumes on its own at the reset. Others wait for the user.
 const AUTOMATIC_WINDOW_MINUTES: i64 = 300;
-/// When a check finds no usable answer, or the thread cannot take the continuation yet, the next
-/// check waits this long.
 const RECHECK_AFTER: Duration = Duration::from_secs(5 * 60);
-/// The first wait before trying again after the store failed. Each further failure doubles it.
 const STORE_RETRY_BASE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
@@ -43,15 +27,12 @@ pub enum SchedulerError {
     UnknownContinuation(ContinuationId),
     #[error("{0}")]
     Conflict(String),
-    /// The scheduler has stopped, as it does when the engine shuts down. The text is the one the
-    /// API answered when the scheduler reported its failures as the provider's.
     #[error("The Codex provider has stopped")]
     Stopped,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
 
-/// The provider's name as the plan texts spell it.
 fn provider_display_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Codex => "Codex",
@@ -59,7 +40,6 @@ fn provider_display_name(provider: Provider) -> &'static str {
     }
 }
 
-/// What the scheduler plans for a stop, from the account's latest usage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub waits_on: UsageWait,
@@ -67,9 +47,6 @@ pub struct Plan {
     pub state: ContinuationState,
 }
 
-/// Plans a continuation from the usage known at the stop. Automatic only when every spent
-/// window is a five-hour window whose reset is known and still ahead of `now`; anything else waits
-/// for the user, who may let Kratos resume at the reset.
 pub fn plan(provider: Provider, account: Option<&AccountUsage>, now: SystemTime) -> Plan {
     let spent = account.map(spent_windows).unwrap_or_default();
     let waits_on = UsageWait {
@@ -99,8 +76,6 @@ pub fn plan(provider: Provider, account: Option<&AccountUsage>, now: SystemTime)
     }
 }
 
-/// Why a stop waits for the user instead of resuming at its reset, or `None` when Kratos may
-/// resume on its own.
 fn why_the_user_decides(
     name: &str,
     spent: &[(String, UsageWindow)],
@@ -128,16 +103,10 @@ fn why_the_user_decides(
     {
         return Some("The wait is longer than the five-hour window".to_owned());
     }
-    // The provider refused the turn for a window it says already reset. A continuation now would
-    // meet the same refusal, and its stop would plan the same again, without end.
     (resets_at.instant() <= now)
         .then(|| format!("{name} refused the turn for a limit it says already reset"))
 }
 
-/// The reset to record on a continuation: the plan's own. A stop recovered without evidence of its
-/// window, when the plan found no spent window, waits for the user, who may let Kratos resume at
-/// the reset the pause itself recorded. A spent window that has no reset keeps none, so the
-/// user is not shown "did not say when the limit resets" beside a reset time.
 fn continuation_reset(
     planned: Option<Timestamp>,
     found_spent_window: bool,
@@ -150,7 +119,6 @@ fn continuation_reset(
     }
 }
 
-/// The reset the thread's pause recorded, when the pause is the usage-limit stop of `turn_id`.
 fn source_pause_reset(paused: Option<PauseReason>, turn_id: &TurnId) -> Option<Option<Timestamp>> {
     match paused {
         Some(PauseReason::UsageLimit {
@@ -161,8 +129,6 @@ fn source_pause_reset(paused: Option<PauseReason>, turn_id: &TurnId) -> Option<O
     }
 }
 
-/// Each bucket the account has spent, with the window that ran out: a reached bucket, or a window
-/// at 100 percent.
 fn spent_windows(account: &AccountUsage) -> Vec<(String, UsageWindow)> {
     account
         .buckets
@@ -177,7 +143,6 @@ fn spent_window(bucket: &UsageBucket) -> Option<UsageWindow> {
     let full_window = windows.into_iter().flatten().find(full);
     match (full_window, &bucket.reached) {
         (Some(window), _) => Some(window.clone()),
-        // Spent, though no window says which: the longer one is the safe guess for when to ask.
         (None, Some(_)) => bucket
             .secondary
             .clone()
@@ -191,8 +156,6 @@ fn spent_window(bucket: &UsageBucket) -> Option<UsageWindow> {
     }
 }
 
-/// Whether a fresh read lets the continuation go: the account may use its included quota, it is
-/// the account the continuation waited on, and none of the buckets it waited on is still spent.
 pub(crate) fn may_continue(waits_on: &UsageWait, account: Option<&AccountUsage>) -> Readiness {
     let Some(account) = account else {
         return Readiness::Unanswered;
@@ -219,7 +182,6 @@ pub(crate) fn may_continue(waits_on: &UsageWait, account: Option<&AccountUsage>)
 pub(crate) enum Readiness {
     Ready,
     StillSpent,
-    /// No answer, or an answer that says nothing about permission.
     Unanswered,
     AccountChanged,
 }
@@ -238,8 +200,6 @@ pub struct SchedulerHandle {
 }
 
 impl SchedulerHandle {
-    /// Checks the continuation's "continue when usage is back" box: Kratos resumes on its own once
-    /// a fresh read says usage is back, however long the wait.
     pub async fn schedule(
         &self,
         continuation_id: ContinuationId,
@@ -280,20 +240,15 @@ struct Scheduler {
     usage: UsageTracker,
     providers: Providers,
     clock: Arc<dyn Clock>,
-    /// The pending timer of each scheduled continuation the scheduler wakes. A continuation has at
-    /// most one, and its count of store failures lives and dies with it.
     armed_timers: HashMap<ContinuationId, ArmedTimer>,
     due: mpsc::UnboundedSender<ContinuationId>,
 }
 
 struct ArmedTimer {
     timer: AbortHandle,
-    /// Store failures in a row, which set how long the next retry waits.
     store_failures: u32,
 }
 
-/// Re-arms open continuations and recovers durable quota pauses missing their plans, then
-/// plans each stop its provider reports. Runs until every [`SchedulerHandle`] is dropped.
 pub async fn start(
     hub: Hub,
     store: StoreThread,
@@ -327,7 +282,6 @@ pub async fn start(
     }
     let (requests, mut incoming) = mpsc::channel(16);
     tokio::spawn(async move {
-        // Provider refreshes must not delay the HTTP listener becoming usable.
         for stop in unplanned_stops {
             if let Err(error) = scheduler.on_stop(stop).await {
                 eprintln!("cannot recover a usage continuation: {error}");
@@ -343,7 +297,6 @@ pub async fn start(
                 Some(id) = due_ids.recv() => scheduler.on_due(id).await,
                 request = incoming.recv() => match request {
                     Some(request) => scheduler.on_request(request).await,
-                    // The engine dropped every handle: it is shutting down.
                     None => return,
                 },
             }
@@ -352,9 +305,6 @@ pub async fn start(
     Ok(SchedulerHandle { requests })
 }
 
-/// The write that records a stop's plan, in the thread's records as they are now, and returns the
-/// continuation it added. Records nothing when the stop no longer pauses the thread, a turn runs,
-/// or the stop already has a plan.
 fn record_stop_plan(
     write: &mut ThreadWrite<'_>,
     stop: &LimitStop,
@@ -363,7 +313,6 @@ fn record_stop_plan(
     let thread = write.provider_thread()?;
     let source_reset = source_pause_reset(thread.lifecycle.pause_reason().cloned(), &stop.turn_id);
     let Some(source_reset) = source_reset else {
-        // The refresh may finish after the user changed the pause or turn.
         return Ok(None);
     };
     if thread.thread.provider != stop.provider || thread.lifecycle.running_turn().is_some() {
@@ -402,14 +351,12 @@ impl Scheduler {
         }
     }
 
-    /// Arms a fresh timer for a continuation just written, if it is scheduled, at its reset.
     fn arm_if_scheduled(&mut self, continuation: &Continuation) {
         if continuation.state == ContinuationState::Scheduled {
             self.arm(&continuation.id, continuation.resets_at.as_ref());
         }
     }
 
-    /// Stops the continuation's timer, if it has one, and returns the store failures it counted.
     fn disarm(&mut self, id: &ContinuationId) -> u32 {
         self.armed_timers
             .remove(id)
@@ -421,8 +368,6 @@ impl Scheduler {
     }
 
     async fn on_stop(&mut self, stop: LimitStop) -> Result<(), StoreError> {
-        // A fresh read, so the plan rests on what the provider says now. A failed read leaves the
-        // last known usage, which the plan treats as no evidence where it lacks any.
         let _ = self.refresh_usage(stop.provider, &stop.thread_id).await;
         let planned = plan(
             stop.provider,
@@ -449,8 +394,6 @@ impl Scheduler {
         Ok(())
     }
 
-    /// A scheduled continuation's time came: ask the provider, then send, wait again, or hand the
-    /// decision to the user.
     async fn on_due(&mut self, id: ContinuationId) {
         let store_failures = self.disarm(&id);
         let lookup = id.clone();
@@ -468,7 +411,6 @@ impl Scheduler {
             return;
         };
         if continuation.state != ContinuationState::Scheduled {
-            // Cancelled, sent, or back with the user since it was armed: the timer is obsolete.
             return;
         }
         if let Err(error) = self.resume_or_wait(&thread_id, &continuation).await {
@@ -476,9 +418,6 @@ impl Scheduler {
         }
     }
 
-    /// The timer is the only thing that wakes a scheduled continuation, so a failed store call
-    /// must arm it again or the thread never resumes. The wait doubles with each failure in a row,
-    /// up to the recheck wait.
     fn retry_after_store_failure(
         &mut self,
         id: &ContinuationId,
@@ -500,8 +439,6 @@ impl Scheduler {
         );
     }
 
-    /// Asks the provider for the account's usage, through a session of `thread_id` where the
-    /// provider needs one.
     async fn refresh_usage(
         &self,
         provider: Provider,
@@ -510,8 +447,6 @@ impl Scheduler {
         self.agent(provider)?.refresh_usage(thread_id).await
     }
 
-    /// The agent of `provider`. A provider that is not running says why, and that text goes to the
-    /// engine log with the check that found it missing.
     fn agent(&self, provider: Provider) -> Result<Agent<'_>, ProviderError> {
         self.providers
             .agent(provider)
@@ -537,7 +472,6 @@ impl Scheduler {
                     .await
             }
             Readiness::Unanswered => {
-                // A provider that is not running says why itself; one that is says nothing.
                 let why = match self.providers.agent(provider) {
                     Err(missing) => missing,
                     Ok(_) => format!(
@@ -571,7 +505,6 @@ impl Scheduler {
         match sent {
             Ok(Continued::Queued | Continued::NotOpen) => Ok(()),
             Ok(Continued::NeedsUser(why)) => self.hand_to_user(thread_id, continuation, &why).await,
-            // Nothing was queued, so trying again later reuses this continuation's id.
             Ok(Continued::NotYet(why)) => {
                 self.check_again_later(thread_id, continuation, &why);
                 Ok(())
@@ -596,8 +529,6 @@ impl Scheduler {
             .map(Timestamp::instant)
             .is_some_and(|reset| reset <= self.clock.now());
         if has_reset_passed {
-            // A timer armed at this reset would fire at once, so the read says nothing about when
-            // to ask again.
             let why = format!(
                 "{} still reports the limit spent after its reset time",
                 provider_display_name(continuation.waits_on.provider)
@@ -734,8 +665,6 @@ mod tests {
 
     #[test]
     fn the_pauses_reset_stands_in_only_when_the_plan_found_no_spent_window() {
-        // Catches the pause's reset copied next to a spent window that has none, where the user
-        // would read "did not say when the limit resets" beside a reset time.
         let planned = Some(Timestamp::try_from(SOON.to_owned()).unwrap());
         let pause = Some(Timestamp::try_from(LATER.to_owned()).unwrap());
 
@@ -750,8 +679,6 @@ mod tests {
 
     #[test]
     fn only_a_spent_five_hour_window_with_a_reset_resumes_on_its_own() {
-        // Catches the rule broken either way: a weekly stop resumed without the user, or a five-hour
-        // stop left waiting on them.
         let five_hours = account(
             Allowance::Blocked,
             vec![bucket(
@@ -809,8 +736,6 @@ mod tests {
 
     #[test]
     fn a_five_hour_stop_whose_reset_already_passed_waits_for_the_user() {
-        // Catches a continuation sent at once for a limit the provider says already reset: it
-        // meets the same refusal, and each stop plans another, without end.
         let five_hours = account(
             Allowance::Blocked,
             vec![bucket("codex", Some(window(300, 100, SOON)), None)],
@@ -836,8 +761,6 @@ mod tests {
 
     #[test]
     fn the_latest_reset_of_the_spent_windows_wins_by_time_not_by_text() {
-        // Catches resets compared as text, where the shorter form without milliseconds sorts after
-        // a later instant written with them.
         let earlier = "2030-01-01T05:00:00Z";
         let later = "2030-01-01T05:00:00.500Z";
         let two_spent = account(
@@ -857,8 +780,6 @@ mod tests {
 
     #[test]
     fn a_continuation_goes_only_on_an_allowed_read_with_every_waited_bucket_back() {
-        // Catches permission read from a reset time or a percentage, a second bucket still spent
-        // being ignored, and a read of another account counting.
         let waits_on = UsageWait {
             provider: Provider::Codex,
             account: Some("acct".into()),

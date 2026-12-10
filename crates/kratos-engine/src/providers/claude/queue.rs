@@ -1,7 +1,3 @@
-//! A thread's queue of messages: sending, removing, retrying, and discarding them, resuming a
-//! paused queue, and settling an uncertain message from Claude's own transcript. What
-//! holds or pauses the queue is written inside the write of the step that needs it.
-
 use std::path::Path;
 
 use kratos_claude_client::{DeliveredMessages, transcript_path};
@@ -91,7 +87,6 @@ impl Actor {
             .map_err(ProviderError::Conflict)
     }
 
-    /// Queues the continuation's message and lets the queue run. See [`continuation_write`].
     pub(super) async fn continue_thread(
         &mut self,
         thread_id: &ThreadId,
@@ -103,7 +98,6 @@ impl Actor {
             .await
     }
 
-    /// Lets a paused queue run again, which also lets a CLI that kept failing start once more.
     pub(super) async fn resume(&mut self, thread_id: &ThreadId) -> Result<(), ProviderError> {
         self.refuse_if_parked()?;
         self.load(thread_id).await?;
@@ -115,8 +109,6 @@ impl Actor {
         Ok(())
     }
 
-    /// Settles an uncertain message from Claude's transcript, which is complete once the thread
-    /// is idle.
     pub(super) async fn discard(
         &mut self,
         thread_id: ThreadId,
@@ -165,8 +157,6 @@ impl Actor {
         Ok(self.transcript_of(thread_id))
     }
 
-    /// Where Claude keeps the thread's history. The file may not exist: Claude writes it when it
-    /// takes the first message.
     pub(super) fn transcript_of(&self, thread_id: &ThreadId) -> Option<std::path::PathBuf> {
         let thread = self.threads.get(thread_id)?;
         let id = thread.session_id;
@@ -177,8 +167,6 @@ impl Actor {
         ))
     }
 
-    /// Records the transcript's verdict on a discarded message: accepted when Claude's history
-    /// holds it, cancelled when it does not. Never sends it again.
     pub(super) async fn finish_discard(
         &mut self,
         thread_id: ThreadId,
@@ -214,7 +202,6 @@ impl Actor {
             .contains(&wire::native_id(&message_id).to_string());
         let settled = self
             .write(&thread_id, move |write| {
-                // Discarding prevents a replay; it cannot undo work Claude may have done.
                 let status = if found {
                     MessageStatus::Accepted {
                         turn_id: wire::turn_of(&message_id),
@@ -243,7 +230,6 @@ impl Actor {
             .ok_or_else(|| ProviderError::UnknownMessage(message_id.clone()))
     }
 
-    /// Pauses waiting work while keeping any existing pause.
     pub(super) async fn pause_unavailable_if_waiting(
         &mut self,
         thread_id: &ThreadId,

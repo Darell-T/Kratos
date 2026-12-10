@@ -27,9 +27,6 @@ fn turn_benchmark_observes_200_completed_turns_across_eight_threads() {
 
 #[test]
 fn the_events_route_returns_a_thread_s_log_after_a_seq() {
-    // Catches a client that can read a thread's history only over the socket, which the MCP tools
-    // cannot keep open, a page that ignores `after`, and details whose `lastSeq` leaves a gap or an
-    // overlap with the events that follow them.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let client = engine.client();
@@ -63,9 +60,6 @@ fn the_events_route_returns_a_thread_s_log_after_a_seq() {
 
 #[test]
 fn two_clients_changing_a_thread_50_times_each_see_100_contiguous_events() {
-    // Catches a seq race between concurrent appends, which would repeat or skip a number, and a
-    // follower that drops events under load (lane 10). The events are settings changes because a
-    // thread queues at most ten messages.
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let thread = engine.create_thread();
@@ -121,16 +115,8 @@ fn two_clients_changing_a_thread_50_times_each_see_100_contiguous_events() {
 
 #[test]
 fn a_stalled_subscriber_delays_neither_posts_nor_other_subscribers_and_catches_up() {
-    // Catches an appender that waits on a socket, head-of-line blocking between subscribers, and
-    // events lost or repeated after a stalled client reads again. 32 MiB is far more than the
-    // socket buffers between the engine and a client that has stopped reading. The events are
-    // settings changes with a large model name, because a thread queues at most ten messages.
     const MESSAGES: u64 = 64;
     const FILLER_BYTES: usize = 512 * 1024;
-    // An appender that waited on the stalled socket would hang once the socket buffers fill, and
-    // a post would fail on the client's 30 s timeout. So this limit only has to catch a slow
-    // wait, and it sits far above the time 32 MiB of synced commits takes on a slow disk, which
-    // was over 10 s on GitHub's Windows runner.
     const POSTING_LIMIT: Duration = Duration::from_secs(60);
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
@@ -163,8 +149,6 @@ fn a_stalled_subscriber_delays_neither_posts_nor_other_subscribers_and_catches_u
 
 #[test]
 fn a_client_resumes_after_its_last_seq_across_an_engine_restart() {
-    // Catches events lost across a restart, numbering that restarts after reopening, a follower
-    // that cannot reconnect, and a lock left behind by a killed engine (lanes 3 and 4).
     let home = tempfile::tempdir().unwrap();
     let engine = RunningEngine::start(home.path());
     let thread = engine.create_thread();

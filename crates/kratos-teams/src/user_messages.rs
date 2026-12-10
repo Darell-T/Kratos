@@ -1,19 +1,9 @@
-//! Messages from the user to a member. The user can message any member at any time, and a
-//! message never replaces the step that is running.
-//!
-//! The engine records the message with its target member and a delivery id before it tries to
-//! deliver it, and then records what it did. Either the message reached the member's running turn,
-//! or it is kept for the member's next message. A step cannot complete while one of its member's
-//! messages has no recorded fate. A message that missed the running turn goes out with the member's
-//! next message once, and a lost turn does not count as received, so the message goes again.
-
 use crate::facts::{DeliveryId, Disposition, FactSeq};
 use crate::fold::Rejection;
 use crate::members::MemberId;
 use crate::view::{Direction, DirectionStatus, Phase, Run, TaskView, Turn};
 
 impl TaskView {
-    /// Records the message as `Received`. It does not touch the phase.
     pub(crate) fn on_user_message(
         mut self: Box<Self>,
         seq: FactSeq,
@@ -81,7 +71,6 @@ impl TaskView {
         })
     }
 
-    /// A turn that ended with a report received what was steered into it and what rode its message.
     pub(crate) fn deliver_to(&mut self, turn: &Turn) {
         for direction in self
             .directions
@@ -99,7 +88,6 @@ impl TaskView {
         }
     }
 
-    /// A lost turn does not count as received, so what was steered into it goes again.
     pub(crate) fn requeue_steered(&mut self, member: &MemberId) {
         for direction in self.directions.iter_mut().filter(|d| d.member == *member) {
             if direction.status == DirectionStatus::Steered {
@@ -108,8 +96,6 @@ impl TaskView {
         }
     }
 
-    /// The messages queued for the turn's member before its message became due. They are sent with
-    /// it.
     fn carried_by(&self, turn: &Turn) -> Vec<Direction> {
         self.directions
             .iter()

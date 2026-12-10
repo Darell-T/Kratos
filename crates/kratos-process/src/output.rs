@@ -2,21 +2,13 @@ use std::io;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
-/// One line a child wrote, without its newline.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Line {
     Data(Vec<u8>),
-    /// A line longer than the budget, read and dropped. It holds the line's length in bytes.
     Oversized(usize),
-    /// The output ended.
     Eof,
 }
 
-/// Reads the next line, keeping at most `max_line_bytes` of it. A longer line is consumed to its
-/// end and reported as [`Line::Oversized`], so the line after it reads normally.
-///
-/// # Errors
-/// Returns the reader's error.
 pub async fn read_line(
     reader: &mut (impl AsyncBufRead + Unpin),
     max_line_bytes: usize,

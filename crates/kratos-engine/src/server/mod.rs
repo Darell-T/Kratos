@@ -45,22 +45,15 @@ use crate::worktrees::{PlaceError, Worktrees};
 
 pub use auth::ClientToken;
 
-/// The largest request body a route reads. One byte more answers 413.
 pub(crate) const MAX_BODY_BYTES: usize = 1024 * 1024;
-/// The largest message a client may send on the socket. One byte more closes that socket.
 pub(crate) const MAX_SOCKET_MESSAGE_BYTES: usize = 64 * 1024;
-/// Time for in-flight HTTP requests to finish after shutdown. A stalled upload cannot hold the
-/// process open beyond this drain period.
 const HTTP_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct ServerState {
     pub store: StoreThread,
     pub hub: Hub,
-    /// Each provider, or why it cannot run, such as no Codex installed.
     pub providers: Providers,
-    /// The usage scheduler, which serves every provider that runs. `None` where no provider runs,
-    /// and where a test drives a provider without one.
     pub scheduler: Option<SchedulerHandle>,
     pub usage: UsageTracker,
     pub token: ClientToken,
@@ -84,9 +77,6 @@ fn path<T>(path: Result<Path<T>, PathRejection>) -> Result<T, ApiError> {
         .map_err(|_| ApiError::bad_request("Malformed URL path"))
 }
 
-/// Serves the API on `listener` until `shutdown` completes, then stops accepting and lets the HTTP
-/// requests in flight finish within the server's shutdown timeout. The caller drops the runtime
-/// after this returns, cancelling remaining requests and sockets before the store closes.
 pub async fn serve(
     listener: TcpListener,
     state: ServerState,
@@ -109,8 +99,6 @@ pub async fn serve(
     }
 }
 
-/// Anything but the routes below, including a known path with another method, answers 404
-/// `{"error":"Not found"}`.
 fn router(state: ServerState) -> Router {
     let token = state.token.clone();
     let routes = agent_routes()
@@ -118,8 +106,6 @@ fn router(state: ServerState) -> Router {
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .with_state(state);
-    // An outer service rewrites the URI before the inner router selects a route. Router::layer
-    // on the inner router would run only after that selection.
     Router::new()
         .fallback_service(routes)
         .layer(middleware::from_fn_with_state(
@@ -127,12 +113,9 @@ fn router(state: ServerState) -> Router {
             auth::require_client_token,
         ))
         .layer(middleware::from_fn(normalize_http_api_path))
-        // Added last, so the Host and Origin checks run before normalization and every route.
         .layer(middleware::from_fn(local_only::refuse_other_hosts))
 }
 
-/// TypeScript HTTP routes ignore empty segments after checking the `/api/` prefix. Its socket
-/// upgrade handler requires exactly `/api/events`, so that endpoint keeps its original spelling.
 async fn normalize_http_api_path(mut request: Request, next: Next) -> Response {
     let path = request.uri().path();
     if path.starts_with("/api/") && (path.ends_with('/') || path.contains("//")) {
@@ -161,9 +144,6 @@ async fn normalize_http_api_path(mut request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// The routes Kratos's tools call for a thread's agent, and the only ones a request naming a
-/// thread reaches. Opening a route to agents means moving it here, and its handler must then apply
-/// `RequestActor`'s rules. The reads need none, since an agent may read every thread.
 fn agent_routes() -> Router<ServerState> {
     Router::new()
         .route(WORKSPACES, get(workspaces::list_workspaces))
@@ -179,9 +159,6 @@ fn agent_routes() -> Router<ServerState> {
         .route(QUESTION, post(agents::answer))
 }
 
-/// Every other route. `router` refuses a request naming a thread on all of them, so a new route
-/// stays closed to agents until it moves to [`agent_routes`].
-/// The MCP wait tool subscribes to its target thread through the authenticated user event socket.
 fn user_routes() -> Router<ServerState> {
     Router::new()
         .route(HEALTH, get(health))
@@ -251,7 +228,6 @@ impl ApiError {
         }
     }
 
-    /// The agent cannot serve the request now, for example because Codex is not installed.
     pub(crate) fn unavailable(message: String) -> ApiError {
         ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
@@ -273,8 +249,6 @@ impl ApiError {
         }
     }
 
-    /// Logs `error` to stderr and answers 500 "Internal server error", so internals never reach a
-    /// client.
     pub(crate) fn internal(error: &dyn std::error::Error) -> ApiError {
         eprintln!("internal error: {error}");
         ApiError {
@@ -299,8 +273,6 @@ impl From<StoreError> for ApiError {
 }
 
 impl From<PlaceError> for ApiError {
-    /// A place the git state rules out answers 400, git failing answers 500, and both say what
-    /// happened in plain words.
     fn from(error: PlaceError) -> ApiError {
         match error {
             PlaceError::Store(error) => error.into(),
@@ -362,7 +334,6 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// `body` as JSON with `Content-Type: application/json; charset=utf-8`.
 pub(crate) fn json_reply<T: Serialize>(status: StatusCode, body: &T) -> Response {
     let json = serde_json::to_vec(body).expect("wire types serialize");
     (
@@ -385,8 +356,6 @@ mod tests {
 
     #[test]
     fn a_store_refusal_answers_the_status_of_what_the_caller_got_wrong() {
-        // Catches a caller's unknown id or forbidden queue move answering 500 as if the store had
-        // failed.
         let message_id = MessageId::new("message".to_owned());
         let unknown = [
             StoreError::UnknownMessage {

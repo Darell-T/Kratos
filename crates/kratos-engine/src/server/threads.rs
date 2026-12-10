@@ -1,6 +1,3 @@
-//! The thread records: the list, a new thread, a thread's details, and its event pages. The routes
-//! that drive a thread's agent are in `agents`.
-
 use std::path::Path as FilePath;
 
 use axum::body::Body;
@@ -19,8 +16,6 @@ use super::json::read_json;
 use super::{ApiError, ServerState, ThreadPath, json_reply, path};
 use crate::hub::PAGE_BYTES;
 
-/// `GET /api/threads?workspaceId=…`: 200 with the workspace's threads. A missing or empty
-/// `workspaceId` answers 400, an unknown workspace 404.
 pub(super) async fn list_threads(
     State(state): State<ServerState>,
     query: Result<Query<ListThreads>, QueryRejection>,
@@ -34,9 +29,6 @@ pub(super) async fn list_threads(
     Ok(json_reply(StatusCode::OK, &threads))
 }
 
-/// `POST /api/threads`: 201 with the thread. Body (413 or 400), then the acting thread's access
-/// (400 or 403), then the settings the thread's provider supports (400), then the workspace (404),
-/// then the place, which git checks and may make (400 or 500), then the insert.
 pub(super) async fn create_thread(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -55,8 +47,6 @@ pub(super) async fn create_thread(
         agent.check_settings(settings.clone()).await?;
     }
     let place = prepare_place(&state, &request, creation).await?;
-    // A worktree made for a thread whose insert then fails stays reserved, and the next start's
-    // sweep removes it.
     let thread = state
         .store
         .call(move |store| store.create_thread(&request, &place))
@@ -64,7 +54,6 @@ pub(super) async fn create_thread(
     Ok(json_reply(StatusCode::CREATED, &thread))
 }
 
-/// The request's place, checked against git in its workspace's folder, and made when it is new.
 async fn prepare_place(
     state: &ServerState,
     request: &CreateThread,
@@ -84,10 +73,6 @@ async fn prepare_place(
         .await?)
 }
 
-/// `POST /api/threads/{id}/archive`: 200 with what happened to the thread's folder, once the
-/// thread is archived and its process has exited. 409 while the thread runs anything, a turn or a
-/// background command, or anything waits in it. Archiving an archived thread tries its
-/// worktree's removal again.
 pub(super) async fn archive_thread(
     State(state): State<ServerState>,
     id: ThreadPath,
@@ -100,13 +85,10 @@ pub(super) async fn archive_thread(
         .store
         .call(move |store| store.provider_thread(&lookup))
         .await?;
-    // A provider that cannot run has no process, so nothing of the thread's runs. Nor does an
-    // archived thread's, whose process was ended.
     let agent = state.providers.agent(stored.thread.provider).ok();
     if let Some(agent) = &agent {
         agent.refuse_while_running(thread_id.clone()).await?;
     }
-    // A background command starts only in a turn, which this write refuses.
     let thread = state
         .hub
         .write(thread_id.clone(), |write| write.archive())
@@ -122,8 +104,6 @@ pub(super) async fn archive_thread(
     Ok(json_reply(StatusCode::OK, &ArchivedThread { cleanup }))
 }
 
-/// `GET /api/threads/{id}`: 200 with the thread, its settings, its queue, and what waits on the
-/// user.
 pub(super) async fn thread_details(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -160,9 +140,6 @@ pub(super) async fn details(
     Ok(json_reply(StatusCode::OK, &details))
 }
 
-/// `GET /api/threads/{id}/events?after=…`: 200 with up to a page of the thread's events after
-/// `after`, oldest first. An empty page means the client has them all. An unknown thread answers
-/// 404.
 pub(super) async fn thread_events(
     State(state): State<ServerState>,
     id: ThreadPath,

@@ -1,12 +1,3 @@
-//! The one thing that must happen next.
-//!
-//! `next_step` is a pure function of the view. It does not know whether the engine has already
-//! started the step it names. It says that this message must have been delivered and its result
-//! recorded, and the engine makes that so exactly once by deduplicating on the message id. Asking
-//! twice, after a restart or after a user message, gives the same answer until a result is folded.
-//! That is why a user message can arrive in the middle of a step without replacing the active
-//! execution.
-
 use serde::Serialize;
 
 use crate::facts::{Outcome, ProbePolicy, Sha, StepId};
@@ -19,66 +10,35 @@ use crate::view::{
     Activity, AfterCommit, Finding, Hold, PassKind, Phase, ReviewJob, Run, Stop, TaskView, Turn,
 };
 
-/// What the engine does next. The engine handles each variant and nothing else.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Step {
-    /// Create the worktree, the branch, and the sessions. The result is `Prepared`.
     Prepare,
-    /// Deliver `run.message` to `run.member` and record how the turn ends. The result is
-    /// `TurnEnded`.
     Run { run: Box<Run> },
-    /// Commit the worktree under the user's identity. The result is `Committed`.
     Commit { commit: CommitStep },
-    /// Check a review's findings. The result is `EvidenceChecked`.
     Check { check: Box<CheckStep> },
-    /// Validate and apply the pending role change, release the old roles' processes and worktree
-    /// access, and record the new bindings together. The result is `RolesReassigned` or
-    /// `RoleChangeRejected`.
     ApplyRoles { from: Bindings, to: Bindings },
-    /// Try to move the stopped role to another account, because the user approved it. The
-    /// result is `AccountHandoff`.
     HandOffAccount { step: StepId, member: MemberId },
-    /// Hand the stopped step to the usage scheduler, the only owner of automatic continuation.
-    /// Asking twice is safe. The scheduler keys the request by the step and the stopped message, so
-    /// asking again after a restart returns the same continuation. The result is
-    /// `ContinuationScheduled` or `ContinuationDeclined`.
     HandToScheduler { step: StepId, stop: Stop },
-    /// Stop everything for the task, remove its worktrees, and keep the branch. The result is
-    /// `Cleaned`.
     Cleanup { outcome: Outcome },
-    /// Nothing to do until a fact arrives.
     Wait { on: Wait },
 }
 
-/// What a waiting task is waiting for. The view has the details.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Wait {
-    /// A decision from the user. `decisions::allowed_decisions` lists them.
     User,
-    /// The scheduled continuation's turn, whose result arrives as an ordinary `TurnEnded`.
     Engine { step: StepId },
-    /// The task is closed.
     Done,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CommitStep {
     pub step: StepId,
-    /// Counts from 1 over the task's lifetime.
     pub round: u32,
-    /// The commit to `git reset --soft` to before committing. That is the previous round's commit,
-    /// or the base. It folds any commits the implementer made itself into this one.
     pub since: Sha,
-    /// What the standard review of this commit will diff against. Measure the change from there,
-    /// for `Committed::size`.
     pub review_base: Sha,
-    /// From `naming::commit_subject`: the task's first line and the round, with no agent text, so
-    /// that no trailer can appear.
     pub subject: String,
-    /// Probes the implementer says it added. The engine runs each before and after the fix and
-    /// answers in `Committed::probe_runs`.
     pub added_probes: Vec<AddedProbe>,
     pub constraints: Option<ProbeConstraints>,
 }
@@ -86,7 +46,6 @@ pub struct CommitStep {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Scan {
     pub triggers: Vec<Trigger>,
-    /// Scan the whole task diff: `git diff base commit`, made with `GIT_DIFF_ARGS`.
     pub base: Sha,
 }
 
@@ -100,21 +59,13 @@ pub struct Candidate {
 pub struct CheckStep {
     pub step: StepId,
     pub commit: Sha,
-    /// The commit the lines of a finding must fall inside the diff of, which is the one the
-    /// reviewer diffed against. `None` in the first standard review and in the other passes, where
-    /// every confirmed finding counts as inside.
     pub ranges_base: Option<Sha>,
     pub candidates: Vec<Candidate>,
-    /// Open bugs whose commands Kratos reruns on `commit`. The exit code decides if they are fixed.
     pub recheck: Vec<Candidate>,
-    /// `Some` only after a standard review, when the Team runs the security pass, the project has
-    /// triggers, and the pass has not run.
     pub scan: Option<Scan>,
-    /// Texts a requirement quote may come from.
     pub sources: Vec<String>,
 }
 
-/// The one step the task needs next. Each phase has exactly one answer.
 pub fn next_step(view: &TaskView) -> Step {
     match &view.phase {
         Phase::Active { activity } => active_step(view, activity),
@@ -137,8 +88,6 @@ fn active_step(view: &TaskView, activity: &Activity) -> Step {
     }
 }
 
-/// A turn is ready to run unless the engine owns its next move after a usage-limit stop. The rules
-/// never send a stopped message again.
 fn turn_step(view: &TaskView, turn: &Turn, hold: Option<&Hold>) -> Step {
     match hold {
         None => Step::Run {

@@ -1,6 +1,3 @@
-//! What Codex reports during a turn: the log keeps finished items, errors, and how the turn ended,
-//! and live watchers get the reply as it is written.
-
 use std::time::Duration;
 
 use kratos_protocol::{AgentItem, LiveUpdate, ReplySoFar, ThreadEventBody, TurnChanges};
@@ -38,8 +35,6 @@ fn patch_item(id: &str, path: &str) -> Value {
 
 #[tokio::test]
 async fn reply_text_streams_live_and_a_late_watcher_gets_it_whole() {
-    // Catches deltas written to the log, which must keep them out, and a watcher who opens the
-    // thread mid-reply seeing only the text written after they arrived.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     let (_, mut early) = harness.hub.watch_live(&harness.thread_id);
@@ -82,8 +77,6 @@ async fn reply_text_streams_live_and_a_late_watcher_gets_it_whole() {
 
 #[tokio::test]
 async fn finished_items_are_logged_and_the_turn_reports_what_it_changed() {
-    // Catches a turn end that loses the files it edited, or that reports an edit as checked when
-    // no command ran after it.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
 
@@ -132,7 +125,6 @@ async fn finished_items_are_logged_and_the_turn_reports_what_it_changed() {
 
 #[tokio::test]
 async fn a_provider_error_is_logged_against_its_turn() {
-    // Catches Codex's own retries and failures hidden from the user.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
 
@@ -155,7 +147,6 @@ async fn a_provider_error_is_logged_against_its_turn() {
 
 #[tokio::test]
 async fn context_use_reaches_watchers_live_and_the_log_at_the_turn_s_end() {
-    // Catches context figures lost at the turn's end, which the context limit setting needs.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     let (_, mut updates) = harness.hub.watch_live(&harness.thread_id);
@@ -186,8 +177,6 @@ async fn context_use_reaches_watchers_live_and_the_log_at_the_turn_s_end() {
 
 #[tokio::test]
 async fn a_completion_repeated_for_a_finished_turn_changes_nothing() {
-    // Catches a duplicate completion ending the next turn, which would start a third message while
-    // the second still runs.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     harness.complete(THREAD, "turn-1", "completed").await;

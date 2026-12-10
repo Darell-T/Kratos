@@ -13,31 +13,24 @@ use crate::columns::{
 use crate::worktrees::{NewPlace, attach, place_from_row};
 use crate::{Store, StoreError, ThreadWrite};
 
-/// What a provider needs to run a thread's turns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderThread {
     pub thread: Thread,
-    /// The folder the agent works in: its worktree's, or else its project folder.
     pub folder: String,
     pub place: Place,
     pub lifecycle: ThreadLifecycle,
     pub settings: ThreadSettings,
-    /// The provider's id for the thread, once a provider session has started one.
     pub native_id: Option<String>,
 }
 
-/// Whether a thread still takes work. An archived thread never runs a turn or holds a pause.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThreadLifecycle {
     Active(ActiveThreadState),
     Archived { archived_at: Timestamp },
 }
 
-/// What an active thread's queue waits on. A turn may run while the queue is paused, for example
-/// when Codex may not have taken a steer into it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActiveThreadState {
-    /// The turn the log shows running, which no process may be running any more.
     pub running_turn: Option<TurnId>,
     pub pause_reason: Option<PauseReason>,
 }
@@ -70,9 +63,6 @@ impl ThreadLifecycle {
 }
 
 impl Store {
-    /// Records a thread in `place` with a new UUID, `created_at = updated_at = now`, and the
-    /// request's settings or the defaults. The engine resolved `request.place` into `place`.
-    /// `Err(UnknownWorkspace)` when the workspace does not exist; nothing is written then.
     pub fn create_thread(
         &mut self,
         request: &CreateThread,
@@ -92,7 +82,6 @@ impl Store {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let worktree_id = attach(&transaction, place)?;
-        // One statement, so the workspace cannot go missing between the check and the insert.
         let inserted = transaction.execute(
             "INSERT INTO threads (id, workspace_id, title, provider, created_at, updated_at, model,
                permission, plan_mode, context_limit_tokens, report_format, worktree_id)
@@ -120,8 +109,6 @@ impl Store {
         Ok(thread)
     }
 
-    /// The workspace's threads, oldest first (by `created_at`, then insertion order).
-    /// `Err(UnknownWorkspace)` when the workspace does not exist.
     pub fn list_threads(&self, workspace_id: &WorkspaceId) -> Result<Vec<Thread>, StoreError> {
         let workspace_exists: bool = self.connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = ?1)",
@@ -139,13 +126,10 @@ impl Store {
         Ok(threads.collect::<Result<_, _>>()?)
     }
 
-    /// The thread, its settings, and what its provider needs. `Err(UnknownThread)` when no thread
-    /// has this id.
     pub fn provider_thread(&self, thread_id: &ThreadId) -> Result<ProviderThread, StoreError> {
         provider_thread(&self.connection, thread_id)
     }
 
-    /// The thread, its settings, and what its next turn waits on.
     pub fn thread_details(&self, thread_id: &ThreadId) -> Result<ThreadDetails, StoreError> {
         let thread = self.provider_thread(thread_id)?;
         Ok(ThreadDetails {
@@ -163,8 +147,6 @@ impl Store {
         })
     }
 
-    /// Every thread whose log shows a turn running, with that turn. After a restart no process
-    /// runs any of them.
     pub fn threads_with_running_turns(&self) -> Result<Vec<(ThreadId, TurnId)>, StoreError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, running_turn FROM threads WHERE running_turn IS NOT NULL ORDER BY rowid",
@@ -175,8 +157,6 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The folders threads that are not archived work in: a worktree's path, or the project
-    /// folder as the user gave it.
     pub fn folders_in_use(&self) -> Result<Vec<String>, StoreError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT DISTINCT COALESCE(worktrees.path, workspaces.path)
@@ -188,8 +168,6 @@ impl Store {
         Ok(folders.collect::<Result<_, _>>()?)
     }
 
-    /// The folders of threads currently running a turn or submitting a message, archived or not.
-    /// Codex records a turn only once it took the message, and its agent may act on it before then.
     pub fn busy_folders(&self) -> Result<Vec<String>, StoreError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT DISTINCT COALESCE(worktrees.path, workspaces.path)
@@ -206,13 +184,10 @@ impl Store {
 }
 
 impl ThreadWrite<'_> {
-    /// The thread as this write sees it.
     pub fn provider_thread(&self) -> Result<ProviderThread, StoreError> {
         provider_thread(&self.transaction, self.thread_id())
     }
 
-    /// The thread's running turn and pause. `Err(ThreadArchived)` for an archived thread, which
-    /// takes no more work.
     pub(crate) fn require_active_thread(&self) -> Result<ActiveThreadState, StoreError> {
         let lifecycle = self.transaction.query_row(
             "SELECT archived_at, paused, running_turn FROM threads WHERE id = ?1",
@@ -227,7 +202,6 @@ impl ThreadWrite<'_> {
         }
     }
 
-    /// Replaces the thread's settings, which apply from its next turn.
     pub fn set_settings(&mut self, settings: ThreadSettings) -> Result<(), StoreError> {
         self.require_active_thread()?;
         self.transaction.execute(
@@ -247,9 +221,6 @@ impl ThreadWrite<'_> {
         Ok(())
     }
 
-    /// Pauses the thread's queue for `reason`. Returns false, and records nothing, when it is
-    /// already paused for the same reason. An open continuation of another stop is cancelled or
-    /// handed to the user in this write (see [`ThreadWrite::move_open_continuation_for_new_pause`]).
     pub fn pause(&mut self, reason: PauseReason) -> Result<bool, StoreError> {
         if self.require_active_thread()?.pause_reason.as_ref() == Some(&reason) {
             return Ok(false);
@@ -265,9 +236,6 @@ impl ThreadWrite<'_> {
         Ok(true)
     }
 
-    /// Lets the thread's queue run again. Returns false, and records nothing, when it was not
-    /// paused. An open continuation goes to the user in this write, because nothing pauses the
-    /// thread at its stop any more.
     pub fn resume(&mut self) -> Result<bool, StoreError> {
         if self.require_active_thread()?.pause_reason.is_none() {
             return Ok(false);
@@ -281,9 +249,6 @@ impl ThreadWrite<'_> {
         Ok(true)
     }
 
-    /// Archives the thread, clears its pause, and cancels its open continuation, so nothing starts
-    /// in it again, and returns it as archived. Refused while a turn runs or anything waits: a
-    /// message, an approval, or a question. Archiving an archived thread changes nothing.
     pub fn archive(&mut self) -> Result<ProviderThread, StoreError> {
         let thread = self.provider_thread()?;
         let ThreadLifecycle::Active(active) = &thread.lifecycle else {
@@ -331,9 +296,6 @@ impl ThreadWrite<'_> {
         )?)
     }
 
-    /// Records that `turn_id` started. It stays the thread's running turn until
-    /// [`ThreadWrite::complete_turn`]. `Err(TurnAlreadyRunning)`, writing nothing, while another
-    /// turn runs.
     pub fn start_turn(&mut self, turn_id: TurnId, origin: TurnOrigin) -> Result<(), StoreError> {
         if let Some(running_turn) = self.require_active_thread()?.running_turn {
             return Err(StoreError::TurnAlreadyRunning {
@@ -349,8 +311,6 @@ impl ThreadWrite<'_> {
         Ok(())
     }
 
-    /// Records how `turn_id` ended and clears the running turn. `Err(TurnNotRunning)`, writing
-    /// nothing, when `turn_id` is not the thread's running turn.
     pub fn complete_turn(
         &mut self,
         turn_id: TurnId,
@@ -378,8 +338,6 @@ impl ThreadWrite<'_> {
         Ok(())
     }
 
-    /// Records that a provider session now serves the thread under the provider's own id, and the
-    /// plan that pays for it.
     pub fn begin_provider_session(
         &mut self,
         provider: Provider,
@@ -447,8 +405,6 @@ fn provider_thread_from_row(row: &Row<'_>) -> rusqlite::Result<ProviderThread> {
     })
 }
 
-/// A row that breaks the archived-thread invariant, which migration 9's triggers keep out, fails
-/// the read rather than load as an archived thread with work in it.
 fn lifecycle_from_row(
     row: &Row<'_>,
     archived_at_index: usize,
@@ -473,13 +429,6 @@ fn lifecycle_from_row(
     }
 }
 
-/// Columns 7 to 10, `model, permission, plan_mode, context_limit_tokens`, and 14, `report_format`.
-///
-/// A stored blank model loads as unset, which runs the provider's default, so a thread written
-/// before every provider's settings were checked stays readable. A stored limit that
-/// `ContextLimit` refuses is a row this build cannot read, and reading fails. The column's `CHECK`
-/// and its integer type keep every stored limit inside the range, so this is a guard for a
-/// database written by something else.
 fn settings_from_row(row: &Row<'_>) -> rusqlite::Result<ThreadSettings> {
     let permission: String = row.get(8)?;
     Ok(ThreadSettings {
@@ -511,7 +460,6 @@ fn settings_from_row(row: &Row<'_>) -> rusqlite::Result<ThreadSettings> {
     })
 }
 
-/// The stored text of the settings' report format.
 fn report_format_text(settings: &ThreadSettings) -> Option<String> {
     settings
         .report_format
@@ -519,7 +467,6 @@ fn report_format_text(settings: &ThreadSettings) -> Option<String> {
         .map(|format| serde_json::to_string(format).expect("a JSON object always serializes"))
 }
 
-/// A row whose first six columns are `id, workspace_id, title, provider, created_at, updated_at`.
 fn thread_from_row(row: &Row<'_>) -> rusqlite::Result<Thread> {
     let provider: String = row.get(3)?;
     Ok(Thread {

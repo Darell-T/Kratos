@@ -38,8 +38,6 @@ enum Rule {
     Planning,
     Web,
     Command(Shell),
-    /// Loads instructions or tool schemas and needs no permission: `ToolSearch`, which the CLI
-    /// uses to load deferred tools such as `ExitPlanMode`, and `Skill`.
     Free,
     Unchecked,
 }
@@ -145,7 +143,6 @@ fn glob_prefix(pattern: &str) -> Option<&str> {
         .find(['*', '?', '[', '{', '('])
         .unwrap_or(pattern.len());
     let dynamic = &pattern[end..];
-    // A dynamic glob must not choose another root or climb out of its checked scope.
     let escapes = [
         "..", ":", "~", "{/", "{\\", ",/", ",\\", "(/", "(\\", "|/", "|\\",
     ];
@@ -161,8 +158,6 @@ fn local_read_action(tool: &CanUseTool, folder: &str, protected: &ProtectedFolde
         let Some(prefix) = tool.input["pattern"].as_str().and_then(glob_prefix) else {
             return Action::Invalid;
         };
-        // The CLI may or may not expand the pattern, so a protected reading of either counts, and
-        // a reading Kratos cannot name, such as a drive-relative one, makes the search invalid.
         let joined = scope.join(prefix);
         let Some(expanded) = paths::expand(prefix, &scope, protected.home()) else {
             return Action::Invalid;
@@ -340,8 +335,6 @@ pub(super) fn shown(control: &IncomingControl, folder: &str) -> ApprovalRequest 
     })
 }
 
-/// The most of a tool's input an approval shows. A `Write` asks with the whole file it writes,
-/// and every approval is stored and sent to each client, so the text is cut and says so.
 const APPROVAL_TEXT_BYTES: usize = 16 * 1024;
 
 fn approval_text(text: &str) -> String {

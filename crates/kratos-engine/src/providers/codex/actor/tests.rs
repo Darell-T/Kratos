@@ -1,5 +1,3 @@
-//! Controlled delivery of real fake-Codex replies across process exit and replacement.
-
 #![expect(
     clippy::unreachable,
     reason = "test code may stop with unreachable! on a variant it already ruled out"
@@ -158,7 +156,6 @@ impl Harness {
         }
     }
 
-    /// Applies what the thread's Codex sends until something that `matches` has been applied.
     async fn apply_incoming_until(&mut self, matches: impl Fn(&Incoming) -> bool) {
         let key = self.key();
         loop {
@@ -249,7 +246,6 @@ impl Harness {
 
 #[tokio::test]
 async fn resume_and_continuation_name_the_action_for_the_blocking_message() {
-    // Catches resume or continuation suggesting actions that cannot settle the blocking message.
     for (status, expected) in [
         (
             MessageStatus::Failed {
@@ -300,7 +296,6 @@ async fn resume_and_continuation_name_the_action_for_the_blocking_message() {
 
 #[tokio::test]
 async fn an_unavailable_connection_keeps_an_existing_usage_pause() {
-    // Catches reconnect refusal overwriting the usage pause that owns a continuation.
     let mut harness = Harness::start().await;
     let thread_id = harness.thread_id.clone();
     harness
@@ -338,7 +333,6 @@ async fn an_unavailable_connection_keeps_an_existing_usage_pause() {
 
 #[tokio::test]
 async fn an_attach_reply_after_exit_does_not_load_a_dead_process() {
-    // Catches a queued attach success loading a thread after its Codex process exited.
     let mut harness = Harness::start().await;
     let old_reply = harness.attached_reply().await;
 
@@ -360,7 +354,6 @@ async fn an_attach_reply_after_exit_does_not_load_a_dead_process() {
 
 #[tokio::test]
 async fn an_old_attach_reply_does_not_detach_a_replacement_process() {
-    // Catches an obsolete attach reply detaching a replacement and causing another resume.
     let mut harness = Harness::start().await;
     let old_reply = harness.attached_reply().await;
     harness.exit().await;
@@ -390,7 +383,6 @@ async fn an_old_attach_reply_does_not_detach_a_replacement_process() {
 
 #[tokio::test]
 async fn a_quick_exit_pauses_waiting_attachment_under_restart_backoff() {
-    // Catches an exit inside SETTLED_AFTER leaving queued work without the backoff's pause.
     let mut harness = Harness::start().await;
     let message_id = MessageId::new("waiting".into());
     harness.send(&harness.thread_id.clone(), &message_id).await;
@@ -436,7 +428,6 @@ async fn a_quick_exit_pauses_waiting_attachment_under_restart_backoff() {
 
 #[tokio::test]
 async fn exit_settles_a_pending_start_and_its_stop_without_waiting_for_a_reply() {
-    // Catches an unanswered start blocking replacement work or leaving its stop unanswered after exit.
     let mut harness = Harness::start().await;
     let attached = harness.attached_reply().await;
     attached.apply(&mut harness.actor).await;
@@ -491,7 +482,6 @@ async fn exit_settles_a_pending_start_and_its_stop_without_waiting_for_a_reply()
 
 #[tokio::test]
 async fn a_start_reply_after_exit_cannot_accept_a_message_or_start_a_turn() {
-    // Catches a queued start success accepting delivery and reviving a turn after process exit.
     let mut harness = Harness::start().await;
     let attached = harness.attached_reply().await;
     attached.apply(&mut harness.actor).await;
@@ -560,7 +550,6 @@ async fn pending_steer() -> (Harness, MessageId) {
 
 #[tokio::test]
 async fn exit_settles_a_pending_steer_without_waiting_for_a_reply() {
-    // Catches process fencing leaving a steered message submitting and blocking the thread.
     let (mut harness, message_id) = pending_steer().await;
 
     harness.exit().await;
@@ -587,7 +576,6 @@ async fn exit_settles_a_pending_steer_without_waiting_for_a_reply() {
 
 #[tokio::test]
 async fn exit_settlement_rolls_back_the_turn_if_the_steer_cannot_be_settled() {
-    // Catches a failed uncertain-message write leaving an already committed turn end behind.
     let (mut harness, message_id) = pending_steer().await;
     rusqlite::Connection::open(harness.root.path().join("kratos/kratos.db"))
         .unwrap()
@@ -619,7 +607,6 @@ async fn exit_settlement_rolls_back_the_turn_if_the_steer_cannot_be_settled() {
 
 #[tokio::test]
 async fn a_finished_command_answers_without_an_actor_update() {
-    // Catches a true caller-only result held behind the actor's state-change fence.
     let mut harness = Harness::start().await;
     let attached = harness.attached_reply().await;
     attached.apply(&mut harness.actor).await;
@@ -653,7 +640,6 @@ async fn a_finished_command_answers_without_an_actor_update() {
 
 #[tokio::test]
 async fn a_late_steer_cannot_close_a_replacement_process() {
-    // Catches a dead process's steer acting on a replacement turn and closing its live Codex.
     let (mut harness, message_id) = pending_steer().await;
     harness
         .control(
@@ -713,7 +699,6 @@ async fn a_late_steer_cannot_close_a_replacement_process() {
 
 #[tokio::test]
 async fn a_late_stop_answers_its_waiter() {
-    // Catches a stop waiter abandoned or answered by the dead process's reply.
     let (mut harness, _) = pending_steer().await;
     let (reply, stopped) = oneshot::channel();
     harness.actor.stop(&harness.thread_id, reply).await;
@@ -738,7 +723,6 @@ async fn a_late_stop_answers_its_waiter() {
 
 #[tokio::test]
 async fn a_late_delivery_check_cannot_accept_an_uncertain_message() {
-    // Catches old history changing the delivery state after exit already settled the message.
     let (mut harness, message_id) = pending_steer().await;
     harness
         .control(
@@ -783,7 +767,6 @@ async fn a_late_delivery_check_cannot_accept_an_uncertain_message() {
 
 #[tokio::test]
 async fn a_late_discard_cannot_cancel_an_uncertain_message() {
-    // Catches a dead process's history committing a discard after its generation ended.
     let mut harness = Harness::start().await;
     let attached = harness.attached_reply().await;
     attached.apply(&mut harness.actor).await;
@@ -906,8 +889,6 @@ async fn the_idle_check_asks_a_server_found_busy_again_after_another_idle_time()
 
 #[tokio::test]
 async fn close_archived_cancels_a_starting_server_and_waits_for_it_to_close() {
-    // Catches `close_archived` ignoring `Server::Starting`, answering early and letting a later
-    // `Done::Connected` transition the archived thread's slot to `Server::Up` and leak a process.
     let mut harness = Harness::start().await;
     let key = harness.key();
     assert!(harness.actor.connection(&key).unwrap().is_none());
@@ -942,8 +923,6 @@ async fn close_archived_cancels_a_starting_server_and_waits_for_it_to_close() {
 
 #[tokio::test]
 async fn close_archived_removes_a_queued_thread_from_the_wait_queue() {
-    // Catches `close_archived` leaving an archived thread in `servers.waiting` so `admit_waiting`
-    // can later start a Codex process for it.
     let mut harness = Harness::start().await;
     let key = harness.key();
     harness.actor.servers.wait(&key);
@@ -988,8 +967,6 @@ async fn stop_server_moves_dying_process_out_of_up_state() {
 
 #[tokio::test]
 async fn a_stop_timeout_kill_starts_no_restart_backoff() {
-    // Catches a server Kratos killed after a stop Codex ignored being counted as a failed start,
-    // which paused the thread's queue with "Codex keeps failing to start".
     let mut harness = Harness::start().await;
     harness
         .attached_reply()
@@ -1275,9 +1252,6 @@ fn is_turn_completed(incoming: &Incoming) -> bool {
 
 #[tokio::test]
 async fn a_start_whose_acceptance_is_not_recorded_settles_its_message_and_stop_on_exit() {
-    // Catches a start whose Accepted write failed still becoming the running turn: the stop that
-    // waited on it is dropped, and the exit's settlement tries to end a turn the store never
-    // started, so it fails and leaves the message submitting.
     let (mut harness, message_id) = starting_turn().await;
     let (reply, mut stopped) = oneshot::channel();
     harness.actor.stop(&harness.thread_id, reply).await;
@@ -1317,9 +1291,6 @@ async fn a_start_whose_acceptance_is_not_recorded_settles_its_message_and_stop_o
 
 #[tokio::test]
 async fn a_turn_end_that_is_not_recorded_is_settled_when_codex_exits() {
-    // Catches a turn end that forgets the turn and its waiting approvals before the write that
-    // records them, so a failed write leaves the store with a running turn and a waiting approval
-    // after Codex is gone.
     let (mut harness, _) = starting_turn().await;
     answer_start(&mut harness, "turn-1").await;
     let native_id = harness.native_id();
@@ -1371,8 +1342,6 @@ async fn a_turn_end_that_is_not_recorded_is_settled_when_codex_exits() {
 
 #[tokio::test]
 async fn a_delivery_check_from_before_codex_closed_the_thread_cannot_accept_its_message() {
-    // Catches a steer's history check, read before Codex closed the thread, marking the message
-    // accepted after the close already settled it as uncertain.
     let (mut harness, message_id) = pending_steer().await;
     let native_id = harness.native_id();
     harness
@@ -1424,8 +1393,6 @@ async fn a_delivery_check_from_before_codex_closed_the_thread_cannot_accept_its_
 
 #[tokio::test]
 async fn another_turn_s_completion_cannot_hide_the_starting_turn_s_early_completion() {
-    // Catches a starting turn that keeps only the last completion Codex reported before the start's
-    // answer, so another turn's completion hides its own and it runs forever.
     let (mut harness, message_id) = starting_turn().await;
     let native_id = harness.native_id();
     for turn_id in ["new-turn", "other-turn"] {

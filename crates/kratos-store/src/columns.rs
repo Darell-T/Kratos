@@ -1,6 +1,3 @@
-//! How columns hold protocol values: as JSON text, or as one fixed name per enum variant. A value
-//! that no longer parses is a row this build cannot read, and reading fails rather than guess.
-
 use kratos_protocol::{ApprovalDecision, Permission, Provider, Timestamp};
 use rusqlite::Row;
 use rusqlite::types::Type;
@@ -119,7 +116,6 @@ mod tests {
 
     #[test]
     fn every_stored_name_reads_back_as_its_value() {
-        // Catches two variants stored under one name, so a row reads back as the other variant.
         reads_back(Provider::ALL, provider_name);
         reads_back(Permission::ALL, permission_name);
         reads_back(ApprovalDecision::ALL, decision_name);

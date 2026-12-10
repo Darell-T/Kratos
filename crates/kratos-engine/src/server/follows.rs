@@ -7,8 +7,6 @@ use tokio_stream::{StreamExt, StreamMap};
 
 use crate::hub::EventPages;
 
-/// The threads one socket follows. A follow is its stored pages and its live updates together,
-/// so ending one ends the other.
 #[derive(Default)]
 pub(super) struct Follows {
     pages: StreamMap<ThreadId, EventPages>,
@@ -21,7 +19,6 @@ pub(super) enum FollowUpdate {
 }
 
 impl Follows {
-    /// Follows `thread_id`, replacing any earlier follow of it.
     pub(super) fn insert(
         &mut self,
         thread_id: ThreadId,
@@ -32,7 +29,6 @@ impl Follows {
         self.live.insert(thread_id, BroadcastStream::new(updates));
     }
 
-    /// Replaces the live updates of a thread that is still followed.
     pub(super) fn replace_live(
         &mut self,
         thread_id: ThreadId,
@@ -48,7 +44,6 @@ impl Follows {
         self.live.remove(thread_id);
     }
 
-    /// The next page or live update of any followed thread. Waits forever when none is followed.
     pub(super) async fn next(&mut self) -> FollowUpdate {
         tokio::select! {
             Some((thread_id, page)) = self.pages.next() => FollowUpdate::Page(thread_id, page),

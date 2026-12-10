@@ -6,7 +6,6 @@ use kratos_store::{Refusal, StoreError, WorktreeState};
 
 #[test]
 fn each_store_error_has_one_request_refusal_classification() {
-    // Catches the provider's failure policy and HTTP statuses drifting for a store error variant.
     let cases = [
         (
             StoreError::UnknownWorkspace(WorkspaceId::new("w".into())),

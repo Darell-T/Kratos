@@ -1,9 +1,3 @@
-//! Where a new thread works: its project folder, a worktree Kratos makes, or a worktree that
-//! already exists. Kratos's git commands for one repository run one at a time, because git fails
-//! instead of waiting when another git holds one of the repository's lock files. Two threads that
-//! start together still get different names without the lock: `git branch` refuses a taken name,
-//! and the store refuses a second record at one path.
-
 mod cleanup;
 mod git;
 mod index_lock;
@@ -24,41 +18,29 @@ use git::{CHECKOUT, Git};
 
 pub(crate) use git::GitError;
 
-/// The folder in a project that holds the worktrees Kratos makes for it, one per branch.
 pub const WORKTREES_FOLDER: &str = ".kratos-worktrees";
 
-/// Sibling folder beside [`WORKTREES_FOLDER`] where clean archived worktrees wait before Kratos
-/// empties them. Its shorter name keeps trashed paths no longer than the original worktree path.
 pub const TRASH_FOLDER: &str = ".kratos-trash";
 
-/// Why git refuses to move or remove a worktree Kratos made, which git shows the user.
 const LOCK_REASON: &str =
     "Kratos works in this worktree. Archive its thread in Kratos to remove it.";
 
-/// The git lock reason Kratos writes to `<admin>/locked`, carrying the worktree's id so one file
-/// both locks the worktree and identifies it as Kratos's.
 pub fn lock_reason(id: &WorktreeId) -> String {
     format!("{LOCK_REASON} (id: {id})")
 }
 
-/// The most suffixed names, `-2` to `-100`, tried for a new branch before giving up.
 const MAX_NAME_TRIES: u32 = 100;
 
-/// The longest branch name made from a thread's title, before any `-2` suffix.
 const MAX_NAME_CHARS: usize = 40;
 
 pub struct Worktrees {
     git: Git,
-    /// The user's `gh`, which opens pull requests.
     gh: OsString,
-    /// Where Kratos keeps the short-lived index files a diff stages into.
     scratch: PathBuf,
-    /// One lock per repository, keyed by its shared git folder.
     repositories: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     removals: Mutex<HashMap<WorktreeId, Weak<tokio::sync::Mutex<()>>>>,
 }
 
-/// Why a thread cannot work where it asked. Every message says what to do in plain words.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PlaceError {
     #[error("{0} is not an existing folder.")]
@@ -190,20 +172,12 @@ impl PlaceError {
     }
 }
 
-/// A repository as git names it: its main worktree's top folder and the git folder all its
-/// worktrees share.
 struct Repository {
     top: PathBuf,
     shared: PathBuf,
 }
 
 impl Worktrees {
-    /// Makes the folders in Kratos's data folder that its git commands use: an empty one git reads
-    /// as the hooks folder, so no hook runs, and one for scratch index files. `gh` is the program
-    /// that opens pull requests.
-    ///
-    /// # Errors
-    /// Returns why a folder could not be made.
     pub fn open(kratos_home: &Path, gh: OsString) -> io::Result<Worktrees> {
         let hooks_off = kratos_home.join("git-hooks-off");
         let scratch = kratos_home.join("git-scratch");
@@ -218,8 +192,6 @@ impl Worktrees {
         })
     }
 
-    /// Checks the requested place against git, and makes the worktree when the request asks for a
-    /// new one. `title` names a new worktree's branch.
     pub(crate) async fn prepare(
         &self,
         store: &StoreThread,
@@ -244,8 +216,6 @@ impl Worktrees {
         }
     }
 
-    /// The existing worktree at `path`. A worktree Kratos made that another checkout has since
-    /// replaced at that path stops being Kratos's, so the checkout there is borrowed.
     async fn borrow(
         &self,
         store: &StoreThread,
@@ -270,7 +240,6 @@ impl Worktrees {
         })
     }
 
-    /// The worktree whose top folder is `path`.
     async fn worktree_at(&self, path: &Path) -> Result<Repository, PlaceError> {
         self.top_at(path, PlaceError::NotAWorktree, |path, top| {
             PlaceError::InsideWorktree { path, top }
@@ -312,8 +281,6 @@ impl Worktrees {
         })
     }
 
-    /// Records and makes the worktree at `path` on new branch `name`. `Ok(None)` when the path or
-    /// the name is taken, so the caller tries the next name.
     async fn make(
         &self,
         store: &StoreThread,
@@ -348,8 +315,6 @@ impl Worktrees {
             },
             not_made => not_made.map(|_| None),
         };
-        // A checkout stopped partway leaves a folder, which keeps its reservation so a later
-        // start knows the folder is Kratos's.
         if tokio::fs::symlink_metadata(path).await.is_err() {
             store
                 .call(move |store| store.release_reservation(&id))
@@ -358,8 +323,6 @@ impl Worktrees {
         made
     }
 
-    /// Removes a checkout Kratos made but could not lock, and its branch, which is still at the
-    /// commit it started from. What stays keeps its reservation for the next start's sweep.
     async fn undo_check_out(&self, repository: &Repository, path: &Path, name: &str) {
         if self
             .remove_reservation_leftover(&repository.shared, path)
@@ -371,8 +334,6 @@ impl Worktrees {
         }
     }
 
-    /// Makes branch `name` at `base` and checks it out at `path`. `Ok(false)` when the branch name
-    /// is taken, so the caller tries the next name.
     async fn check_out(
         &self,
         top: &Path,
@@ -385,8 +346,6 @@ impl Worktrees {
             .run(top, &["branch", "--", name, base], git::QUICK)
             .await
         {
-            // The pattern matches the branch itself and any branch in a folder of that name, such
-            // as `fix/login` for `fix`, which git also refuses.
             let reference = format!("refs/heads/{name}");
             let args = [
                 "for-each-ref",
@@ -407,7 +366,6 @@ impl Worktrees {
             .run(top, &["worktree", "add", "--", &path_text, name], CHECKOUT)
             .await;
         if let Err(error) = added {
-            // The branch is Kratos's own and still at `base`, so nothing of the user's is lost.
             let _ = self
                 .git
                 .run(top, &["branch", "-D", "--", name], git::QUICK)
@@ -417,7 +375,6 @@ impl Worktrees {
         Ok(true)
     }
 
-    /// The repository whose worktree the project folder is, which must be its top folder.
     async fn repository_of(&self, project: &Path) -> Result<Repository, PlaceError> {
         self.top_at(project, PlaceError::NotARepository, |project, top| {
             PlaceError::ProjectNotAtTop { project, top }
@@ -445,7 +402,6 @@ impl Worktrees {
         Ok(found)
     }
 
-    /// The worktree `folder` is in, or `None` when it is in no git repository.
     async fn locate(&self, folder: &Path) -> Result<Option<Repository>, PlaceError> {
         let args = [
             "rev-parse",
@@ -540,8 +496,6 @@ impl Drop for RemovalLock<'_> {
     }
 }
 
-/// The folder git keeps for the linked worktree at `folder`, which its `.git` file names. `None`
-/// when `folder` has no such file.
 pub(super) async fn git_dir_of(folder: &Path) -> Option<PathBuf> {
     let named = tokio::fs::read_to_string(folder.join(".git")).await.ok()?;
     let git_dir = named.trim().strip_prefix("gitdir:")?.trim();
@@ -557,9 +511,6 @@ async fn lock_as_kratos_worktree(path: &Path, id: &WorktreeId) -> Result<(), Pla
         .map_err(|source| PlaceError::io(path, source))
 }
 
-/// Refuses a thread at `place` when it is a worktree Kratos made that is gone from its path,
-/// unlocked in git, or replaced by another checkout, so the thread never acts on someone else's
-/// checkout. A borrowed worktree is the user's, whatever stands there.
 pub(crate) async fn check_still_there(
     store: &StoreThread,
     place: &Place,
@@ -571,16 +522,12 @@ pub(crate) async fn check_still_there(
         return Ok(());
     }
     let id = worktree.id.clone();
-    // A removal git refused leaves the checkout in place, so the thread still reads its finished
-    // work there.
     match store.call(move |store| store.kratos_worktree(&id)).await? {
         Some(recorded) if is_same_checkout(&recorded).await => Ok(()),
         _ => Err(PlaceError::NotItsWorktree(worktree.path.clone())),
     }
 }
 
-/// Closes the record of the worktree Kratos made at `path` when another checkout has taken its
-/// place there, so the checkout at `path` can be recorded as borrowed.
 async fn close_if_replaced(store: &StoreThread, path: &str) -> Result<(), StoreError> {
     let ours = store.call(|store| store.kratos_worktrees()).await?;
     let Some(recorded) = ours.into_iter().find(|ours| ours.path == path) else {
@@ -594,8 +541,6 @@ async fn close_if_replaced(store: &StoreThread, path: &str) -> Result<(), StoreE
     Ok(())
 }
 
-/// Whether the checkout at `worktree`'s path is the one Kratos made there, which holds its id. A
-/// checkout Kratos cannot read the id from is never taken for its own.
 pub(super) async fn is_same_checkout(worktree: &KratosWorktree) -> bool {
     is_same_checkout_at(Path::new(&worktree.path), worktree).await
 }
@@ -613,12 +558,9 @@ pub(super) async fn is_same_checkout_dir(git_dir: &Path, worktree: &KratosWorktr
         .is_ok_and(|reason| reason.trim_end() == lock_reason(&worktree.id))
 }
 
-/// Makes `folder` with a `.gitignore` that ignores everything in it, itself included, so the
-/// worktrees inside never show as changes in the project and no project file is edited.
 pub(super) async fn ignore_everything_in(folder: &Path) -> Result<(), PlaceError> {
     let io_error = |source| PlaceError::io(folder, source);
     if tokio::fs::symlink_metadata(folder).await.is_ok() {
-        // A repository can commit the folder as a link, and git would check out through it.
         if resolved(folder).await.ok().as_deref() != Some(folder) {
             return Err(PlaceError::LinkedFolder(folder.display().to_string()));
         }
@@ -632,8 +574,6 @@ pub(super) async fn ignore_everything_in(folder: &Path) -> Result<(), PlaceError
     Ok(())
 }
 
-/// The branch name a thread titled `title` starts from: lowercase ASCII letters and digits, with
-/// a dash for each run of anything else, such as `Fix the login bug!` to `fix-the-login-bug`.
 fn branch_stem(title: &str) -> String {
     let mut stem = String::new();
     for character in title.chars() {
@@ -654,14 +594,11 @@ fn branch_stem(title: &str) -> String {
     }
 }
 
-/// `stem`, then `stem-2` to `stem-100`.
 fn candidate_names(stem: &str) -> impl Iterator<Item = String> {
     std::iter::once(stem.to_owned())
         .chain((2..=MAX_NAME_TRIES).map(move |suffix| format!("{stem}-{suffix}")))
 }
 
-/// `path` with links resolved, and on Windows without the `\\?\` prefix that git and agents do not
-/// expect on an ordinary drive path.
 async fn resolved(path: &Path) -> io::Result<PathBuf> {
     let path = tokio::fs::canonicalize(path).await?;
     if !tokio::fs::metadata(&path).await?.is_dir() {

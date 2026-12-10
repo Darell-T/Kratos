@@ -1,7 +1,3 @@
-//! A Codex provider over a real store and hub, driving `fake-codex`, which a test steers through
-//! its control port: it settles held turn requests, emits notifications, asks the provider
-//! questions, and reads back what the provider sent.
-
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -33,7 +29,6 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
-/// How long a test waits for something it expects. Generous: CI machines stall.
 pub const WAIT: Duration = Duration::from_secs(20);
 
 pub struct Options {
@@ -57,29 +52,23 @@ impl Default for Options {
 }
 
 pub struct Harness {
-    /// Holds the store's data directory, the thread's folder, and the fake's control file.
     pub root: TempDir,
     pub hub: Hub,
     pub store: StoreThread,
     pub usage: UsageTracker,
-    /// The clock `usage` holds, and so the scheduler: a test points it at its own.
     clock: Arc<SwitchClock>,
     pub provider: CodexProvider,
-    /// Usage-limit stops, until a test starts the scheduler, which takes them.
     pub stops: Option<mpsc::UnboundedReceiver<LimitStop>>,
     pub scheduler: Option<SchedulerHandle>,
     pub thread_id: ThreadId,
     store_runner: std::thread::JoinHandle<()>,
     events: EventPages,
-    /// Events read from the log and not yet taken by a test.
     seen: Vec<ThreadEvent>,
     control: Option<Control>,
     pub control_file: PathBuf,
     next_control_id: u64,
 }
 
-/// The clock the harness's tracker holds. The tracker and the scheduler read one clock, so a test
-/// that wants its own clock points this one at it before the scheduler starts.
 pub struct SwitchClock(Mutex<Arc<dyn Clock>>);
 
 impl Default for SwitchClock {
@@ -108,13 +97,11 @@ impl Clock for SwitchClock {
 }
 
 impl Harness {
-    /// Makes `clock` the time the tracker and a scheduler started after this read.
     pub fn use_clock(&self, clock: Arc<dyn Clock>) {
         *self.clock.0.lock().unwrap_or_else(PoisonError::into_inner) = clock;
     }
 }
 
-/// The providers of a test that drives Codex alone: Claude is not running.
 pub fn codex_only(codex: CodexProvider) -> Providers {
     Providers {
         codex: Ok(codex),
@@ -133,8 +120,6 @@ impl Harness {
         Self::start_in(root, options, None).await
     }
 
-    /// Starts on `root`'s records, as an engine restarted on the same data directory does.
-    /// `thread_id` names the thread to follow when the records already hold it.
     pub async fn start_in(root: TempDir, options: Options, thread_id: Option<ThreadId>) -> Harness {
         #[cfg(windows)]
         kratos_process::contain_current_process().unwrap();
@@ -199,8 +184,6 @@ impl Harness {
         }
     }
 
-    /// Shuts the provider down and closes the store, then hands back the data directory, for a
-    /// restart. Codex goes without settling anything, as when the engine is killed.
     pub async fn stop(self) -> (TempDir, ThreadId) {
         self.provider.shutdown().await;
         let Harness {
@@ -214,7 +197,6 @@ impl Harness {
             events,
             ..
         } = self;
-        // The store closes once nothing holds it; the scheduler ends with its last handle.
         drop((hub, store, provider, scheduler, events));
         let deadline = tokio::time::Instant::now() + WAIT;
         while !store_runner.is_finished() {
@@ -247,7 +229,6 @@ impl Harness {
             .unwrap()
     }
 
-    /// Starts the usage scheduler on `clock`, as the engine does after the provider.
     pub async fn start_scheduler(&mut self, clock: Arc<dyn Clock>) -> SchedulerHandle {
         self.use_clock(clock);
         let stops = self.stops.take().expect("the scheduler starts once");
@@ -264,7 +245,6 @@ impl Harness {
         handle
     }
 
-    /// Creates another Codex thread with default settings, in a folder of its own named `name`.
     pub async fn another_thread(&self, name: &str) -> ThreadId {
         let folder = self.root.path().join(name);
         std::fs::create_dir_all(&folder).unwrap();
@@ -273,7 +253,6 @@ impl Harness {
             .await
     }
 
-    /// A `test/*` request to the fake, once it runs. Panics on an error answer.
     pub async fn control(&mut self, method: &str, params: Value) -> Value {
         let answer = self.try_control(method, params).await;
         match answer.get("error") {
@@ -303,7 +282,6 @@ impl Harness {
         serde_json::from_str(&answer).unwrap()
     }
 
-    /// Ends the fake with exit code `code`, as a crash does.
     pub async fn exit_fake(&mut self, code: i32) {
         let control = self.connect().await;
         let line = format!(
@@ -326,7 +304,6 @@ impl Harness {
     async fn connect(&mut self) -> &mut Control {
         if self.control.is_none() {
             let control_file = self.control_file.clone();
-            // Codex starts inside this runtime, so wait on a blocking worker.
             let port = tokio::task::spawn_blocking(move || {
                 codex_control::wait_for_port(&control_file, WAIT)
             })
@@ -455,26 +432,21 @@ impl Harness {
         Self::on_fake(port, request.method, request.params).await;
     }
 
-    /// Answers the oldest held `turn/start` with a turn in `status`.
     pub async fn settle_start(&mut self, turn_id: &str, status: &str) {
         let request = codex_control::settle_start(turn_id, status, None);
         self.control_request(request).await;
     }
 
-    /// Answers the oldest held request of `method` with `result`.
     pub async fn settle(&mut self, method: &str, result: Value) {
         let request = codex_control::settle(method, result, None);
         self.control_request(request).await;
     }
 
-    /// Answers the oldest held request of `method` with JSON-RPC error `code`.
     pub async fn refuse(&mut self, method: &str, code: i64, error: &str) {
         let request = codex_control::refuse(method, code, error);
         self.control_request(request).await;
     }
 
-    /// Sends message `id` and starts its turn as `turn_id`, which then runs until a test ends it.
-    /// The thread must be idle with nothing queued.
     pub async fn running_turn(&mut self, id: &str, turn_id: &str) {
         self.running_turn_as(id, turn_id, MessageOrigin::User).await;
     }
@@ -496,13 +468,11 @@ impl Harness {
             .await;
     }
 
-    /// Makes the fake send the provider the request `method` under Codex's id `request_id`.
     pub async fn ask(&mut self, request_id: &str, method: &str, params: Value) {
         let request = codex_control::ask(Some(request_id.into()), method, params);
         self.control_request(request).await;
     }
 
-    /// Sends a notification to the provider.
     pub async fn emit(&mut self, method: &str, params: Value) {
         self.control_request(codex_control::emit(method, params))
             .await;
@@ -513,7 +483,6 @@ impl Harness {
         self.control_request(request).await;
     }
 
-    /// The next event of the thread, waiting for it.
     pub async fn next_event(&mut self) -> ThreadEvent {
         if self.seen.is_empty() {
             let page = tokio::time::timeout(WAIT, self.events.next())
@@ -526,7 +495,6 @@ impl Harness {
         self.seen.remove(0)
     }
 
-    /// Skips events until one that `wanted` picks, and returns it.
     pub async fn wait_for(
         &mut self,
         mut wanted: impl FnMut(&ThreadEventBody) -> bool,
@@ -556,7 +524,6 @@ impl Harness {
             .expect("the message is stored")
     }
 
-    /// The answers the provider gave to requests the fake sent it, oldest first.
     pub async fn answers(&mut self) -> Vec<Value> {
         self.control("test/answers", json!({}))
             .await
@@ -565,7 +532,6 @@ impl Harness {
             .clone()
     }
 
-    /// Waits until the provider answered `count` requests, and returns the answers.
     pub async fn answered(&mut self, count: usize) -> Vec<Value> {
         let deadline = tokio::time::Instant::now() + WAIT;
         loop {
@@ -613,7 +579,6 @@ fn create_thread(store: &mut Store, folder: &Path, settings: ThreadSettings) -> 
         .id
 }
 
-/// A file name no other harness in this process uses.
 fn uuid_like() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -626,8 +591,6 @@ fn uuid_like() -> String {
 
 #[tokio::test]
 async fn an_exited_fake_leaves_no_control_port_to_read() {
-    // Catches `connect` reading the port a dead fake wrote and meeting a refused connection, or
-    // another process's listener, before the restarted fake writes its own.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;

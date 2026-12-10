@@ -7,35 +7,22 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::columns::{required_column, timestamp_column, to_column, unreadable};
 use crate::{Store, StoreError, ThreadWrite};
 
-/// Where a new message joins a thread's queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueuePlace {
     Back,
-    /// Ahead of every waiting message, for a continuation that carries on the turn before them.
     Front,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Enqueued {
     Added(Message),
-    /// A message with this id is already in the thread, so the client sent it again. Nothing was
-    /// written.
     Existing(Message),
-    /// The queue already holds `pending` undelivered messages, the most it may. Nothing was
-    /// written.
-    Full {
-        pending: usize,
-    },
+    Full { pending: usize },
 }
 
-/// Statuses of a message the provider has not taken yet. They count against the queue limit.
 const PENDING: &str = "'queued', 'submitting', 'failed', 'unknown'";
 
 impl ThreadWrite<'_> {
-    /// Adds a message to the thread's queue, unless the id is already in the thread or the queue
-    /// already holds `max_pending` undelivered messages. Both checks run inside this write,
-    /// so two sends of one id store one message. `Err(MessageIdTaken)` when the thread holds the id
-    /// with another message, and `Err(ThreadArchived)` for a new message to an archived thread.
     pub fn enqueue_message(
         &mut self,
         id: &MessageId,
@@ -82,9 +69,6 @@ impl ThreadWrite<'_> {
         Ok(Enqueued::Added(message))
     }
 
-    /// How many undelivered messages the queue holds, and the position a new message at `place`
-    /// takes. Positions only order the queue. A message at the front takes a position below every
-    /// message's, delivered ones included, so it can never reuse one.
     fn queue_slot(&self, place: QueuePlace) -> Result<(usize, i64), StoreError> {
         let (pending, first, last): (usize, Option<i64>, Option<i64>) =
             self.transaction.query_row(
@@ -105,7 +89,6 @@ impl ThreadWrite<'_> {
         Ok((pending, position))
     }
 
-    /// Records an allowed status change. An invalid transition returns `MessageTransition` and leaves the message unchanged.
     pub fn set_message_status(
         &mut self,
         id: &MessageId,
@@ -144,7 +127,6 @@ impl ThreadWrite<'_> {
         Ok(Message { status, ..current })
     }
 
-    /// The thread's undelivered messages, oldest first, as this write sees them.
     pub fn pending_messages(&self) -> Result<Vec<Message>, StoreError> {
         pending_messages(&self.transaction, self.thread_id())
     }
@@ -201,8 +183,6 @@ impl Store {
         message(&self.connection, thread_id, id)
     }
 
-    /// The messages the provider has not taken yet, in queue order: queued ones, the one being
-    /// sent, and ones that failed or whose delivery is uncertain.
     pub fn pending_messages(&self, thread_id: &ThreadId) -> Result<Vec<Message>, StoreError> {
         pending_messages(&self.connection, thread_id)
     }
@@ -216,8 +196,6 @@ impl Store {
         Ok(messages.collect::<Result<_, _>>()?)
     }
 
-    /// Every message a provider was being sent when the engine stopped, by thread. After a restart
-    /// their delivery is uncertain.
     pub fn submitting_messages(&self) -> Result<Vec<(ThreadId, MessageId)>, StoreError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT thread_id, id FROM thread_messages WHERE status = 'submitting'
@@ -273,16 +251,11 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
     })
 }
 
-/// Whether a message may change from `from` to `to`. Anything else is a defect in the caller.
-///
-/// A message whose delivery is uncertain only leaves `unknown` for `accepted`, when the provider's
-/// history shows it, or `cancelled`, when the user discards it.
 fn may_move(from: &MessageStatus, to: &MessageStatus) -> bool {
     use MessageStatus::{Accepted, Cancelled, Draft, Failed, Queued, Submitting, Unknown};
     match from {
         Queued => matches!(to, Submitting | Draft | Cancelled),
         Draft => matches!(to, Queued | Cancelled),
-        // Back to `queued` when the provider refused a steer before acting on it.
         Submitting => matches!(
             to,
             Accepted { .. } | Failed { .. } | Unknown { .. } | Queued

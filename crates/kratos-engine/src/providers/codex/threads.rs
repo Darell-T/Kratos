@@ -1,5 +1,3 @@
-//! What the actor knows about one Codex thread between store reads.
-
 use std::collections::{HashMap, HashSet};
 
 use kratos_codex_client::types;
@@ -16,16 +14,8 @@ use crate::providers::changes::ChangesRecorder;
 pub(super) struct ThreadState {
     pub folder: String,
     pub settings: ThreadSettings,
-    /// The settings the current or last turn started with. Codex's requests during a turn are
-    /// decided by these, so a change applies from the next turn. A request that arrives with
-    /// no turn is decided by the last turn's.
-    /// `None` before the first turn, when settings changes have no running work to affect.
     pub turn_settings: Option<ThreadSettings>,
     pub link: ThreadLink,
-    /// Requests that wait on the user outside the turn under way: ones naming no turn Kratos
-    /// runs, ones from a start that ended with no turn, and ones whose turn's end could not be
-    /// recorded. They wait until the user settles them, Codex withdraws them, or the thread
-    /// detaches from Codex.
     pub requests_outside_turn: WaitingRequests,
 }
 
@@ -62,7 +52,6 @@ impl ThreadState {
         self.attached().map(|attached| attached.native_id.as_str())
     }
 
-    /// The model Codex runs the thread's turns with: the setting, else the one Codex chose.
     pub(super) fn model(&self) -> Option<&str> {
         match (&self.settings.model, self.attached()) {
             (Some(model), _) => Some(model.as_str()),
@@ -71,8 +60,6 @@ impl ThreadState {
         }
     }
 
-    /// Every request of the thread that waits on the user: the turn's under way, then those
-    /// outside it.
     pub(super) fn waiting_requests(&self) -> impl Iterator<Item = &WaitingRequests> {
         let turn_requests = self
             .attached()
@@ -95,8 +82,6 @@ impl ThreadState {
             .chain([&mut self.requests_outside_turn])
     }
 
-    /// Where a request Codex sent for `turn_id` waits: with the starting turn, whose id Codex has
-    /// not answered yet, or with the running turn of that id. Any other waits outside the turn.
     pub(super) fn where_request_waits(&mut self, turn_id: &TurnId) -> &mut WaitingRequests {
         let turn_work = match &mut self.link {
             ThreadLink::Attached(attached) => attached.turn.work_for_request_mut(turn_id),
@@ -108,18 +93,14 @@ impl ThreadState {
         }
     }
 
-    /// Whether a turn or a steer holds the queue.
     pub(super) fn is_busy(&self) -> bool {
         self.attached().is_some_and(AttachedThread::is_busy)
     }
 }
 
 pub(super) enum ThreadLink {
-    /// Not loaded. A load that failed leaves the thread here, and the pause says why. Kratos does
-    /// not start a new Codex thread in its place, and the next use tries again.
     Detached,
     Attaching {
-        /// Discards that wait for Codex to load the thread, run again once it has.
         discards: Vec<(MessageId, Reply<Message>)>,
     },
     Attached(Box<AttachedThread>),
@@ -140,22 +121,14 @@ impl ThreadLink {
     }
 }
 
-/// A thread Codex has loaded, and the work under way in that session. Letting go of the session
-/// lets go of its turn, steers, and file changes with it.
 pub(super) struct AttachedThread {
     pub native_id: String,
     pub model: String,
-    /// The context limit Codex loaded the thread with.
     pub context_limit: Option<ContextLimit>,
-    /// The access under which this session may have cached approval grants.
     pub access: AccessLimit,
     pub npm_cache: NpmCache,
     pub turn: TurnState,
-    /// Messages being steered into the running turn. The queue waits for their answers.
     pub steering: HashSet<MessageId>,
-    /// File changes by item id, for the approval Codex sends after the item starts. A turn's start
-    /// clears them, and so does recording its end. A request that arrives with no turn reads what
-    /// is left.
     pub file_items: HashMap<String, Vec<FileChange>>,
 }
 
@@ -183,7 +156,6 @@ impl AttachedThread {
         !matches!(self.turn, TurnState::Idle) || !self.steering.is_empty()
     }
 
-    /// The running turn a queued message may steer into: one the user has not asked to stop.
     pub(super) fn steerable_turn(&self) -> Option<&TurnId> {
         match &self.turn {
             TurnState::Running { turn_id, work } if !work.is_stop_requested() => Some(turn_id),
@@ -194,9 +166,6 @@ impl AttachedThread {
         }
     }
 
-    /// What the session leaves unsettled when Codex lets go of the thread: the messages Codex may
-    /// or may not have taken, the turn under way, and that turn's waiting requests. Stops that
-    /// waited for a start succeed, since no turn runs.
     pub(super) fn into_unsettled(self) -> (Vec<MessageId>, Option<EndingTurn>, WaitingRequests) {
         let mut sending: Vec<MessageId> = self.steering.into_iter().collect();
         let (running_turn, requests) = match self.turn {
@@ -230,9 +199,6 @@ pub(super) fn answer_stopped(stop_waiters: Vec<Reply<()>>) {
 pub(super) enum StopRequest {
     #[default]
     NotRequested,
-    /// The user asked to stop the turn. `stop_id` names this request's deadline, so a deadline
-    /// left from an earlier turn changes nothing. `waiters` are the stops asked for while the
-    /// turn started, answered once its id is known.
     Requested {
         stop_id: uuid::Uuid,
         waiters: Vec<Reply<()>>,
@@ -240,8 +206,6 @@ pub(super) enum StopRequest {
 }
 
 impl StopRequest {
-    /// Records a stop. Returns the new request's id when none was out, so its deadline can start.
-    /// `waiter` waits for a starting turn's id.
     pub(super) fn request(&mut self, waiter: Option<Reply<()>>) -> Option<uuid::Uuid> {
         match self {
             StopRequest::Requested { waiters, .. } => {
@@ -267,17 +231,12 @@ impl StopRequest {
     }
 }
 
-/// What Codex reported during a turn, kept from its start, since reports can arrive before the
-/// start's answer, until its end is recorded.
 #[derive(Default)]
 pub(super) struct TurnWork {
     pub stop: StopRequest,
     pub changes: ChangesRecorder,
-    /// The latest context report.
     pub context: Option<ContextUsage>,
-    /// The text of the turn's latest reply, which is the report under a report format.
     pub last_reply: Option<String>,
-    /// The turn's approvals and questions that wait on the user, so they end with it.
     pub requests: WaitingRequests,
 }
 
@@ -286,7 +245,6 @@ impl TurnWork {
         matches!(self.stop, StopRequest::Requested { .. })
     }
 
-    /// The turn's end as the records keep it, and its requests still waiting.
     pub(super) fn into_ending(self, turn_id: TurnId) -> (EndingTurn, WaitingRequests) {
         let ending = EndingTurn {
             stopped: self.is_stop_requested(),
@@ -298,16 +256,12 @@ impl TurnWork {
     }
 }
 
-/// Turns Codex reported finished, by their Codex ids.
 pub(super) type CompletedTurns = HashMap<String, types::Turn>;
 
 pub(super) enum TurnState {
     Idle,
-    /// `turn/start` is out for `message_id`.
     Starting {
         message_id: MessageId,
-        /// Turns Codex reported finished before it answered. The starting turn's is among them
-        /// when it ended that fast, and it ends as soon as its id is known.
         completed_before_answer: CompletedTurns,
         work: TurnWork,
     },
@@ -315,8 +269,6 @@ pub(super) enum TurnState {
         turn_id: TurnId,
         work: TurnWork,
     },
-    /// Codex ended the turn, but the write that records the end failed, so Codex is stopping.
-    /// Its exit settles the turn.
     EndNotRecorded(EndingTurn),
 }
 
@@ -329,8 +281,6 @@ impl TurnState {
         }
     }
 
-    /// What the starting or running turn has gathered. `None` with no turn under way, where
-    /// Codex's reports belong to no turn and are not kept.
     pub(super) fn work_mut(&mut self) -> Option<&mut TurnWork> {
         match self {
             TurnState::Starting { work, .. } | TurnState::Running { work, .. } => Some(work),
@@ -363,9 +313,6 @@ impl TurnState {
         }
     }
 
-    /// Makes the starting turn the running turn `turn_id`. Returns the completions Codex reported
-    /// before its answer and the stops that waited for it, or `None`, changing nothing, when no
-    /// turn is starting.
     pub(super) fn begin_running(
         &mut self,
         turn_id: TurnId,
@@ -387,8 +334,6 @@ impl TurnState {
         }
     }
 
-    /// Leaves a starting turn, returning the stops that waited for it and the requests Codex sent
-    /// during the start. Any other turn stays.
     pub(super) fn end_start(&mut self) -> (Vec<Reply<()>>, WaitingRequests) {
         match std::mem::replace(self, TurnState::Idle) {
             TurnState::Starting { mut work, .. } => (work.stop.take_waiters(), work.requests),
@@ -399,8 +344,6 @@ impl TurnState {
         }
     }
 
-    /// Ends the running turn when Codex's id for it is `finished`, returning its id and what it
-    /// gathered. Any other turn stays.
     pub(super) fn end_running(&mut self, finished: &str) -> Option<(TurnId, TurnWork)> {
         match std::mem::replace(self, TurnState::Idle) {
             TurnState::Running { turn_id, work } if turn_id.as_str() == finished => {

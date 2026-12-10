@@ -1,6 +1,3 @@
-//! What an engine that starts again finds of the work the last one left: no Codex process
-//! outlives the engine that started it.
-
 use kratos_protocol::{
     ApprovalOutcome, MessageStatus, PauseReason, ThreadEventBody, TurnChanges, TurnOutcome,
 };
@@ -10,7 +7,6 @@ use crate::harness::{Harness, Options, WAIT, message_id};
 
 const THREAD: &str = "thread-A";
 
-/// Codex's history of thread-A after a restart: one turn that took message `a` and never finished.
 fn history_with_message_a(harness: &Harness, input: serde_json::Value) -> serde_json::Value {
     json!([{
         "id": THREAD, "cwd": harness.folder(), "model": "fake-model", "ephemeral": false,
@@ -25,8 +21,6 @@ fn history_with_message_a(harness: &Harness, input: serde_json::Value) -> serde_
 
 #[tokio::test]
 async fn a_turn_running_when_the_engine_stopped_ends_interrupted_and_holds_the_queue() {
-    // Catches a thread that shows a turn running forever after a restart, or that runs the next
-    // message after work that was cut off.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     harness.send("b", "second").await;
@@ -60,8 +54,6 @@ async fn a_turn_running_when_the_engine_stopped_ends_interrupted_and_holds_the_q
 
 #[tokio::test]
 async fn a_turn_cut_off_by_a_restart_keeps_the_changes_its_log_recorded() {
-    // Catches recovery ending the turn with no changes, which tells the user a turn that edited
-    // files changed nothing and left no edit unchecked.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     let completed = |item: serde_json::Value| json!({ "threadId": THREAD, "turnId": "turn-1", "completedAtMs": 0, "item": item });
@@ -103,9 +95,6 @@ async fn a_turn_cut_off_by_a_restart_keeps_the_changes_its_log_recorded() {
 
 #[tokio::test]
 async fn a_message_being_sent_when_the_engine_stopped_is_settled_by_codex_s_history() {
-    // Catches the never-resend rule broken after a restart: sending again a message Codex may
-    // have taken. Here the history has it, so it is accepted, and the message behind it waits
-    // because the turn that took it was cut off.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     let held = harness.held("turn/start", 1).await;
@@ -155,8 +144,6 @@ async fn a_message_being_sent_when_the_engine_stopped_is_settled_by_codex_s_hist
 
 #[tokio::test]
 async fn a_message_codex_s_history_lacks_after_a_restart_waits_for_the_user() {
-    // Catches a restart that treats a missing message as never sent and sends it again: Codex may
-    // have lost it, or may still be writing it to its history.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;
@@ -205,8 +192,6 @@ async fn a_message_codex_s_history_lacks_after_a_restart_waits_for_the_user() {
 
 #[tokio::test]
 async fn a_discard_sent_while_codex_loads_the_thread_settles_once_it_has() {
-    // Catches a discard that waits for the thread to load and is never woken, because it waits in
-    // the list that only Codex's start drains, and that start already happened.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;
@@ -271,8 +256,6 @@ async fn check_discard_refusal(option: &str) {
 
 #[tokio::test]
 async fn approvals_waiting_when_the_engine_stopped_close() {
-    // Catches an approval left open for a Codex process that is gone, which the user could still
-    // accept with nothing to receive the answer.
     let mut harness = Harness::start(Options::default()).await;
     harness.running_turn("a", "turn-1").await;
     harness

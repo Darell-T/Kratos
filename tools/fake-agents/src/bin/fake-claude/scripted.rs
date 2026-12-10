@@ -1,23 +1,3 @@
-//! The fake the engine's tests steer from outside. Unlike the recording player it answers only
-//! `initialize` and interrupts, accepts nothing and finishes nothing on its own, and a test
-//! decides each frame it emits.
-//!
-//! The fake binds a localhost port and appends `{pid, port, arguments, cwd}` as one line to the
-//! file `FAKE_CLAUDE_LOG` names, so a test finds each process the engine started, however many
-//! start. A test sends JSON lines `{id, method, params}` to the port and reads `{id, result}`.
-//! `FAKE_CLAUDE_SILENT` makes the fake read its input and answer nothing, not even `initialize`,
-//! so a thread stays starting and its log holds only what the engine appends before a process is
-//! up.
-//! `get_usage` answers a plan read that a test changes with `test/usage` (see `usage_answer`), or
-//! refuses it as a CLI without the control does with `test/usageUnsupported`. `test/usageHold`
-//! keeps the next reads unanswered until `test/usageRelease` answers them with the plan read then
-//! set, as a slow usage endpoint does. `FAKE_CLAUDE_PLAN` names a file holding the subscription
-//! type `initialize` reports, so a test chooses which account a start signs in as.
-//! `FAKE_CLAUDE_FAIL_START` names a file: while it exists, a start exits with the exit code it
-//! holds and a "Not logged in" message, so a test chooses which starts fail by writing the file.
-//! `FAKE_CLAUDE_EXIT_DELAY_MS` keeps the process alive that long after its input closes, as a CLI
-//! that takes time to exit does.
-
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -27,18 +7,14 @@ use serde_json::{Value, json};
 
 use crate::{fail, initialize_response, reply, send, usage_answer};
 
-/// How the fake answers an `interrupt` control.
 #[derive(Clone, Copy, PartialEq)]
 enum Interrupts {
     Acknowledge,
-    /// Never answers, as a CLI that stopped listening.
     Hang,
     Reject,
 }
 
-/// How the fake answers a `get_usage` control.
 enum Usage {
-    /// The window the test last set with `test/usage`, `{}` until it sets one.
     Answer(Value),
     Unsupported,
 }
@@ -46,11 +22,9 @@ enum Usage {
 struct Script {
     initializing: Option<Value>,
     received: Vec<Value>,
-    /// When each `received` frame arrived, in microseconds since the Unix epoch, for perf probes.
     received_at: Vec<u128>,
     interrupts: Interrupts,
     usage: Usage,
-    /// Whether reads wait for `test/usageRelease`, and the reads that wait.
     holding_usage: bool,
     held_usage: Vec<Value>,
 }
@@ -111,7 +85,6 @@ fn log_start(log: &Path, port: u16) {
         .append(true)
         .open(log)
         .expect("the start log is writable");
-    // One write, so concurrent starts never interleave a line.
     file.write_all(format!("{line}\n").as_bytes())
         .expect("the start log is writable");
 }
@@ -206,7 +179,6 @@ fn control_connection(stream: TcpStream, script: &Shared) {
 fn control(script: &Shared, method: &Value, params: &Value) -> Value {
     match method.as_str() {
         Some("test/received") => json!(lock(script).received),
-        // Microseconds since the Unix epoch, one per `test/received` frame.
         Some("test/receivedAt") => json!(lock(script).received_at),
         Some("test/emit") => {
             send(&params["message"]);
@@ -233,7 +205,6 @@ fn control(script: &Shared, method: &Value, params: &Value) -> Value {
     }
 }
 
-/// The controls that steer `get_usage`: what it answers, and whether answers wait for a release.
 fn usage_control(script: &Shared, method: &str, params: &Value) -> Value {
     let mut script = lock(script);
     match method {

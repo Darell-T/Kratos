@@ -1,8 +1,3 @@
-//! A controlled perf probe: how long the Claude provider takes to hand a message to the CLI,
-//! and to forward a streamed delta to a live subscriber, against the scripted fake. Ignored by
-//! default; run with `cargo test -p kratos-engine --test claude perf -- --ignored --nocapture`.
-//! The budgets were declared before the first measurement.
-
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kratos_protocol::{LiveUpdate, ThreadEventBody};
@@ -70,8 +65,6 @@ async fn perf_stream_forwarding_and_dispatch_stay_inside_their_budgets() {
         .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
         .await;
 
-    // Dispatch ends when the fake reads the message, by the fake's own clock, so how often the
-    // probe polls for it does not count.
     let mut dispatch = Vec::with_capacity(SAMPLES);
     let mut written = vec![A.to_owned()];
     for index in 0..SAMPLES {

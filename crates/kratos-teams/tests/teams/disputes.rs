@@ -1,8 +1,3 @@
-//! Disputes. The implementer can answer a finding with "disputed" and a reason. With a
-//! planner, the planner rules on every disputed finding. With none, the user rules. The reviewer
-//! never rules on its own finding. A planner's ruling takes effect at once, and its reasons stay in
-//! the record.
-
 use kratos_teams::decisions::{Decision, DecisionKind};
 use kratos_teams::facts::{Ended, Fact};
 use kratos_teams::fold::{Rejection, fold};
@@ -15,8 +10,6 @@ use kratos_teams::view::{
 use crate::replay::*;
 use crate::support::*;
 
-/// A three-member task in round 2 after the implementer disputed `disputes` findings the reviewer
-/// confirmed in round 1. The planner is ready to rule next.
 fn disputed_team(
     disputes: &[u32],
     planner: Vec<Ended>,

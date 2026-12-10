@@ -1,6 +1,3 @@
-//! The routes' side of [`Agent`], the provider that drives a thread, chosen by the thread's own
-//! provider. A thread's routes reach its agent through it, so a route is written once for both.
-
 use kratos_protocol::{
     AccessLimit, ApprovalDecision, ApprovalOutcome, Message, MessageId, MessageInput, Provider,
     QuestionOutcome, ThreadId, ThreadSettings,
@@ -12,7 +9,6 @@ use super::{ApiError, ServerState};
 use crate::providers::{Agent, ProviderError, Sent};
 
 impl ServerState {
-    /// The thread's record, archived or not. 404 for a thread that does not exist.
     pub(super) async fn provider_thread(
         &self,
         thread_id: &ThreadId,
@@ -24,8 +20,6 @@ impl ServerState {
             .await?)
     }
 
-    /// The active thread's record. 404 for a thread that does not exist, and 409 for an archived
-    /// one, whose agent takes no more work.
     pub(super) async fn active_provider_thread(
         &self,
         thread_id: &ThreadId,
@@ -45,15 +39,12 @@ impl ServerState {
             .provider)
     }
 
-    /// The agent of `provider`. 503 saying why when it cannot run.
     pub(super) fn agent_of(&self, provider: Provider) -> Result<Agent<'_>, ApiError> {
         self.providers
             .agent(provider)
             .map_err(ApiError::unavailable)
     }
 
-    /// The agent of `thread_id`'s provider. 404 for a thread that does not exist, 503 saying why
-    /// when its provider cannot run.
     pub(super) async fn agent(&self, thread_id: &ThreadId) -> Result<Agent<'_>, ApiError> {
         self.agent_of(self.provider_of(thread_id).await?)
     }
@@ -141,7 +132,6 @@ impl Agent<'_> {
         }
     }
 
-    /// Refuses settings the provider cannot run a thread with.
     pub(super) async fn check_settings(
         &self,
         settings: ThreadSettings,

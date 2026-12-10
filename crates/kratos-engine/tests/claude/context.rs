@@ -1,6 +1,3 @@
-//! The context a Claude thread fills: what each request reports while a turn runs, and
-//! what a turn's result says when it ends, over a real store, driving the scripted `fake-claude`.
-
 use kratos_protocol::{ContextUsage, LiveUpdate, ThreadEventBody, TurnId};
 use serde_json::{Value, json};
 
@@ -9,8 +6,6 @@ use crate::usage::{recorded, second_turn};
 
 #[tokio::test]
 async fn a_result_reports_the_last_requests_context_in_the_turn_and_live() {
-    // Catches context lost at the turn's end, the cache counted outside the input, or a window
-    // taken from the wrong place.
     let mut harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
     let (_, mut live) = harness.hub.watch_live(&harness.thread_id);
@@ -54,8 +49,6 @@ async fn a_result_reports_the_last_requests_context_in_the_turn_and_live() {
 
 #[tokio::test]
 async fn a_result_without_requests_reports_no_context() {
-    // Catches zeros reported for a turn whose result lists no request, which a client would draw
-    // as an empty context window.
     let mut harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
 
@@ -72,8 +65,6 @@ async fn a_result_without_requests_reports_no_context() {
 
 #[tokio::test]
 async fn the_context_is_the_last_request_not_the_first_the_sum_or_the_top_level() {
-    // Catches the three ways to read the wrong request: the first of several, the sum over the
-    // turn, or the cumulative top-level usage. Only the last request fills the window.
     let mut harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
 
@@ -118,8 +109,6 @@ async fn the_context_is_the_last_request_not_the_first_the_sum_or_the_top_level(
 
 #[tokio::test]
 async fn a_turn_with_no_reply_does_not_take_the_previous_turns_model_for_its_window() {
-    // Catches a window read from the model of an earlier turn: a turn that wrote no reply, with
-    // several models in its result, has no answering model and so no window.
     let mut harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
     harness
@@ -159,7 +148,6 @@ async fn a_turn_with_no_reply_does_not_take_the_previous_turns_model_for_its_win
     assert_eq!(context.unwrap().context_window, None);
 }
 
-/// A stream event of one request, carrying the tokens it has used so far.
 fn request_event(kind: &str, input: i64, cache_read: i64, output: i64) -> Value {
     let usage = json!({ "input_tokens": input, "cache_creation_input_tokens": 0,
                         "cache_read_input_tokens": cache_read, "output_tokens": output });
@@ -196,8 +184,6 @@ fn context(input: i64, cached: i64, output: i64, window: Option<i64>) -> Context
 
 #[tokio::test]
 async fn each_request_reports_its_context_live_before_the_turn_ends() {
-    // Catches context shown only when a turn ends, a request's cache counted outside its input,
-    // and a window guessed before any turn reported one or forgotten after one did.
     let harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
     let (_, mut live) = harness.hub.watch_live(&harness.thread_id);

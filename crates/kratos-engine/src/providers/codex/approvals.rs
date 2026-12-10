@@ -1,9 +1,3 @@
-//! Codex requests that wait on the user, approvals and questions, from their arrival to the answer
-//! Codex gets. Kratos keeps them by its own ids.
-//!
-//! Codex's request ids last only as long as its process, so they never leave the actor. Dropping an
-//! entry drops its `IncomingRequest`, which answers Codex if it still waits.
-
 use std::collections::{BTreeMap, HashMap};
 
 use kratos_codex_client::{IncomingRequest, RequestId, ServerRequest, ServerResponse, types};
@@ -19,7 +13,6 @@ use super::policy::{self, CommandRequest, Verdict};
 use super::servers::ServerKey;
 use super::{ProviderError, wire};
 
-/// An approval Codex waits on, with what its answer is built from.
 pub(super) struct WaitingApproval {
     request: IncomingRequest,
     answer: ApprovalAnswer,
@@ -28,7 +21,6 @@ pub(super) struct WaitingApproval {
 pub(super) enum ApprovalAnswer {
     Command,
     FileChange,
-    /// The permissions granted, from what was asked.
     Permissions(types::RequestPermissionProfile),
 }
 
@@ -48,15 +40,12 @@ impl ApprovalAnswer {
     }
 }
 
-/// Requests that wait on the user, by Kratos's ids. The store holds each one unsettled for as long
-/// as it is here.
 #[derive(Default)]
 pub(super) struct WaitingRequests {
     approvals: HashMap<ApprovalId, WaitingApproval>,
     questions: HashMap<QuestionId, IncomingRequest>,
 }
 
-/// The requests a closing step settles in the records.
 #[derive(Default)]
 pub(super) struct Closed {
     pub approvals: Vec<ApprovalId>,
@@ -68,7 +57,6 @@ impl WaitingRequests {
         self.approvals.is_empty() && self.questions.is_empty()
     }
 
-    /// The ids of every request here, for the write that closes them.
     pub(super) fn ids(&self) -> Closed {
         Closed {
             approvals: self.approvals.keys().cloned().collect(),
@@ -81,7 +69,6 @@ impl WaitingRequests {
         self.questions.extend(other.questions);
     }
 
-    /// Removes the request Codex numbered `codex_id`, adding its id to `closed`.
     fn withdraw(&mut self, codex_id: &RequestId, closed: &mut Closed) {
         self.approvals.retain(|id, waiting| {
             let withdrawn = &waiting.request.id == codex_id;
@@ -101,9 +88,6 @@ impl WaitingRequests {
 }
 
 impl Actor {
-    /// Codex no longer needs an answer: the request closes, and an answer sent later is dropped.
-    /// Each server numbers its own requests, so the thread of the server that withdrew it picks the
-    /// request among those of the same number.
     pub(super) async fn withdraw(&mut self, key: &ServerKey, codex_id: &RequestId) {
         let ServerKey::Thread(thread_id) = key else {
             return;
@@ -127,7 +111,6 @@ impl Actor {
 
     pub(super) async fn on_request(&mut self, key: &ServerKey, request: IncomingRequest) {
         let Some(thread_id) = self.thread_of(key, request.request.thread_id()) else {
-            // A thread Kratos does not run cannot be granted anything.
             refuse(request);
             return;
         };
@@ -215,7 +198,6 @@ impl Actor {
                 let question = wire::question(QuestionId::new(Uuid::new_v4().to_string()), params);
                 self.ask_question(thread_id, request, question).await;
             }
-            // Kratos shows no MCP forms yet, so the tool call that asked is declined.
             ServerRequest::McpElicitation(_) => refuse(request),
         }
     }
@@ -314,7 +296,6 @@ impl Actor {
             Ok(ApprovalOutcome::Decided { decision: recorded }) if *recorded == decision => {
                 waiting.request.answer(waiting.answer.response(decision));
             }
-            // Recorded otherwise, or not recorded: dropping the request answers Codex.
             _ => {}
         }
         outcome
@@ -373,7 +354,6 @@ impl Actor {
         outcome
     }
 
-    /// Takes the waiting request `take` finds out of whichever thread holds it, with that thread.
     fn take_waiting<T>(
         &mut self,
         mut take: impl FnMut(&mut WaitingRequests) -> Option<T>,
@@ -385,13 +365,11 @@ impl Actor {
     }
 }
 
-/// Answers a request Kratos will not put to the user with the refusal of its kind.
 fn refuse(request: IncomingRequest) {
     let refusal = wire::refusal(&request.request);
     request.answer(refusal);
 }
 
-/// Settles requests a step closed, in the same write as the step.
 pub(super) fn settle_closed(
     write: &mut ThreadWrite<'_>,
     closed: &Closed,

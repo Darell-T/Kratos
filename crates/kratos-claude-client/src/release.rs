@@ -1,16 +1,3 @@
-//! Which Claude Code release is installed, the newest one its updater would install, and that
-//! updater. None of it reads the account: `--version`, `doctor`, and `update` need no login.
-//!
-//! The newest release comes from the feed `claude update` itself reads for a native install
-//! (measured on 2.1.303: `{feed}/latest` answers `2.1.322`). It is fetched with the system's
-//! `curl`, which Windows 10 and later, macOS, and the Linux CI images ship, so the engine needs no
-//! TLS stack of its own.
-//!
-//! Kratos updates only the native install, which keeps each release in its own folder, so a
-//! thread already running keeps its release. Other installs (npm, Homebrew, WinGet) are updated by
-//! their own manager, which replaces files a running CLI still loads, so Kratos neither reads their
-//! newest release nor updates them.
-
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt;
@@ -25,22 +12,16 @@ use tokio::process::Command;
 
 use crate::launch::set_environment;
 
-/// How long `--version`, `doctor`, or the feed may take to answer.
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
-/// The native updater downloads a whole release without printing progress, and stopping it
-/// midway can leave a broken CLI, so it gets as long as a slow link needs.
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-/// The most [`update`] can take: `doctor`, the updater, then `--version`, each within its limit.
 pub const UPDATE_LIMIT: Duration =
     Duration::from_secs(READ_TIMEOUT.as_secs() + UPDATE_TIMEOUT.as_secs() + READ_TIMEOUT.as_secs());
-/// How much of a failed command's output an error keeps.
 const OUTPUT_KEPT: usize = 2_000;
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_FEED_FILESIZE_ARG: &str = "65536";
 const _: () = assert!(MAX_OUTPUT_BYTES == 65_536);
 const MAX_FEED_BYTES: usize = 256;
 
-/// A Claude Code release number, such as `2.1.303`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Version([u64; 3]);
 
@@ -53,8 +34,6 @@ impl Version {
 impl FromStr for Version {
     type Err = ParseVersionError;
 
-    /// Reads `major.minor.patch`. A prerelease suffix such as `-beta` is not a release Kratos
-    /// compares, so it fails.
     fn from_str(text: &str) -> Result<Version, ParseVersionError> {
         let mut parts = text.split('.').map(str::parse::<u64>);
         match ([parts.next(), parts.next(), parts.next()], parts.next()) {
@@ -77,11 +56,9 @@ impl fmt::Display for Version {
 #[error("not a Claude Code release number: {0:?}")]
 pub struct ParseVersionError(String);
 
-/// The newest release the installed copy's own updater would install.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Latest {
     Release(Version),
-    /// Kratos cannot tell, and the text says why.
     Unknown(String),
 }
 
@@ -111,8 +88,6 @@ pub enum ReleaseError {
     NotNative { method: String },
 }
 
-/// The release `program --version` reports, as `2.1.303 (Claude Code)`. The CLI gets the
-/// environment a session gets.
 pub async fn installed_version(
     program: &Path,
     env_set: &[(OsString, OsString)],
@@ -128,8 +103,6 @@ pub async fn installed_version(
         })
 }
 
-/// The newest release on the update channel `claude doctor` reports, read from `feed` for a
-/// native install.
 pub async fn latest_version(
     program: &Path,
     env_set: &[(OsString, OsString)],
@@ -165,14 +138,6 @@ pub async fn latest_version(
         })
 }
 
-/// Runs `claude update`, which installs the newest release on the CLI's channel, and returns
-/// the release installed afterward. Close every CLI first: the updater replaces files a running
-/// one may still load.
-///
-/// # Errors
-///
-/// [`ReleaseError::NotNative`], before anything is updated, when another manager installed the
-/// CLI.
 pub async fn update(
     program: &Path,
     env_set: &[(OsString, OsString)],
@@ -182,11 +147,6 @@ pub async fn update(
     installed_version(program, env_set).await
 }
 
-/// Whether Kratos may update this install, checked before anything is closed for an update.
-///
-/// # Errors
-///
-/// [`ReleaseError::NotNative`] when another manager installed the CLI.
 pub async fn check_native(
     program: &Path,
     env_set: &[(OsString, OsString)],
@@ -194,7 +154,6 @@ pub async fn check_native(
     native_doctor(program, env_set).await.map(|_| ())
 }
 
-/// What `claude doctor` prints, when Claude Code's own installer put the CLI in place.
 async fn native_doctor(
     program: &Path,
     env_set: &[(OsString, OsString)],
@@ -208,7 +167,6 @@ async fn native_doctor(
     }
 }
 
-/// `claude doctor`'s value after `label`, such as `native` after `Config install method:`.
 fn doctor_line<'a>(doctor: &'a str, label: &str) -> Option<&'a str> {
     doctor
         .lines()
@@ -242,7 +200,6 @@ fn feed_curl_args(url: &str) -> Result<Vec<&str>, ReleaseError> {
             url,
         ])
     } else if url.starts_with("file://") {
-        // Omit `--location` instead of passing `--proto-redir =none`, which Windows curl rejects.
         Ok(vec![
             "--fail",
             "--silent",
@@ -287,8 +244,6 @@ async fn read_tail<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> Vec<u8>
     kept.into()
 }
 
-/// Runs `program` with no input and returns what it printed, stdout then stderr. The whole
-/// process tree ends when it fails or runs out of time.
 async fn run(
     program: &Path,
     args: &[&str],
@@ -344,7 +299,6 @@ async fn run(
     }
 }
 
-/// The last [`OUTPUT_KEPT`] bytes of `output`, where an updater says why it failed.
 fn kept(output: &str) -> String {
     let output = output.trim();
     let mut start = output.len().saturating_sub(OUTPUT_KEPT);
@@ -384,8 +338,6 @@ mod tests {
 
     #[test]
     fn https_feed_curl_args_pin_protocol_redirects_size_and_end_of_options() {
-        // Catches unhardened `curl` calls allowing protocol downgrades, unlimited redirects,
-        // unbounded downloads, or option injection before the URL.
         let url = "https://example.com/latest";
         let args = feed_curl_args(url).unwrap();
         assert_eq!(
@@ -411,8 +363,6 @@ mod tests {
 
     #[test]
     fn file_feed_curl_args_pin_file_protocol_and_disable_redirects() {
-        // Catches local `file://` test feeds allowing redirects or missing `--proto =file`,
-        // `--max-filesize`, and `--`.
         let url = "file:///tmp/feed/latest";
         let args = feed_curl_args(url).unwrap();
         assert!(!args.contains(&"--location"), "{args:?}");
@@ -434,7 +384,6 @@ mod tests {
 
     #[test]
     fn unsupported_and_malformed_feed_urls_are_rejected_before_spawning_curl() {
-        // Catches `http://`, `ftp://`, curl flag injection, and control characters reaching curl.
         for bad in [
             "http://example.com/latest",
             "ftp://example.com/latest",
@@ -451,7 +400,6 @@ mod tests {
 
     #[tokio::test]
     async fn read_tail_caps_large_output_and_keeps_exact_trailing_bytes() {
-        // Catches unbounded `read_to_end` allowing a noisy or hostile child process to exhaust memory.
         let total = 200 * 1024;
         let data: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
         let limit = 64 * 1024;

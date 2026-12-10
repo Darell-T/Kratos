@@ -1,10 +1,3 @@
-//! A thread's turns: when the next queued message is written to Claude, how a message joins the
-//! turn that runs, how a stop ends it, and how a result closes it.
-//!
-//! A turn lasts while any message written to Claude lacks a result. Claude may take a
-//! message into the running turn or run it after, so each result closes the run it reports, and a
-//! message still waiting for its result starts the next run when Claude takes it.
-
 use kratos_claude_client::{Control, TurnResult};
 use kratos_protocol::{
     LiveUpdate, Message, MessageId, MessageStatus, Place, Provider, ThreadId, ThreadSettings,
@@ -23,13 +16,9 @@ use crate::providers::queue::mark_refused;
 use crate::providers::worktree_gone;
 use crate::usage::LimitStop;
 
-/// Why Kratos ends a CLI that was asked to stop and did not.
 const STOP_FAILED: &str = "Claude did not stop the turn; its process was closed";
 
 impl Actor {
-    /// Writes the thread's next queued message to Claude when nothing holds the queue: no message
-    /// is in flight, the queue is not paused, and a process with the right settings runs. Safe to
-    /// call at any time; it does nothing otherwise.
     pub(super) async fn dispatch(&mut self, thread_id: &ThreadId) {
         if !self.lifecycle.may_start_messages() {
             return;
@@ -41,7 +30,6 @@ impl Actor {
             return;
         }
         let Some((next, place)) = self.next_to_start(thread_id).await else {
-            // Nothing waits to be sent, so a pending start has no work.
             self.threads
                 .get_mut(thread_id)
                 .expect("found above")
@@ -86,8 +74,6 @@ impl Actor {
         let _ = self.open_session(thread_id, wanted, Vec::new()).await;
     }
 
-    /// The thread's first waiting message when it may start: the queue is not paused, and the
-    /// message is queued. A failed or uncertain message holds the queue until the user settles it.
     async fn next_to_start(&self, thread_id: &ThreadId) -> Option<(Message, Place)> {
         let thread_id = thread_id.clone();
         let next = self
@@ -134,8 +120,6 @@ impl Actor {
         self.deliver(thread_id, &message, settings);
     }
 
-    /// Writes `message` to Claude. It counts as in flight from here until a result names it, and a
-    /// turn it starts runs with `settings`.
     fn deliver(&mut self, thread_id: &ThreadId, message: &Message, settings: ThreadSettings) {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
@@ -188,7 +172,6 @@ impl Actor {
                 }
             }
             Err(error) => {
-                // The message never reached Claude's input, so sending it again is safe.
                 let nothing_to_stop = thread
                     .open_mut()
                     .map(|open| open.work.unsent(&message_id))
@@ -204,7 +187,6 @@ impl Actor {
         }
     }
 
-    /// Adds a queued message to the turn that runs instead of waiting for it to end.
     pub(super) async fn steer(
         &mut self,
         thread_id: &ThreadId,
@@ -251,7 +233,6 @@ impl Actor {
         .await
     }
 
-    /// Claude took the message with this uuid: the turn it joins is the one running, or starts.
     pub(super) async fn on_replay(&mut self, thread_id: &ThreadId, uuid: &str) {
         let taken = self
             .threads
@@ -332,7 +313,6 @@ impl Actor {
         self.dispatch(thread_id).await;
     }
 
-    /// Claude Code 2.1.322 can start a turn to report finished background work before reading its next input.
     pub(super) async fn start_background_turn(&mut self, thread_id: &ThreadId) {
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
@@ -367,10 +347,6 @@ impl Actor {
         }
     }
 
-    /// Records that Claude took `accept` into the turn that runs, starting one when none does, and
-    /// ends the turn with `end` when it has an outcome. The first write for a thread also records
-    /// the session and the plan that pays for it. One write, so the log never shows a message
-    /// accepted by a turn it has not started.
     pub(super) async fn record_run(
         &mut self,
         thread_id: &ThreadId,
@@ -445,8 +421,6 @@ impl Actor {
         }
     }
 
-    /// Asks Claude to interrupt the session's work. `waiters` and the stops already waiting hear
-    /// once Claude acknowledges or the work ends.
     pub(super) fn interrupt(&mut self, thread_id: &ThreadId, waiters: Vec<Reply<()>>) {
         let Some(open) = self
             .threads
@@ -505,7 +479,6 @@ impl Actor {
             return;
         };
         match result {
-            // The CLI is ending, and its exit answers every waiting stop.
             Err(
                 kratos_claude_client::RequestError::Exited(_)
                 | kratos_claude_client::RequestError::Closing,
@@ -519,7 +492,6 @@ impl Actor {
         }
     }
 
-    /// The turn was asked to stop and still runs, so Claude is closed.
     pub(super) fn on_stop_expired(&mut self, thread_id: &ThreadId, stop_id: StopId) {
         let expired = self
             .threads
@@ -532,8 +504,6 @@ impl Actor {
     }
 }
 
-/// The write of `record_run`: the thread's first session, the messages Claude took, the turn they
-/// join and its start when it is new, and its end when it has one.
 fn write_run(
     write: &mut ThreadWrite<'_>,
     session: Option<(String, Option<String>)>,
@@ -554,7 +524,6 @@ fn write_run(
     })
 }
 
-/// Accepts each of `messages` that is still being sent into `turn_id`, in the caller's write.
 fn accept_submitted(
     write: &mut ThreadWrite<'_>,
     messages: &[MessageId],

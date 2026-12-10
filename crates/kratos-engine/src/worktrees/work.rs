@@ -1,5 +1,3 @@
-//! A thread's finished work: its diff, a commit of it, and a pull request for it.
-
 use std::fmt;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -15,11 +13,8 @@ use super::index_lock::{IndexLock, PreparedReplacement};
 use super::{PlaceError, Worktrees, resolved, resolved_from_git};
 use crate::store_thread::StoreThread;
 
-/// The most patch text a diff returns, cut at a whole line. A client shows the rest by reading the
-/// folder itself.
 const MAX_PATCH_BYTES: usize = 4 * 1024 * 1024;
 
-/// A commit git is in the middle of making, which the next commit ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Underway {
     Merge,
@@ -61,10 +56,6 @@ impl Drop for ScratchIndex {
 }
 
 impl Worktrees {
-    /// What `folder` holds that `base` does not, or that its `HEAD` does not without a base, and
-    /// nothing from the rest of the repository. Built in a fresh private index from `HEAD` so new
-    /// files show, the user's staging stays untouched, and a copied stat cache cannot hide a
-    /// same-size edit.
     pub(crate) async fn diff(
         &self,
         folder: &Path,
@@ -101,8 +92,6 @@ impl Worktrees {
             self.seed_private_index(folder, head, index).await?;
         }
         self.stage_folder(folder, index).await?;
-        // A diff or text-conversion program the user's config names would run outside every
-        // sandbox, on files an agent wrote.
         let args = [
             "diff",
             "--cached",
@@ -184,8 +173,6 @@ impl Worktrees {
         self.git
             .run_in_index(folder, &["add", "--all", "--", "."], CHECKOUT, index)
             .await?;
-        // Carry over force-added ignored files that `git add --all` skips, excluding
-        // `skip-worktree` entries because `git add --force` rejects sparse-excluded paths.
         let args = [
             "ls-files",
             "-v",
@@ -228,8 +215,6 @@ impl Worktrees {
         Ok(())
     }
 
-    /// Reapplies `skip-worktree` bits from the real index so sparse-checkout files absent on disk
-    /// are not treated as deletions by `git add --all`.
     async fn seed_private_index(
         &self,
         cwd: &Path,
@@ -322,8 +307,6 @@ impl Worktrees {
         Ok(())
     }
 
-    /// Refuses a commit of `staged` that would change no file, except to conclude a merge, which
-    /// git records with both parents.
     async fn refuse_unless_staged(
         &self,
         folder: &Path,
@@ -343,9 +326,6 @@ impl Worktrees {
         }
     }
 
-    /// Refuses while a thread may be editing files a commit of `resolved_folder` would take: a
-    /// turn runs or is starting there. Its folder must hold `resolved_folder` or lie inside it, in
-    /// the checkout at `top`.
     async fn refuse_while_edited(
         &self,
         store: &StoreThread,
@@ -361,10 +341,6 @@ impl Worktrees {
         Ok(())
     }
 
-    /// Whether an agent working in `other` can edit files of `folder`, which is in the checkout at
-    /// `top`: one folder holds the other, and both are in that checkout. Folders are compared
-    /// with links and `..` resolved, so another path to a folder counts. A worktree inside a
-    /// project folder is a checkout of its own.
     async fn shares_files(
         &self,
         folder: &Path,
@@ -439,9 +415,6 @@ impl Worktrees {
         })
     }
 
-    /// Pushes the branch the thread's folder has checked out to `origin`, then opens a pull
-    /// request for it with the user's own `gh` and returns its address. A branch that is
-    /// `origin`'s default is refused before the push, which would put the work on it unreviewed.
     pub(crate) async fn pull_request(
         &self,
         thread: &ProviderThread,
@@ -464,7 +437,6 @@ impl Worktrees {
         }
         let push = ["push", "--set-upstream", "origin", &branch];
         self.git.run(folder, &push, CHECKOUT).await?;
-        // `=` keeps a title or body that starts with a dash from reading as a flag.
         let args = [
             "pr".to_owned(),
             "create".to_owned(),
@@ -476,9 +448,6 @@ impl Worktrees {
         Ok(created.lines().last().unwrap_or_default().trim().to_owned())
     }
 
-    /// The branch `origin`'s `HEAD` names, which `gh` opens a pull request against. A remote that
-    /// names none, as an empty one does, is refused: a push there would publish the thread's
-    /// branch as its first branch, which GitHub makes the default.
     async fn default_branch(&self, folder: &Path) -> Result<String, PlaceError> {
         let args = ["ls-remote", "--symref", "origin", "HEAD"];
         let listed = self.git.run(folder, &args, CHECKOUT).await?;

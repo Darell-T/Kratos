@@ -1,7 +1,3 @@
-//! Removing a worktree Kratos made once every thread in it is archived. Keep moves a clean
-//! checkout into a same-volume trash folder so late saves through open handles survive until
-//! Kratos empties expired trash; Discard deletes immediately. Branches always stay.
-
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,8 +16,6 @@ use crate::store_thread::StoreThread;
 
 const TRASH_RETENTION: Duration = Duration::from_hours(7 * 24);
 const TRASH_SLOT_LEN: usize = WORKTREES_FOLDER.len() - TRASH_FOLDER.len() + 1;
-/// Replaces `<slot>/.git` on Keep so git run in a trashed worktree fails with "not a git
-/// repository" instead of walking up to the project's `.git`.
 const TRASH_GIT_SENTINEL: &str = "gitdir: .kratos-archived-worktree\n";
 const GITLINK_MODE: &[u8] = b"160000";
 
@@ -46,8 +40,6 @@ struct TrashSlot {
 }
 
 impl Worktrees {
-    /// Removes the worktree at `place` when Kratos made it and no unarchived thread works in it.
-    /// The project folder and borrowed worktrees are never removed.
     pub(crate) async fn clean_up(
         &self,
         store: &StoreThread,
@@ -66,7 +58,6 @@ impl Worktrees {
         }
     }
 
-    /// Finishes worktrees left unfinished by an earlier engine and empties expired trash entries.
     pub async fn sweep(&self, store: &StoreThread, unfinished: Vec<KratosWorktree>) {
         for worktree in unfinished {
             let path = &worktree.path;
@@ -105,8 +96,6 @@ impl Worktrees {
             Removal::Done => return Ok(Cleanup::Removed),
             Removal::Started { repository, claim } => (repository, claim),
         };
-        // Checked after `removing` is recorded so no new thread can start inside `recorded.path`
-        // unseen.
         let cleanup = if holds_a_thread(store, Path::new(&recorded.path)).await? {
             Cleanup::InUse
         } else {
@@ -150,10 +139,6 @@ impl Worktrees {
         }
     }
 
-    /// Removes what Kratos left at a reservation no thread took: a checkout it stopped before
-    /// locking, or the folder of a checkout that stopped partway. Kratos found the path free
-    /// before reserving it and no thread ever worked there, so nothing in it is the user's, unless
-    /// it is now a checkout of another repository.
     pub(super) async fn remove_reservation_leftover(
         &self,
         repository: &Path,
@@ -261,7 +246,6 @@ impl Worktrees {
         Ok(KeepCheck::Clean)
     }
 
-    /// `HEAD` when no ref holds it, so only the worktree keeps that commit reachable.
     async fn unreachable_head(&self, folder: &Path) -> Result<Option<String>, PlaceError> {
         let holders = [
             "for-each-ref",
@@ -316,8 +300,6 @@ async fn move_to_trash(
     branch: Option<String>,
     files: LeftFiles,
 ) -> Result<Cleanup, PlaceError> {
-    // Discard renames too: a held folder refuses the rename with nothing deleted, whereas an
-    // in-place delete would remove `.git` first and leave a folder no retry can recognize.
     let trash_dir = trash_root(folder)?;
     ignore_everything_in(&trash_dir).await?;
     let slot = pick_free_trash_slot(&trash_dir, recorded).await?;
@@ -413,7 +395,6 @@ async fn find_our_admin(
     Ok(None)
 }
 
-/// The folders in `repository`'s `worktrees` folder that git keeps for a worktree at `folder`.
 async fn git_admin_folders_for(
     repository: &Path,
     folder: &Path,
@@ -518,7 +499,6 @@ async fn write_trash_meta(
         .map_err(|source| PlaceError::io(meta_path, source))
 }
 
-/// Avoids Git for Windows's 260-character path limit when `core.longpaths` is false.
 async fn remove_tree(path: &Path) -> Result<(), PlaceError> {
     match tokio::fs::remove_dir_all(path).await {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(PlaceError::CannotRemove {
@@ -529,8 +509,6 @@ async fn remove_tree(path: &Path) -> Result<(), PlaceError> {
     }
 }
 
-/// Whether `listed` (`git ls-files -v -s -z`) names any gitlink whose folder in `folder` is
-/// non-empty, matching `git worktree remove`'s submodule refusal.
 async fn has_initialized_submodule(folder: &Path, listed: &[u8]) -> bool {
     for entry in git::ls_files_entries(listed) {
         if entry.mode != Some(GITLINK_MODE) {
@@ -590,8 +568,6 @@ mod tests {
 
     #[tokio::test]
     async fn empty_expired_in_ignores_dotdot_json_traversal_payload() {
-        // Catches `Path::with_extension("")` turning `.kratos-trash/...json` into `<trash>/..`
-        // (the repository root) and wiping the repository on startup.
         let root = tempfile::tempdir().unwrap();
         let repo = root.path().join("repo");
         let trash = repo.join(TRASH_FOLDER);

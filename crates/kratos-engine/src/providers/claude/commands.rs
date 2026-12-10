@@ -1,10 +1,8 @@
-//! What handles ask of the actor. `on_command` hands each command to the method that serves it.
-
 use super::actor::{Actor, Command};
 use super::settings::check_settings;
 
 impl Actor {
-    // #lizard forgives: one arm per command, each a call.
+    // #lizard forgives
     pub(super) async fn on_command(&mut self, command: Command) {
         match command {
             Command::Decide {

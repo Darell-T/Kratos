@@ -1,6 +1,3 @@
-//! The account Codex runs under: the plan that pays for it, its usage, and the turns
-//! that stop at its usage limit.
-
 use kratos_codex_client::{Codex, RequestError, methods, types};
 use kratos_protocol::Provider;
 
@@ -49,7 +46,6 @@ impl Actor {
         }
     }
 
-    /// Reads the account's usage; a read finished after the account changed is dropped.
     pub(super) fn read_usage(
         &self,
         key: &ServerKey,

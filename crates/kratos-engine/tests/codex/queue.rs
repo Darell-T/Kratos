@@ -1,6 +1,3 @@
-//! The queue's delivery rules, ported from the TypeScript provider's reliability and
-//! turn tests.
-
 use std::time::Duration;
 
 use kratos_engine::providers::{ProviderError, Sent};
@@ -13,7 +10,6 @@ const THREAD: &str = "thread-A";
 
 #[tokio::test]
 async fn resuming_while_a_message_is_being_sent_tells_the_user_to_wait() {
-    // Catches resume telling the user to retry or discard a message still being sent.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;
@@ -44,8 +40,6 @@ async fn resuming_while_a_message_is_being_sent_tells_the_user_to_wait() {
 
 #[tokio::test]
 async fn runs_queued_messages_one_at_a_time_in_the_order_sent() {
-    // Catches a queue that starts the next message before the turn before it is confirmed
-    // finished, or out of order.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.send("b", "second").await;
@@ -70,8 +64,6 @@ async fn runs_queued_messages_one_at_a_time_in_the_order_sent() {
 
 #[tokio::test]
 async fn a_message_codex_refused_twice_before_running_it_fails_and_holds_the_queue() {
-    // Catches a refusal that is retried without bound, or one that lets the next message run as
-    // if nothing happened.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.send("b", "second").await;
@@ -106,8 +98,6 @@ async fn a_message_codex_refused_twice_before_running_it_fails_and_holds_the_que
 
 #[tokio::test]
 async fn an_uncertain_delivery_is_never_sent_again_and_holds_newer_messages() {
-    // Catches the never-resend rule broken: resending a message Codex may have acted on, or
-    // letting a newer message overtake it.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;
@@ -143,8 +133,6 @@ async fn an_uncertain_delivery_is_never_sent_again_and_holds_newer_messages() {
 
 #[tokio::test]
 async fn discarding_an_uncertain_message_codex_never_got_cancels_it_and_frees_the_queue() {
-    // Catches a discard that resends the message, or that leaves the queue held after the user
-    // settled the only message holding it.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;
@@ -169,8 +157,6 @@ async fn discarding_an_uncertain_message_codex_never_got_cancels_it_and_frees_th
 
 #[tokio::test]
 async fn a_delivery_the_history_shows_is_recorded_as_accepted() {
-    // Catches a lost start answer treated as a lost message: Codex's history holds the message,
-    // so it was delivered, and its turn runs.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     let held = harness.held("turn/start", 1).await;
@@ -205,8 +191,6 @@ async fn a_delivery_the_history_shows_is_recorded_as_accepted() {
 
 #[tokio::test]
 async fn sending_an_id_again_returns_the_first_message_and_queues_nothing() {
-    // Catches a client retry after a lost reply queuing the same message twice, and identical
-    // text under different ids merged into one.
     let harness = Harness::start(Options::default()).await;
 
     let first = harness.send("a", "same text").await;
@@ -220,7 +204,6 @@ async fn sending_an_id_again_returns_the_first_message_and_queues_nothing() {
 
 #[tokio::test]
 async fn an_eleventh_waiting_message_is_refused_without_being_stored() {
-    // Catches a queue with no limit, which lets a stuck thread grow without bound.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("m0", "first").await;
     harness.held("turn/start", 1).await;
@@ -235,7 +218,6 @@ async fn an_eleventh_waiting_message_is_refused_without_being_stored() {
 
 #[tokio::test]
 async fn a_failed_turn_pauses_the_messages_behind_it_until_the_user_resumes() {
-    // Catches follow-ups that run after a failed turn, when they may depend on its work.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.send("b", "second").await;
@@ -266,8 +248,6 @@ async fn a_failed_turn_pauses_the_messages_behind_it_until_the_user_resumes() {
 
 #[tokio::test]
 async fn a_failed_turn_with_nothing_queued_leaves_the_next_message_free_to_run() {
-    // Catches a pause that outlives the failure it reports, so the user's next message would wait
-    // for a resume nobody asked for (lane 7: the next message after a crash succeeds).
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;
@@ -293,8 +273,6 @@ async fn a_failed_turn_with_nothing_queued_leaves_the_next_message_free_to_run()
 
 #[tokio::test]
 async fn a_completion_that_beats_the_start_answer_ends_the_turn_once_it_is_known() {
-    // Catches a completion dropped because the turn's id was not known yet, which would leave the
-    // thread showing a running turn forever.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.send("b", "second").await;
@@ -312,7 +290,6 @@ async fn a_completion_that_beats_the_start_answer_ends_the_turn_once_it_is_known
 
 #[tokio::test]
 async fn a_stop_waits_for_the_turn_to_end_before_the_next_message_starts() {
-    // Catches the next message starting when Codex accepts the stop, before the turn has ended.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;
@@ -384,7 +361,6 @@ async fn a_stop_takes_back_the_queued_messages_as_drafts_and_a_message_sent_afte
 
 #[tokio::test]
 async fn a_long_turn_is_never_stopped_by_kratos_and_the_queue_runs_after_it() {
-    // Catches Kratos stopping a healthy turn because it ran long, or pausing the queue behind it.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.send("b", "second").await;
@@ -493,8 +469,6 @@ async fn a_stopped_turn_codex_does_not_end_closes_codex_and_ends_interrupted() {
 
 #[tokio::test]
 async fn a_message_queued_behind_a_stop_codex_ignores_runs_after_the_kill() {
-    // Catches the kill after a stop timeout counting as a failed start, which paused the queue
-    // with "Codex keeps failing to start" and left the next message queued.
     let mut harness = Harness::start(Options {
         stop_timeout: Duration::from_millis(300),
         ..Options::default()
@@ -538,8 +512,6 @@ async fn a_message_queued_behind_a_stop_codex_ignores_runs_after_the_kill() {
 
 #[tokio::test]
 async fn codex_exiting_mid_start_leaves_the_message_uncertain() {
-    // Catches a start whose answer died with the process treated as refused, which would let the
-    // user resend work Codex may have begun.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;
@@ -584,7 +556,6 @@ async fn a_thread_codex_closes_mid_turn_ends_its_turn_as_failed() {
 
 #[tokio::test]
 async fn a_late_start_answer_for_a_discarded_message_leaves_the_next_message_alone() {
-    // Catches a turn/start answer credited to whichever message is starting when it arrives.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;
@@ -624,8 +595,6 @@ async fn a_late_start_answer_for_a_discarded_message_leaves_the_next_message_alo
 
 #[tokio::test]
 async fn a_refused_start_for_a_discarded_message_is_not_sent_again() {
-    // Catches the one retry of a refused turn/start going out after the user discarded the
-    // message, so Codex runs work Kratos shows as cancelled.
     let mut harness = Harness::start(Options::default()).await;
     harness.send("a", "first").await;
     harness.held("turn/start", 1).await;

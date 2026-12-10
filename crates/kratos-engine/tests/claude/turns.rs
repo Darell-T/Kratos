@@ -1,6 +1,3 @@
-//! The TypeScript engine's Claude turn scenarios against the Rust provider: when a
-//! message is written to Claude, what accepts it, what ends a turn, and how a stop settles.
-
 use std::time::Duration;
 
 use kratos_engine::providers::Sent;
@@ -16,7 +13,6 @@ fn accepted_by(status: &MessageStatus, turn: &str) -> bool {
     matches!(status, MessageStatus::Accepted { turn_id } if turn_id.as_str() == turn)
 }
 
-/// The turns the log shows started and ended, in order, as `started A` and `ended A interrupted`.
 fn turn_trail(log: &[ThreadEventBody]) -> Vec<String> {
     log.iter()
         .filter_map(|event| match event {
@@ -39,9 +35,6 @@ fn turn_trail(log: &[ThreadEventBody]) -> Vec<String> {
 
 #[tokio::test]
 async fn launches_claude_lazily_and_delivers_queued_messages_one_turn_at_a_time_in_order() {
-    // Catches a CLI started before a message needs one, a launch missing the flags that
-    // isolate settings and remove Claude's command tools, a second message written before the
-    // turn ahead of it has a result, and a turn that does not end on its result.
     let mut harness = Harness::start(Options::default()).await;
     assert!(
         harness.launches().is_empty(),
@@ -104,7 +97,6 @@ async fn launches_claude_lazily_and_delivers_queued_messages_one_turn_at_a_time_
     harness.accept(&launch, C).await;
     harness.finish(&launch, &[C], json!({})).await;
     harness.message_becomes(C, |s| accepted_by(s, C)).await;
-    // C is accepted before its result arrives, so the thread is read once C's turn has ended.
     harness
         .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { turn_id, .. } if turn_id.as_str() == C))
         .await;
@@ -131,8 +123,6 @@ async fn launches_claude_lazily_and_delivers_queued_messages_one_turn_at_a_time_
 
 #[tokio::test]
 async fn records_the_plan_that_pays_for_the_session_and_never_the_account() {
-    // Catches the account's email or organization reaching the records, and a session
-    // that is not recorded under the plan Claude reported.
     let harness = Harness::start(Options::default()).await;
     let launch = {
         harness.send(A, "hello").await;
@@ -420,9 +410,6 @@ async fn a_failed_turn_pauses_follow_up_messages_until_the_queue_is_resumed() {
 #[tokio::test]
 async fn keeps_the_thread_busy_until_every_steered_message_has_a_result_folded_into_the_turn_or_run_on_its_own()
  {
-    // Catches a queued message started while a steered one still has no result, a folded message
-    // that is accepted by a turn of its own, and a steered message that runs after the turn
-    // that is not accepted by its own turn.
     let harness = Harness::start(Options::default()).await;
     let launch = harness.begin(A, 1).await;
     for (id, text) in [(B, "B"), (C, "C"), (D, "D"), (E, "E")] {
@@ -479,9 +466,6 @@ async fn keeps_the_thread_busy_until_every_steered_message_has_a_result_folded_i
 #[tokio::test]
 async fn stops_steered_input_that_outlives_a_stopped_run_with_a_new_interrupt_that_a_late_failure_of_the_first_cannot_undo()
  {
-    // Catches steered work the CLI goes on with after the stopped run's result, which Stop rules
-    // out, and an earlier interrupt's timeout that undoes the later one, so nothing closes a CLI
-    // that ignores both.
     let harness = Harness::start(Options {
         stop_timeout: Duration::from_millis(2500),
         control_timeout: Duration::from_millis(1000),
@@ -547,8 +531,6 @@ async fn stops_steered_input_that_outlives_a_stopped_run_with_a_new_interrupt_th
 
 #[tokio::test]
 async fn an_idle_session_closes_after_the_idle_window_and_the_next_message_resumes_it() {
-    // Catches an unused CLI kept running forever, and a closed idle session whose next message
-    // starts a new conversation instead of resuming the thread's own.
     let mut harness = Harness::start(Options {
         idle_close: Duration::from_millis(300),
         ..Options::default()
@@ -608,7 +590,6 @@ async fn a_session_with_a_background_task_running_is_not_closed_as_idle() {
 
 #[tokio::test]
 async fn a_turn_that_runs_past_the_idle_window_keeps_its_process() {
-    // Catches the idle check closing a CLI that is working on a turn.
     let mut harness = Harness::start(Options {
         idle_close: Duration::from_millis(300),
         ..Options::default()
@@ -637,8 +618,6 @@ async fn a_turn_that_runs_past_the_idle_window_keeps_its_process() {
 
 #[tokio::test]
 async fn cross_thread_message_prepends_sender_label_and_permission_limit_for_claude() {
-    // Catches `claude::wire::user_content` ignoring `message.origin`, omitting the sender thread
-    // label and lowered permission notice that Codex delivers on cross-thread messages.
     let harness = Harness::start(Options::default()).await;
     let sender = harness.another_thread("sender").await;
     let origin = MessageOrigin::Thread {

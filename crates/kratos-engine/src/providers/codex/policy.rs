@@ -1,8 +1,3 @@
-//! What Kratos does with each request Codex sends for approval: accept it, or ask the user and say
-//! why. Every turn runs under Codex's `untrusted` approval policy, which measurement showed sends
-//! every command and every patch here first, so this is where the thread's permission takes
-//! effect.
-
 use std::path::Path;
 
 use kratos_codex_client::types;
@@ -17,39 +12,28 @@ use super::profiles::{Profile, ProtectedFolders};
 use crate::providers::danger;
 use crate::providers::writes::{self, Destination};
 
-/// The policy every thread and turn opens with, so each request reaches this module first.
 pub(super) const APPROVAL_POLICY: types::AskForApproval = types::AskForApproval::Untrusted;
-/// Codex's requests go to the user through Kratos, never to Codex's own reviewer.
 pub(super) const APPROVALS_REVIEWER: types::ApprovalsReviewer = types::ApprovalsReviewer::User;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Accept,
     Ask(AskReason),
-    /// Refuse without asking, because Codex would ignore the user's yes.
     Decline,
 }
 
-/// The parts of a command approval request the decision reads.
 #[derive(Clone, Copy, Debug)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Codex asks for more paths and for network access separately, in any combination"
 )]
 pub(super) struct CommandRequest<'a> {
-    /// The command as Codex shows it: its words joined with shell quoting.
     pub command: Option<&'a str>,
-    /// The agent's reason for asking, which Codex sends with a request to leave the sandbox.
     pub reason: Option<&'a str>,
     pub wants_more_permissions: bool,
     pub wants_network: bool,
 }
 
-/// Ask me asks about everything. Under the other permissions a command runs without asking
-/// unless it asks to leave the sandbox, the dangerous-command check flags it for anything but a
-/// delete, or it starts a shell or interpreter whose later input Kratos would never see. Plan mode
-/// changes the sandbox, not what asks: its profile writes nothing. A request the sandbox cannot
-/// grant is declined before any of that.
 pub(super) fn decide_command(
     settings: &ThreadSettings,
     request: &CommandRequest<'_>,
@@ -76,10 +60,6 @@ pub(super) fn decide_command(
     Verdict::Accept
 }
 
-/// An approved patch writes wherever its paths point, outside the sandbox, so its paths decide, by
-/// the rule a Claude write follows: Approve for me asks before a write outside the workspace.
-/// `changes` is `None` when Codex has not said which files the patch touches. Relative paths are
-/// read against the thread's `folder`.
 pub fn decide_patch(
     settings: &ThreadSettings,
     changes: Option<&[FileChange]>,
@@ -118,10 +98,6 @@ pub(super) fn decide_permissions(settings: &ThreadSettings, access: &ExtraAccess
     Verdict::Ask(AskReason::Escalation)
 }
 
-/// Every sandboxed profile denies Kratos's data folder, so the agent cannot read the client token.
-/// While a profile denies a folder, Codex 0.159.1 runs an approved request to leave the sandbox, or
-/// to widen it, inside the same sandbox, and the write the user approved still fails. A request
-/// for network access is the exception: Codex still honors it.
 fn sandbox_cannot_grant(settings: &ThreadSettings, request: &CommandRequest<'_>) -> bool {
     let wants_out = request.reason.is_some() || request.wants_more_permissions;
     denies_sandbox_widening(settings, wants_out, request.wants_network)
@@ -146,7 +122,6 @@ fn asks_every_action(permission: Permission) -> bool {
     }
 }
 
-/// The file a change writes, and the file a move writes to.
 fn changed_paths(change: &FileChange) -> impl Iterator<Item = &str> {
     let moved_to = match &change.kind {
         FileChangeKind::Update {
@@ -199,8 +174,6 @@ mod tests {
 
     #[test]
     fn each_permission_asks_about_what_it_should() {
-        // Catches a delete that asks, an Ask me thread that runs anything unasked, and a check
-        // that misses a bare shell started inside Codex's login shell wrapper.
         let cases = [
             (
                 "/bin/bash -lc 'cargo test'",
@@ -277,8 +250,6 @@ mod tests {
 
     #[test]
     fn a_request_to_leave_the_sandbox_asks_under_full_access() {
-        // Catches an escalation accepted under Full access, which would hand the agent extra
-        // permissions such as a write root in a protected folder.
         let escalations = [
             CommandRequest {
                 reason: Some("needs ~/.ssh"),
@@ -301,9 +272,6 @@ mod tests {
 
     #[test]
     fn a_sandboxed_thread_declines_a_request_to_leave_the_sandbox_without_asking() {
-        // Catches asking the user a question whose yes changes nothing: Codex keeps the command in
-        // the sandbox, so the approved write fails. Network access still asks, because Codex
-        // honors it.
         let leaving = [
             CommandRequest {
                 reason: Some("needs ~/Desktop"),
@@ -340,8 +308,6 @@ mod tests {
 
     #[test]
     fn a_patch_into_a_protected_folder_asks_whatever_the_permission() {
-        // Catches the measured gap: an approved patch writes into a read-only protected folder,
-        // and a move counts as a write to its destination.
         let root = tempfile::tempdir().unwrap();
         let home = std::fs::canonicalize(root.path()).unwrap();
         let folder = home.join("work/repo");
@@ -409,8 +375,6 @@ mod tests {
 
     #[test]
     fn a_patch_asks_under_ask_me_and_plan_mode_and_when_its_files_are_unknown() {
-        // Catches a planning thread whose patch is accepted, which would write despite its
-        // read-only sandbox, and a patch accepted before Kratos saw which files it touches.
         let folder = Path::new("/work/repo");
         let inside = [change(
             "src/main.rs",

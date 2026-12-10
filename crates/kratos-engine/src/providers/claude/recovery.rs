@@ -1,11 +1,3 @@
-//! Settling unfinished Claude work after an engine restart or a CLI exit.
-//!
-//! No CLI outlives the engine that started it, so after a restart nothing runs: a turn the log
-//! shows running ended, and a message written to a CLI may or may not have reached the transcript.
-//! The transcript is Claude's own record of what it took, so it settles each message: one it
-//! holds was delivered, one it lacks is unknown, never undelivered, unless Claude had not begun a
-//! turn, and a transcript cut off mid-write makes every other message unknown.
-
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::Instant;
@@ -32,21 +24,15 @@ use crate::usage::{LimitStop, UsageTracker};
 
 const RESTARTED: &str = "Kratos restarted before Claude confirmed it had the message";
 
-/// Messages written to a CLI that is gone, and what is known about the turn they were in.
 pub(super) struct Settling {
     pub sent: Vec<MessageId>,
-    /// The turn the log shows running, which the accepted messages belong to.
     pub run: Option<TurnId>,
-    /// Claude had begun a turn in the process, so a message it lacks may still have been taken.
     pub began_turn: bool,
-    /// Why the messages are in doubt: the exit's text.
     pub reason: String,
 }
 
-/// What the transcript says of one message.
 enum Verdict {
     Delivered,
-    /// Claude never began a turn, so it never took the message, and sending it again is safe.
     NeverTaken,
     Uncertain,
 }
@@ -61,7 +47,6 @@ fn verdict(native: &str, delivered: &DeliveredMessages, began_turn: bool) -> Ver
     }
 }
 
-/// Settles each message still being sent by what the transcript holds, in the caller's write.
 pub(super) fn settle_messages(
     write: &mut ThreadWrite<'_>,
     settling: &Settling,
@@ -95,7 +80,6 @@ pub(super) fn settle_messages(
 }
 
 impl Actor {
-    /// Settles what the last engine left, then returns the actor.
     pub(super) async fn recover(
         settings: ClaudeSettings,
         hub: Hub,
@@ -109,8 +93,6 @@ impl Actor {
             let settling = Settling {
                 sent: work.sending,
                 run: work.running,
-                // An earlier engine's process may have begun a turn, so a message its transcript
-                // does not hold is uncertain, even when there is no transcript at all.
                 began_turn: true,
                 reason: RESTARTED.to_owned(),
             };
@@ -144,7 +126,6 @@ impl Actor {
     }
 
     pub(super) async fn on_exit(&mut self, thread_id: &ThreadId, exit: Exit) {
-        // A failed close parks the provider, which takes the session; the check below sees that.
         let _ = self.close_requests(thread_id, None, "Claude exited").await;
         let Some(thread) = self.threads.get_mut(thread_id) else {
             return;
@@ -170,7 +151,6 @@ impl Actor {
         }
         if in_flight.is_empty() && run.is_none() {
             if closed_by_kratos {
-                // Messages sent while Kratos closed the CLI waited for it to exit.
                 self.dispatch(thread_id).await;
             }
             return;
@@ -194,8 +174,6 @@ impl Actor {
                     };
                     end_turn(write, turn_id, end, changes)
                 }
-                // No turn started, but messages were in flight, so the user must hear why the
-                // process ended.
                 None => write
                     .pause(PauseReason::Unavailable { error: reason })
                     .map(|_| ()),
@@ -241,7 +219,6 @@ impl Actor {
                 if self.refuse_if_parked().is_err() {
                     return;
                 }
-                // A transcript that cannot be read proves nothing, so every message is unknown.
                 let delivered = result.unwrap_or_else(|error| {
                     eprintln!("claude: cannot read the transcript: {error}");
                     DeliveredMessages {
@@ -260,8 +237,6 @@ impl Actor {
     }
 }
 
-/// What a Claude thread has unfinished: the turn the log shows running and the messages being
-/// sent, with where its transcript lives.
 struct Unfinished {
     approvals: Vec<kratos_protocol::ApprovalId>,
     questions: Vec<kratos_protocol::QuestionId>,

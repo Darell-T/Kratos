@@ -1,6 +1,3 @@
-//! A scripted Responses API for real-Codex integration tests. Only model responses are fake:
-//! Codex still chooses its tools, asks Kratos for approval, and executes through its sandbox.
-
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,10 +10,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::{Value, json};
 
-/// One response in a deterministic model script.
 pub enum Reply {
     Command(String),
-    /// A command that asks to run outside the sandbox, with the agent's reason.
     EscalatedCommand(String),
     Text(String),
 }
@@ -33,7 +28,6 @@ struct Script {
     requests: Vec<Value>,
 }
 
-/// Owns a localhost server. Dropping it stops accepting requests.
 pub struct Server {
     address: SocketAddr,
     script: Arc<Mutex<Script>>,
@@ -75,7 +69,6 @@ impl Server {
             .extend(replies);
     }
 
-    /// Full request bodies, including the tools Codex advertised and subsequent tool results.
     pub fn requests(&self) -> Vec<Value> {
         self.script
             .lock()
@@ -84,7 +77,6 @@ impl Server {
             .clone()
     }
 
-    /// Tool results returned to the model, deduplicated by call id across repeated input history.
     pub fn tool_outputs(&self) -> Vec<Value> {
         let mut outputs = std::collections::BTreeMap::new();
         for request in self.requests() {

@@ -1,5 +1,3 @@
-//! Privacy checks over every committed recording, including native transcript samples and launches.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -145,13 +143,11 @@ fn check_directory(path: &Path) {
 
 #[test]
 fn recorded_transcripts_contain_no_account_identity_or_local_user_paths() {
-    // Catches publishing an unsanitized recording or native session sample.
     check_directory(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/transcripts"));
 }
 
 #[test]
 fn checker_rejects_a_planted_email_path_and_real_session_id() {
-    // Catches a privacy checker that passes because its fixture list is already clean.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("planted.jsonl");
     for planted in [
@@ -172,7 +168,6 @@ fn checker_rejects_a_planted_email_path_and_real_session_id() {
 
 #[test]
 fn checker_rejects_a_path_split_across_two_streamed_deltas() {
-    // Catches a checker that inspects one delta at a time, so a path cut between two deltas passes.
     let delta = |text: &str| {
         serde_json::json!({"dir":"in","msg":{"type":"stream_event","api_message_id":"msg_1",
             "event":{"type":"content_block_delta","index":0,

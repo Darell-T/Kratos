@@ -1,6 +1,3 @@
-//! What a CLI sends: messages become thread events and live updates, and controls reach Kratos
-//! permission, question, hook, and MCP handlers.
-
 use std::time::Instant;
 
 use kratos_claude_client::{Assistant, Incoming, IterationTokens, StreamEvent, StreamMessage};
@@ -22,7 +19,6 @@ impl Actor {
             .get(&thread_id)
             .is_some_and(|thread| thread.epoch == epoch && thread.open().is_some());
         if !current {
-            // A request dropped here is answered with an error, so the old CLI is not left waiting.
             return;
         }
         if let Some(open) = self
@@ -72,8 +68,6 @@ impl Actor {
             StreamMessage::StreamEvent(stream) => self.on_stream(thread_id, &stream),
             StreamMessage::Result(result) => self.on_result(thread_id, result).await,
             StreamMessage::RateLimit(event) => self.on_rate_limit(thread_id, event).await,
-            // The CLI retries by itself and Kratos sends nothing for it, but the user sees why the
-            // turn is waiting.
             StreamMessage::ApiRetry(retry) => {
                 let status = retry
                     .error_status
@@ -92,7 +86,6 @@ impl Actor {
         }
     }
 
-    /// Claude has begun a turn, so a message it was sent is no longer certain to be unseen.
     fn note_turn_began(&mut self, thread_id: &ThreadId) {
         if let Some(open) = self
             .threads
@@ -104,7 +97,6 @@ impl Actor {
         }
     }
 
-    /// Saves each reply and tool call of a completed assistant message.
     async fn on_assistant(&mut self, thread_id: &ThreadId, assistant: &Assistant) {
         let ids = assistant.user_message_uuids.as_deref().unwrap_or_default();
         let turn = self.assistant_turn(thread_id, ids).await;
@@ -154,8 +146,6 @@ impl Actor {
         None
     }
 
-    /// Shows a reply as it is written, and the context each request fills as it starts and ends,
-    /// to the clients following the thread.
     fn on_stream(&mut self, thread_id: &ThreadId, stream: &StreamEvent) {
         let Some((turn_id, window)) = self
             .threads
@@ -182,20 +172,15 @@ impl Actor {
         }
     }
 
-    /// Closes a CLI that wrote a line Kratos could not read. The line may have been a request the
-    /// CLI now waits on or the result that ends the turn, and with no turn deadline nothing else
-    /// would end the wait. The exit ends the turn, with `why` as its reason.
     async fn close_unread(&mut self, thread_id: &ThreadId, why: String) {
         self.provider_error(thread_id, why.clone()).await;
         self.close_session(thread_id, &why);
     }
 
-    /// Records trouble Claude's output caused in the running turn. Outside a turn it only logs.
     pub(super) async fn provider_error(&mut self, thread_id: &ThreadId, message: String) {
         self.append_provider_error(thread_id, message, false).await;
     }
 
-    /// Records a failed request that Claude retries by itself.
     async fn provider_retrying(&mut self, thread_id: &ThreadId, message: String) {
         self.append_provider_error(thread_id, message, true).await;
     }

@@ -1,12 +1,3 @@
-//! One JSON-RPC connection to one `codex app-server` process, one JSON object per line.
-//!
-//! Three tasks run the connection. The writer owns the server's stdin, so every message goes out
-//! whole and in order. The reader parses stdout: it settles answered requests, answers server
-//! requests no one can handle, and forwards the rest as [`Incoming`]. The keeper owns the process:
-//! when the process exits it ends the process tree, so a tool the agent started cannot keep the
-//! output pipe open, and reports the exit to the reader and to [`Codex::close`]. The reader may be
-//! waiting for the consumer to make room in the queue, so close never waits on the reader.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
@@ -29,39 +20,24 @@ use crate::locate::INSTALL_COMMAND;
 use crate::protocol::{Method, Notification, ServerRequest, ServerResponse, Unhandled, methods};
 use crate::{INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND, types};
 
-/// Messages that wait for the consumer. When it falls this far behind, the reader stops reading,
-/// and the server waits on its own output: memory stays bounded and nothing is dropped.
 const INCOMING_CAPACITY: usize = 256;
-/// The last lines the server wrote to stderr, kept for the error when it fails.
 const STDERR_LINES_KEPT: usize = 20;
 
-/// How Kratos starts the server and talks to it.
 #[derive(Clone, Debug)]
 pub struct Launch {
     pub program: PathBuf,
-    /// The arguments after the program, starting with `app-server`.
     pub args: Vec<OsString>,
-    /// The server's working folder. Under a legacy sandbox policy Codex makes it writable, so it
-    /// is a folder no agent should write.
     pub cwd: PathBuf,
-    /// Variables removed from the environment the server inherits.
     pub env_remove: Vec<OsString>,
     pub env_set: Vec<(OsString, OsString)>,
     pub client_info: types::ClientInfo,
-    /// The deadline of a request that names none.
     pub request_timeout: Duration,
-    /// How long [`Codex::close`] waits for the server to exit once its input closes, before it ends
-    /// the process tree.
     pub close_timeout: Duration,
-    /// The longest line Kratos reads from the server. A longer one ends the server, since the
-    /// reply or request it held would never be answered. [`MAX_LINE_BYTES`] by default.
     pub max_line_bytes: usize,
 }
 
-/// A whole thread history arrives in one reply. Codex 0.166 returned 3,195,219 bytes for a 13,658,700-byte session file.
 pub const MAX_LINE_BYTES: usize = 256 * 1024 * 1024;
 
-/// A JSON-RPC id. Kratos numbers its own requests; the server may use strings for its own.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RequestId {
@@ -87,11 +63,9 @@ impl From<&types::RequestId> for RequestId {
     }
 }
 
-/// How the server ended. `code` is `None` when no exit code exists, such as a kill by signal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exit {
     pub code: Option<i32>,
-    /// The last lines the server wrote to stderr before it ended.
     pub stderr: Vec<String>,
 }
 
@@ -108,18 +82,13 @@ impl fmt::Display for Exit {
     }
 }
 
-/// What the server sends that the connection does not settle itself.
 #[derive(Debug)]
 pub enum Incoming {
     Notification(Notification),
     Request(IncomingRequest),
-    /// The server ended. Nothing follows it.
     Exited(Exit),
 }
 
-/// A server request that waits for an answer. Answer it once with [`IncomingRequest::answer`] or
-/// [`IncomingRequest::fail`]. Dropping it unanswered answers the server with an internal error,
-/// so the server never waits on a request Kratos forgot.
 #[derive(Debug)]
 pub struct IncomingRequest {
     pub id: RequestId,
@@ -128,9 +97,6 @@ pub struct IncomingRequest {
 }
 
 impl IncomingRequest {
-    /// Sends `response` unless the server already withdrew the request with
-    /// `serverRequest/resolved`, or the connection ended. Returns whether it was sent. An answer to
-    /// another kind of request is not sent: the server gets an internal error instead.
     pub fn answer(mut self, response: ServerResponse) -> bool {
         let responder = self.responder.take().expect("answered at most once");
         if response.method() != self.request.method() {
@@ -188,12 +154,9 @@ fn error_reply(id: &RequestId, code: i64, message: &str) -> Value {
     json!({ "id": id, "error": { "code": code, "message": message } })
 }
 
-/// A shared connection handle. Dropping the last handle requests process-tree cleanup.
-/// Call [`Codex::close`] to wait until the tree has ended.
 #[derive(Clone, Debug)]
 pub struct Codex {
     shared: Arc<Shared>,
-    // Readers and unanswered requests share state, but only public handles own shutdown.
     close: Arc<Mutex<Option<oneshot::Sender<Duration>>>>,
 }
 
@@ -211,24 +174,20 @@ struct Shared {
 struct State {
     awaiting_reply: HashMap<i64, oneshot::Sender<Result<Value, RequestError>>>,
     awaiting_answer: HashSet<RequestId>,
-    /// Set once the server ended. Every later request fails with it.
     ended: Option<Exit>,
 }
 
 #[derive(Debug)]
 enum Write {
     Line(String),
-    /// Closes the server's stdin, which asks it to exit.
     Close,
 }
 
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
-        // No code panics while holding this lock, and every update leaves the state consistent.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Queues one line. False when the writer has stopped, because the server is gone.
     fn write(&self, message: &Value) -> bool {
         let line = serde_json::to_string(message).expect("a JSON value serializes");
         self.writer.send(Write::Line(line)).is_ok()
@@ -237,20 +196,17 @@ impl Shared {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RequestError {
-    /// The server answered with a JSON-RPC error.
     #[error("{message}")]
     Rpc { code: i64, message: String },
     #[error("Codex {method} timed out after {} ms", .after.as_millis())]
     Timeout { method: String, after: Duration },
     #[error("{0}")]
     Exited(Exit),
-    /// The server's answer is not the shape the schema gives it.
     #[error("Codex answered {method} with a result this build cannot read: {error}")]
     Unreadable { method: String, error: String },
 }
 
 impl RequestError {
-    /// Codex 0.159.1's response when the requested thread has no stored rollout.
     pub fn is_missing_rollout(&self) -> bool {
         matches!(self, Self::Rpc { code: crate::INVALID_REQUEST, message }
             if message.strip_prefix("no rollout found for thread id ").is_some_and(|id|
@@ -275,8 +231,6 @@ pub enum ConnectError {
     Handshake(#[source] RequestError),
 }
 
-/// Starts the server, performs the handshake, and returns the handle and the server's messages.
-/// The server never runs outside its process tree: a failed handshake ends it before returning.
 pub async fn connect(
     launch: Launch,
     capabilities: types::InitializeCapabilities,
@@ -392,8 +346,6 @@ impl Codex {
         })
     }
 
-    /// A request by method name, for methods outside [`methods`], such as a fake server's test
-    /// controls.
     pub async fn request_value(
         &self,
         method: &str,
@@ -403,8 +355,6 @@ impl Codex {
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
         let (settle, settled) = oneshot::channel();
         {
-            // Checked under the same lock the reader holds when it records the exit, so a request
-            // either sees the exit or is in `awaiting_reply` when the reader fails every pending request.
             let mut state = self.shared.state();
             if let Some(exit) = &state.ended {
                 return Err(RequestError::Exited(exit.clone()));
@@ -429,8 +379,6 @@ impl Codex {
         }
     }
 
-    /// The error for a request made after the server ended. The exit may still be on its way
-    /// from the reader, so an unknown exit reads as one with no code.
     fn ended(&self) -> RequestError {
         let exit = self.shared.state().ended.clone().unwrap_or(Exit {
             code: None,
@@ -439,14 +387,10 @@ impl Codex {
         RequestError::Exited(exit)
     }
 
-    /// Asks the server to exit by closing its input, waits up to the close timeout, then ends the
-    /// whole process tree. Returns once no process of the tree runs, even while the consumer has
-    /// not read the server's last messages; calling it again only waits.
     pub async fn close(&self) {
         self.close_within(self.shared.close_timeout).await;
     }
 
-    /// Ends the process tree immediately after the caller's graceful stop deadline expires.
     pub async fn terminate(&self) {
         self.close_within(Duration::ZERO).await;
     }
@@ -470,7 +414,6 @@ async fn write_lines(mut stdin: ChildStdin, mut writes: mpsc::UnboundedReceiver<
     while let Some(write) = writes.recv().await {
         let Write::Line(mut line) = write else { return };
         line.push('\n');
-        // A failed write means the server is gone; the reader reports the exit.
         if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
             return;
         }
@@ -519,7 +462,6 @@ async fn keep(
                         child.wait().await
                     }
                 },
-                // The handle went away without closing: nothing will ask again, so stop now.
                 Err(_) => {
                     let _ = child.end_tree();
                     child.wait().await
@@ -527,8 +469,6 @@ async fn keep(
             }
         }
     };
-    // Before the exit is reported, so a caller that waits on close knows no process of the tree
-    // still runs, for example before it deletes the folder those processes worked in.
     let _ = child.end_tree();
     tree_ended.send_replace(true);
     let _ = exited.send(status.ok().and_then(|status| status.code()));
@@ -565,7 +505,6 @@ async fn read(reader: Reader, stdout: ChildStdout, keeper: Keeper, max_line_byte
 
 enum Next {
     Message(Value),
-    /// The server logs to stderr, but a stray line on stdout must not end the connection.
     NotJson,
     End,
     Unreadable(String),
@@ -611,7 +550,6 @@ impl Reader {
             (Some(method), Some(id)) => self.server_request(id, &method, params).await,
             (Some(method), None) => self.notification(&method, params).await,
             (None, Some(RequestId::Number(id))) => self.settle(id, message),
-            // An answer to a string id Kratos never sent, or something that is not JSON-RPC.
             (None, _) => {}
         }
     }
@@ -627,7 +565,6 @@ impl Reader {
                         shared: self.shared.clone(),
                     }),
                 };
-                // A consumer that stopped listening drops the request, which answers it.
                 let _ = self.incoming.send(Incoming::Request(request)).await;
             }
             Err(Unhandled::UnknownMethod) => {
@@ -646,7 +583,6 @@ impl Reader {
 
     async fn notification(&self, method: &str, params: Value) {
         let notification = Notification::parse(method, params);
-        // Codex no longer needs the answer, so an answer Kratos sends later is dropped.
         if let Notification::ServerRequestResolved(resolved) = &notification {
             self.shared
                 .state()
@@ -661,7 +597,6 @@ impl Reader {
 
     fn settle(&self, id: i64, message: Value) {
         let Some(settle) = self.shared.state().awaiting_reply.remove(&id) else {
-            // Its request already timed out.
             return;
         };
         let outcome = match message.get("error") {
@@ -680,8 +615,6 @@ impl Reader {
         let _ = settle.send(outcome);
     }
 
-    /// Records the exit, then fails every pending request with it, so a request made after this
-    /// point fails at once instead of waiting for its deadline.
     async fn finish(self, code: Option<i32>) {
         let stderr = self
             .stderr_lines

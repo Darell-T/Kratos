@@ -1,7 +1,3 @@
-//! The routes for a thread's finished work: its diff, a commit, and a pull request.
-//! Each works in the thread's folder, archived or not, so the user can still commit what an
-//! archive kept.
-
 use std::path::Path as FilePath;
 
 use axum::body::Body;
@@ -15,7 +11,6 @@ use super::json::read_json;
 use super::{ApiError, ServerState, ThreadPath, json_reply, path};
 use crate::worktrees::check_still_there;
 
-/// `GET /api/threads/{id}/diff`: 200 with what the thread's folder holds that its base does not.
 pub(super) async fn diff(
     State(state): State<ServerState>,
     id: ThreadPath,
@@ -32,9 +27,6 @@ pub(super) async fn diff(
     Ok(json_reply(StatusCode::OK, &diff))
 }
 
-/// `POST /api/threads/{id}/commit`: 201 with the new commit. 409 while a turn runs in any thread
-/// that works where the commit would take files from, since its agent may be halfway through an
-/// edit, and 400 when nothing changed.
 pub(super) async fn commit(
     State(state): State<ServerState>,
     id: ThreadPath,
@@ -49,8 +41,6 @@ pub(super) async fn commit(
     Ok(json_reply(StatusCode::CREATED, &Committed { commit }))
 }
 
-/// `POST /api/threads/{id}/pull-request`: 201 with the pull request's address, once the thread's
-/// branch is pushed to `origin` and `gh` opened it.
 pub(super) async fn pull_request(
     State(state): State<ServerState>,
     id: ThreadPath,
@@ -65,7 +55,6 @@ pub(super) async fn pull_request(
     Ok(json_reply(StatusCode::CREATED, &PullRequest { url }))
 }
 
-/// The thread, once its folder is still where it worked.
 async fn thread(state: &ServerState, id: ThreadPath) -> Result<ProviderThread, ApiError> {
     let thread_id = path(id)?;
     let thread = state

@@ -1,5 +1,3 @@
-//! Reading a finished task, and the check that a restart at any fact continues the same way.
-
 use kratos_teams::decisions::{
     Decision, DecisionKind, Finish, PlanChangeResponse, allowed_decisions,
 };
@@ -38,7 +36,6 @@ pub fn trouble(view: &TaskView) -> Option<(Trouble, Role, &str)> {
     }
 }
 
-/// The decisions a task accepts besides the one that is always available.
 pub fn decisions(view: &TaskView) -> Vec<DecisionKind> {
     allowed_decisions(view)
         .into_iter()
@@ -46,7 +43,6 @@ pub fn decisions(view: &TaskView) -> Vec<DecisionKind> {
         .collect()
 }
 
-/// The messages the loop delivered to `role`, in order.
 pub fn runs(task: &ScriptedTask, role: Role) -> Vec<&Run> {
     task.steps
         .iter()
@@ -57,8 +53,6 @@ pub fn runs(task: &ScriptedTask, role: Role) -> Vec<&Run> {
         .collect()
 }
 
-/// The kinds of correction the messages carried, in order, with `None` for a message that was not
-/// one.
 pub fn notes(runs: &[&Run]) -> Vec<Option<String>> {
     runs.iter()
         .map(|run| run.note.as_ref().map(tag_of))
@@ -75,7 +69,6 @@ pub fn checks(task: &ScriptedTask) -> Vec<&CheckStep> {
         .collect()
 }
 
-/// Each finding's status, with the reason for a listed or dropped one.
 pub fn outcomes(view: &TaskView) -> Vec<String> {
     use kratos_teams::view::FindingStatus as Status;
     view.findings
@@ -89,7 +82,6 @@ pub fn outcomes(view: &TaskView) -> Vec<String> {
         .collect()
 }
 
-/// One decision of every kind, with content that fits the task as it stands.
 fn samples(view: &TaskView) -> Vec<Decision> {
     let disputed = match waiting(view) {
         Some(Waiting::Ruling { disputed, .. }) => disputed.clone(),
@@ -193,9 +185,6 @@ pub fn assert_decisions_match(view: &TaskView) {
     }
 }
 
-/// Every prefix of the record folds the same from a stored copy, plans the same step, accepts each
-/// decision it allows, and never waits again for a message whose result it already holds. A restart
-/// at any fact therefore continues the same way, and no completed step repeats.
 pub fn assert_log_replayable(log: &[StoredFact]) {
     let mut completed: Vec<MessageId> = Vec::new();
     for (n, view) in (1..).zip(prefix_views(log)) {
@@ -226,7 +215,6 @@ pub fn assert_log_replayable(log: &[StoredFact]) {
     }
 }
 
-/// `assert_log_replayable` for a scripted task, and no message id is sent twice.
 pub fn assert_replayable(task: &ScriptedTask) {
     let mut messages: Vec<&MessageId> = task
         .steps
@@ -243,8 +231,6 @@ pub fn assert_replayable(task: &ScriptedTask) {
     assert_log_replayable(task.log());
 }
 
-/// The view as it was when the engine delivered `run`: the prefix of the log that waits for its
-/// message.
 pub fn view_when_sent(task: &ScriptedTask, run: &Run) -> TaskView {
     prefix_views(task.log())
         .into_iter()

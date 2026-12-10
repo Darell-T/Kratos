@@ -1,7 +1,3 @@
-//! How a turn ends: its outcome, the report a report format asks for, the context it used,
-//! and whether it stopped at the account's usage limit. One write records them all, so the
-//! log never shows a turn that ended without the pause that explains why nothing follows it.
-
 use kratos_claude_client::{
     IterationTokens, TurnContext, TurnOutcome as ClaudeOutcome, TurnResult,
 };
@@ -12,29 +8,20 @@ use super::threads::{Rejection, ThreadState};
 use crate::providers::queue::pause_if_waiting;
 use crate::providers::report_item;
 
-/// Whether the turn stopped because the account ran out of usage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Stop {
     Ordinary,
-    /// The turn failed and the latest `rate_limit_event` said the server refused the included
-    /// quota while no extra usage paid. Only the end of the turn decides this: an event alone
-    /// changes nothing, and a turn that goes on to succeed was one the CLI waited out and resumed
-    /// by itself.
-    UsageLimit {
-        resets_at: Option<Timestamp>,
-    },
+    UsageLimit { resets_at: Option<Timestamp> },
 }
 
 pub(super) struct TurnEnd {
     pub outcome: TurnOutcome,
     pub context: Option<ContextUsage>,
     pub stop: Stop,
-    /// The final reply parsed against the session's report format.
     pub report: Option<serde_json::Value>,
 }
 
 impl ThreadState {
-    /// The end `result` reports for the running turn, read with what that turn saw.
     pub(super) fn reported_end(&self, result: &TurnResult) -> TurnEnd {
         let turn = self.running_turn();
         let rejection = turn.and_then(|turn| turn.rejection.as_ref());
@@ -50,7 +37,6 @@ impl ThreadState {
 }
 
 impl TurnEnd {
-    /// A turn that ended because its process did.
     pub(super) fn failed(error: String) -> TurnEnd {
         TurnEnd {
             outcome: TurnOutcome::Failed { error },
@@ -69,9 +55,6 @@ impl TurnEnd {
         }
     }
 
-    /// The end a result reports. `rejection` is the refusal that can stop this turn, when the
-    /// latest rate limit event made one, and `answering` the model that wrote the turn's last
-    /// reply, which names the context window.
     pub(super) fn of(
         result: &TurnResult,
         rejection: Option<&Rejection>,
@@ -99,10 +82,6 @@ impl TurnEnd {
     }
 }
 
-/// The context the turn's last request filled, the same meaning as Codex's `last` counts:
-/// input includes what the cache holds, and the total is input plus output. Claude counts thinking
-/// inside its output and reports no split per request, so the reasoning share is zero. A result
-/// that lists no request has no context, never a context of zeros.
 pub(super) fn context_usage(
     context: &TurnContext,
     answering: Option<&str>,
@@ -110,8 +89,6 @@ pub(super) fn context_usage(
     context_of(context.last?, context.window_of(answering))
 }
 
-/// The context one request filled, in `window` when it is known. A request's cache reads and
-/// writes are part of what it sent, so they count as input.
 pub(super) fn context_of(last: IterationTokens, window: Option<i64>) -> Option<ContextUsage> {
     let input_tokens = last
         .input_tokens
@@ -127,9 +104,6 @@ pub(super) fn context_of(last: IterationTokens, window: Option<i64>) -> Option<C
     })
 }
 
-/// Ends `turn_id` with `end`, in the caller's write. A usage-limit stop pauses the thread whatever
-/// waits behind it, because the scheduler continues from that pause. Any other failure pauses the
-/// queue behind it when messages wait, because they may no longer make sense.
 pub(super) fn end_turn(
     write: &mut ThreadWrite<'_>,
     turn_id: TurnId,
@@ -173,8 +147,6 @@ mod tests {
 
     #[test]
     fn token_counts_that_overflow_give_no_context_and_never_a_panic() {
-        // Catches a result with absurd counts killing the actor in an addition, which would stop
-        // every Claude thread.
         let context = TurnContext {
             last: Some(IterationTokens {
                 input_tokens: i64::MAX,

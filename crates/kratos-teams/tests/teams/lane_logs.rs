@@ -1,12 +1,3 @@
-//! The recorded fact logs that `cargo run -p kratos-teams --example replay -- <log>` replays. Each
-//! one shows one rule at work, and the verification lanes of the migration plan read them. A log is
-//! JSON lines, one `StoredFact` per line, in `tests/fixtures/lanes/`.
-//!
-//! These tests keep the files honest in two ways. A file must equal what its scenario records now,
-//! so a change to the rules that changes a log shows up in the diff. And the file itself, read back
-//! and folded, must satisfy what its lane asks for. Set `KRATOS_TEAMS_RECORD_LANES=1` to write the
-//! files again after a deliberate change.
-
 use std::fs;
 use std::path::PathBuf;
 
@@ -448,8 +439,6 @@ fn lane_4_three_rounds_that_end_with_blocking_findings_pause_at_the_cap() {
     ));
 }
 
-/// For each question in the log: who it went to, and whether the asking step went on with its own
-/// id.
 fn question_routes(log: &[StoredFact]) -> Vec<(Role, &'static str, bool)> {
     let mut routes = Vec::new();
     for (index, stored) in log.iter().enumerate() {
@@ -701,7 +690,6 @@ fn steering_keeps_the_active_execution_so_each_implementer_message_is_asked_for_
 
 #[test]
 fn recorded_waits_accept_each_offered_decision_and_refuse_every_other_kind() {
-    // Catches a choice the task offers but cannot apply, or one it accepts while hidden.
     let mut offered = std::collections::BTreeSet::new();
     for name in [
         "r6-prefixes-planning-on",

@@ -1,7 +1,3 @@
-//! The routes that drive a thread's agent: its messages, its turn, its settings, and what it waits
-//! on the user for. Each reaches the agent of the thread's own provider (see [`Agent`]); approvals
-//! and questions reach the provider of their recorded thread.
-
 use std::time::Duration;
 
 use axum::body::Body;
@@ -23,16 +19,8 @@ use crate::providers::claude::ClaudeProvider;
 use crate::providers::{MAX_PENDING_MESSAGES, Sent};
 use crate::scheduler::SchedulerHandle;
 
-/// How long `GET /api/usage` waits for each provider's fresh read before it answers with what it
-/// knows.
 const USAGE_REFRESH_WAIT: Duration = Duration::from_secs(10);
 
-/// `POST /api/threads/{id}/messages`: 201 with the queued message, 200 with the message the
-/// client sent before under the same `messageId`, 409 when that id holds another message, or
-/// 429 when the queue is full, which a client may retry with the same `messageId`.
-///
-/// The thread is checked before the body is read: a post to an unknown thread answers 404 without
-/// reading or size-checking its body.
 pub(super) async fn post_message(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -67,8 +55,6 @@ fn sent_reply(sent: Sent) -> Response {
     }
 }
 
-/// `POST /api/threads/{id}/messages/{messageId}/steer`: 200 with the message, now being added to
-/// the running turn.
 pub(super) async fn steer(
     State(state): State<ServerState>,
     ids: MessagePath,
@@ -82,7 +68,6 @@ pub(super) async fn steer(
     Ok(json_reply(StatusCode::OK, &message))
 }
 
-/// `DELETE /api/threads/{id}/messages/{messageId}`: 200 with the removed message.
 pub(super) async fn remove_message(
     State(state): State<ServerState>,
     ids: MessagePath,
@@ -96,7 +81,6 @@ pub(super) async fn remove_message(
     Ok(json_reply(StatusCode::OK, &message))
 }
 
-/// `POST /api/threads/{id}/messages/{messageId}/retry`: 200 with the message, queued again.
 pub(super) async fn retry_message(
     State(state): State<ServerState>,
     ids: MessagePath,
@@ -110,8 +94,6 @@ pub(super) async fn retry_message(
     Ok(json_reply(StatusCode::OK, &message))
 }
 
-/// `POST /api/threads/{id}/messages/{messageId}/discard`: 200 with the message, settled from
-/// Codex's history and never sent again.
 pub(super) async fn discard_message(
     State(state): State<ServerState>,
     ids: MessagePath,
@@ -125,8 +107,6 @@ pub(super) async fn discard_message(
     Ok(json_reply(StatusCode::OK, &message))
 }
 
-/// `POST /api/threads/{id}/stop`: 200 with the thread's details once Codex accepted the stop. The
-/// turn's end arrives as an event.
 pub(super) async fn stop(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -141,7 +121,6 @@ pub(super) async fn stop(
     details(&state, thread_id, None).await
 }
 
-/// `POST /api/threads/{id}/resume`: 200 with the thread's details.
 pub(super) async fn resume(
     State(state): State<ServerState>,
     id: ThreadPath,
@@ -155,8 +134,6 @@ pub(super) async fn resume(
     details(&state, thread_id, None).await
 }
 
-/// `PUT /api/threads/{id}/settings`: 200 with the thread's details. The settings apply from the
-/// next turn.
 pub(super) async fn put_settings(
     State(state): State<ServerState>,
     id: ThreadPath,
@@ -169,9 +146,6 @@ pub(super) async fn put_settings(
     details(&state, thread_id, None).await
 }
 
-/// `GET /api/threads/{id}/skills`: 200 with what the thread's agent reports for its folder. Codex
-/// lists skills and says why slash commands are missing. Claude lists the slash commands its
-/// session reports, which include its skills.
 pub(super) async fn skills(
     State(state): State<ServerState>,
     id: ThreadPath,
@@ -181,8 +155,6 @@ pub(super) async fn skills(
     Ok(json_reply(StatusCode::OK, &skills))
 }
 
-/// `POST /api/approvals/{id}`: 200 with the approval's outcome. The first decision is recorded and
-/// reaches Codex; a later one gets that outcome back.
 pub(super) async fn decide(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -200,8 +172,6 @@ pub(super) async fn decide(
     Ok(json_reply(StatusCode::OK, &outcome))
 }
 
-/// `POST /api/questions/{id}`: 200 with the question's outcome. As with approvals, the first answer
-/// wins.
 pub(super) async fn answer(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -219,8 +189,6 @@ pub(super) async fn answer(
     Ok(json_reply(StatusCode::OK, &outcome))
 }
 
-/// `POST /api/continuations/{id}/schedule`: checks the "continue when usage is back" box. 200 with
-/// the continuation, now resuming on its own once usage is back.
 pub(super) async fn schedule(
     State(state): State<ServerState>,
     id: Result<Path<ContinuationId>, PathRejection>,
@@ -245,11 +213,7 @@ fn scheduler(state: &ServerState) -> Result<&SchedulerHandle, ApiError> {
     })
 }
 
-/// `GET /api/usage`: 200 with each account's usage, read fresh from Codex, and from Claude through
-/// an open session, when they answer in time. Context use is a thread's, in its turn events,
-/// never this report.
 pub(super) async fn usage(State(state): State<ServerState>) -> Response {
-    // A failed or slow read leaves the last snapshot, which says so in its allowance.
     let codex = async {
         if let Ok(codex) = state.codex() {
             let _ = tokio::time::timeout(USAGE_REFRESH_WAIT, codex.refresh_usage()).await;
@@ -264,17 +228,11 @@ pub(super) async fn usage(State(state): State<ServerState>) -> Response {
     json_reply(StatusCode::OK, &state.usage.report())
 }
 
-/// `GET /api/agents/claude/cli`: 200 with the installed Claude Code release and whether a newer
-/// one is out, or 503 when Claude threads are unavailable.
 pub(super) async fn claude_cli(State(state): State<ServerState>) -> Result<Response, ApiError> {
     let claude = claude(&state)?;
     Ok(json_reply(StatusCode::OK, &claude.cli_release().await))
 }
 
-/// `POST /api/agents/claude/cli/update`: closes every idle Claude session, runs Claude Code's own
-/// updater, then 200 with the release now installed. 400 when another manager installed the CLI,
-/// 409 while a Claude thread works or another update runs, and 503 when the updater fails. Kratos
-/// never updates on its own: only the user calls this, and agents cannot reach a user route.
 pub(super) async fn update_claude_cli(
     State(state): State<ServerState>,
 ) -> Result<Response, ApiError> {

@@ -1,5 +1,3 @@
-//! A thread's settings: replacing them, and which ones Claude can honor.
-
 use kratos_protocol::{ThreadId, ThreadSettings};
 
 use super::ProviderError;
@@ -7,8 +5,6 @@ use super::actor::Actor;
 use super::threads::SessionConfig;
 
 impl Actor {
-    /// Replaces the thread's settings. They apply from the next turn: a turn that runs keeps
-    /// its process, and the next message starts one that fits the new settings.
     pub(super) async fn set_settings(
         &mut self,
         thread_id: &ThreadId,
@@ -32,8 +28,6 @@ impl Actor {
     }
 }
 
-/// Refuses a setting the pinned Claude CLI cannot honor. Claude Code reports no way to change its
-/// context window from a client, so a context limit is unsupported rather than ignored.
 pub(super) fn check_settings(settings: &ThreadSettings) -> Result<(), ProviderError> {
     settings
         .validate_report_format()

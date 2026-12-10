@@ -1,13 +1,3 @@
-//! Lists every struct in `crates/` with two or more fields of type `bool` or `Option<_>`, and fails
-//! when one is missing from `allowed.txt`. Such fields often hold a state machine the types do not
-//! model, where some combinations of values mean nothing. Clippy counts bools but not `Option`s.
-//!
-//! A struct that derives `Serialize` or `Deserialize` is skipped, because its fields mirror a JSON
-//! shape someone else defined. `crates/kratos-command-safety` is skipped, because it is copied
-//! unchanged from Codex.
-//!
-//! Each line of `allowed.txt` is `path::Struct: why the fields are independent`.
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};

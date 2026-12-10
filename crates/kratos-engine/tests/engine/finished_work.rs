@@ -1,6 +1,3 @@
-//! A thread's finished work: its diff, a commit, and a pull request, against real
-//! git in temporary repositories and a stand-in `gh`.
-
 use std::path::Path;
 use std::time::Instant;
 
@@ -34,8 +31,6 @@ fn commit(client: &Client, thread: &Thread, message: &str) -> ApiReply {
 
 #[test]
 fn a_worktree_diff_shows_everything_since_its_base_and_leaves_the_users_staging_alone() {
-    // Catches a diff that misses the agent's own commits or its new files, shows files git
-    // ignores, or stages files in the user's index while it looks.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     std::fs::write(repository.join(".gitignore"), "*.log\n").unwrap();
@@ -77,8 +72,6 @@ fn a_worktree_diff_shows_everything_since_its_base_and_leaves_the_users_staging_
 
 #[test]
 fn a_project_folder_diff_starts_at_its_head() {
-    // Catches a project-folder thread whose diff is empty or starts somewhere other than the
-    // commit the user has checked out.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -95,7 +88,6 @@ fn a_project_folder_diff_starts_at_its_head() {
 
 #[test]
 fn a_diff_is_a_patch_git_can_apply() {
-    // Catches a patch cut short of its last newline, which git rejects as corrupt.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -115,7 +107,6 @@ fn a_diff_is_a_patch_git_can_apply() {
 
 #[test]
 fn a_diff_past_the_limit_ends_at_a_whole_line_and_says_it_was_cut() {
-    // Catches a cut in the middle of a line, or a long diff returned whole.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -137,8 +128,6 @@ fn a_diff_past_the_limit_ends_at_a_whole_line_and_says_it_was_cut() {
 
 #[test]
 fn a_diff_of_text_that_is_not_utf8_stays_within_the_limit_once_decoded() {
-    // Catches the limit applied to git's bytes only: each byte that is not UTF-8 becomes a
-    // three-byte replacement character, so 2 MiB of Latin-1 became a 6 MiB patch.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -157,8 +146,6 @@ fn a_diff_of_text_that_is_not_utf8_stays_within_the_limit_once_decoded() {
 
 #[test]
 fn a_project_in_a_subfolder_diffs_and_commits_only_that_folder() {
-    // Catches a diff or commit that takes in the rest of the repository, including a change the
-    // user staged outside the project.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let component = repository.join("component");
@@ -195,8 +182,6 @@ fn a_project_in_a_subfolder_diffs_and_commits_only_that_folder() {
 
 #[test]
 fn a_commit_at_the_top_of_the_repository_concludes_a_merge() {
-    // Catches a commit that names its folder to git even when the folder is the whole checkout,
-    // which git refuses during a merge as a partial commit.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     git(&repository, &["switch", "--quiet", "--create", "feature"]);
@@ -226,8 +211,6 @@ fn a_commit_at_the_top_of_the_repository_concludes_a_merge() {
 
 #[test]
 fn a_commit_at_the_top_concludes_a_merge_that_changes_no_file() {
-    // Catches the check for staged changes refusing a merge whose result equals HEAD, as when
-    // both branches made the same change, which git still records as a commit with two parents.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     git(&repository, &["switch", "--quiet", "--create", "feature"]);
@@ -260,8 +243,6 @@ fn a_commit_at_the_top_concludes_a_merge_that_changes_no_file() {
 
 #[test]
 fn a_commit_at_the_top_refuses_unresolved_merge_conflicts_until_resolved() {
-    // Catches a top-level commit staging raw conflict markers in a private index and wiping
-    // unmerged stages from `.git/index` instead of refusing until the conflict is resolved.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     git(&repository, &["switch", "--quiet", "--create", "feature"]);
@@ -308,8 +289,6 @@ fn a_commit_at_the_top_refuses_unresolved_merge_conflicts_until_resolved() {
 
 #[test]
 fn commits_sent_together_make_one_commit_and_the_rest_find_nothing_to_commit() {
-    // Catches two git commands racing for the repository's index lock, which git answers with an
-    // error that tells the user to delete the lock file.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -339,8 +318,6 @@ fn commits_sent_together_make_one_commit_and_the_rest_find_nothing_to_commit() {
 
 #[test]
 fn a_commit_is_the_users_own_with_the_message_as_given_and_runs_no_hook() {
-    // Catches a commit under another identity, a trailer or signature line added to the message,
-    // a hook an agent planted running outside every sandbox, or an empty commit.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let marker = root.path().join("hook-ran");
@@ -383,7 +360,6 @@ fn a_commit_is_the_users_own_with_the_message_as_given_and_runs_no_hook() {
 
 #[test]
 fn a_commit_waits_for_the_running_turn() {
-    // Catches a commit taken while the agent may be halfway through an edit.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
@@ -402,14 +378,12 @@ fn a_commit_waits_for_the_running_turn() {
     engine.fake_codex_request(codex_control::complete("thread-A", "turn-1", "completed"));
 }
 
-/// A repository with a committed `component` folder, and an engine.
 fn repository_with_component(root: &TempDir) -> (std::path::PathBuf, RunningEngine) {
     let repository = repository_with_component_only(root);
     let engine = RunningEngine::start(&root.path().join("kratos"));
     (repository, engine)
 }
 
-/// A repository with a committed `component` folder that holds `part.txt`.
 fn repository_with_component_only(root: &TempDir) -> std::path::PathBuf {
     let repository = new_repository(root);
     let component = repository.join("component");
@@ -422,8 +396,6 @@ fn repository_with_component_only(root: &TempDir) -> std::path::PathBuf {
 
 #[test]
 fn a_commit_waits_for_a_turn_in_a_worktree_it_shares_but_not_in_another_checkout() {
-    // Catches an idle thread committing another thread's half-done edit in a worktree they
-    // share, and a turn in a separate checkout holding a commit up.
     let root = TempDir::new().unwrap();
     let (repository, engine) = repository_with_component(&root);
     let workspace = workspace_at(&engine, &repository);
@@ -460,8 +432,6 @@ fn a_commit_waits_for_a_turn_in_a_worktree_it_shares_but_not_in_another_checkout
 
 #[test]
 fn a_commit_waits_for_a_turn_in_a_project_folder_that_holds_it() {
-    // Catches a thread in a subfolder committing the half-done edit of a thread that works in
-    // the whole repository.
     let root = TempDir::new().unwrap();
     let (repository, engine) = repository_with_component(&root);
     let workspace = workspace_at(&engine, &repository);
@@ -486,8 +456,6 @@ fn a_commit_waits_for_a_turn_in_a_project_folder_that_holds_it() {
 
 #[test]
 fn a_commit_through_another_path_to_the_folder_still_waits_for_its_turn() {
-    // Catches folders compared as the user typed them: a project added through `..` names the
-    // same folder, but the turn running there went unseen and the commit took its edit.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let sibling = root.path().join("sibling");
@@ -512,8 +480,6 @@ fn a_commit_through_another_path_to_the_folder_still_waits_for_its_turn() {
 
 #[test]
 fn a_commit_that_waited_for_the_repository_checks_for_turns_once_it_has_it() {
-    // Catches a check made before the commit waits behind another git command of the repository,
-    // here a pull request's push: a turn that starts during the wait goes unseen.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let remote = root.path().join("remote.git");
@@ -553,7 +519,6 @@ fn a_commit_that_waited_for_the_repository_checks_for_turns_once_it_has_it() {
         let (client, idle) = (client.clone(), idle.clone());
         std::thread::spawn(move || commit(&client, &idle, "After the wait"))
     };
-    // Long enough for the commit to reach the repository's lock and wait there.
     std::thread::sleep(std::time::Duration::from_secs(1));
     post(&client, &busy, "keep going");
     engine.start_turn();
@@ -570,8 +535,6 @@ fn a_commit_that_waited_for_the_repository_checks_for_turns_once_it_has_it() {
 
 #[test]
 fn concurrent_git_commit_is_refused_while_a_folder_commit_runs() {
-    // Catches a commit that releases git's index lock while staging, letting another git commit
-    // advance HEAD concurrently instead of being refused by git.
     let root = TempDir::new().unwrap();
     let repository = repository_with_component_only(&root);
     let engine = RunningEngine::start_holding_git(&root.path().join("kratos"), "add");
@@ -613,8 +576,6 @@ fn concurrent_git_commit_is_refused_while_a_folder_commit_runs() {
 
 #[test]
 fn a_same_size_edit_in_the_same_second_as_the_index_shows_in_diff_and_commit() {
-    // Catches copying `.git/index` with a fresh mtime, which turns off git's racy-git check and
-    // hides a same-size edit made in the same second as the index write.
     let root = TempDir::new().unwrap();
     let repository = repository_with_component_only(&root);
     let component = repository.join("component");
@@ -666,8 +627,6 @@ fn a_same_size_edit_in_the_same_second_as_the_index_shows_in_diff_and_commit() {
 
 #[test]
 fn a_subfolder_commit_preserves_unrelated_staged_working_versions_and_index_flags() {
-    // Catches a subfolder commit that drops unrelated staging, overwrites a different working
-    // copy, or clears index flags outside the committed folder.
     let root = TempDir::new().unwrap();
     let repository = repository_with_component_only(&root);
     std::fs::write(repository.join("flagged.txt"), "flagged\n").unwrap();
@@ -717,8 +676,6 @@ fn a_subfolder_commit_preserves_unrelated_staged_working_versions_and_index_flag
 
 #[test]
 fn concurrent_git_add_is_refused_while_a_folder_commit_runs() {
-    // Catches a commit that does not hold git's index lock while staging, letting another git add
-    // mutate the index concurrently instead of being refused by git.
     let root = TempDir::new().unwrap();
     let repository = repository_with_component_only(&root);
     let engine = RunningEngine::start_holding_git(&root.path().join("kratos"), "add");
@@ -760,8 +717,6 @@ fn concurrent_git_add_is_refused_while_a_folder_commit_runs() {
 
 #[test]
 fn a_commit_while_another_git_command_changes_the_index_is_refused_before_it_commits() {
-    // Catches a commit that moves HEAD, then fails to update the user's index, which another git
-    // command holds, and reports the commit it made as failed.
     let root = TempDir::new().unwrap();
     let (repository, engine) = repository_with_component(&root);
     let inner = workspace_at(&engine, &repository.join("component"));
@@ -782,14 +737,10 @@ fn a_commit_while_another_git_command_changes_the_index_is_refused_before_it_com
 
 #[test]
 fn a_folder_commit_is_refused_while_a_merge_or_a_revert_waits_to_be_committed() {
-    // Catches a commit of only a folder that ends a merge or a revert with none of its changes
-    // from outside the folder.
     refuses_a_folder_commit_while(start_merge, "MERGE_HEAD");
     refuses_a_folder_commit_while(start_revert, "REVERT_HEAD");
 }
 
-/// Checks that a commit of the `component` folder is refused, and leaves git's `pending` file,
-/// once `start` leaves git in the middle of a commit.
 fn refuses_a_folder_commit_while(start: fn(&Path), pending: &str) {
     let root = TempDir::new().unwrap();
     let repository = repository_with_component_only(&root);
@@ -820,8 +771,6 @@ fn start_merge(repository: &Path) {
     );
 }
 
-/// Reverts a commit whose file changed since, which stops on the conflict, and stages the user's
-/// resolution.
 fn start_revert(repository: &Path) {
     let readme = repository.join("README.md");
     std::fs::write(&readme, "to revert\n").unwrap();
@@ -863,8 +812,6 @@ fn wait_for_turn(client: &Client, thread: &Thread) {
 
 #[test]
 fn a_pull_request_from_the_default_branch_is_refused_before_anything_is_pushed() {
-    // Catches a pull request that pushes the thread's work straight onto the branch it was meant
-    // to be reviewed against.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let remote = root.path().join("remote.git");
@@ -916,8 +863,6 @@ fn a_pull_request_from_the_default_branch_is_refused_before_anything_is_pushed()
 
 #[test]
 fn a_pull_request_to_an_origin_with_no_branches_is_refused_before_anything_is_pushed() {
-    // Catches a push to an empty origin, which names no default branch to compare with: the push
-    // publishes the thread's branch as origin's first branch, which GitHub makes the default.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let remote = root.path().join("remote.git");
@@ -955,8 +900,6 @@ fn a_pull_request_to_an_origin_with_no_branches_is_refused_before_anything_is_pu
 
 #[test]
 fn a_pull_request_pushes_the_branch_and_gives_gh_each_value_as_its_own_argument() {
-    // Catches a branch never pushed, or a title or body that a shell or `gh` itself would read as
-    // code or a flag.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     let remote = root.path().join("remote.git");
@@ -1014,8 +957,6 @@ fn a_pull_request_pushes_the_branch_and_gives_gh_each_value_as_its_own_argument(
 
 #[test]
 fn diff_and_commit_preserve_sparse_checkout_skip_worktree_files() {
-    // Catches building the private index from plain `read-tree HEAD` without re-applying
-    // `skip-worktree`, which causes `git add --all` to treat sparse-excluded files as deletions.
     let root = TempDir::new().unwrap();
     let repository = new_repository(&root);
     std::fs::create_dir_all(repository.join("included")).unwrap();
@@ -1055,8 +996,6 @@ fn diff_and_commit_preserve_sparse_checkout_skip_worktree_files() {
 
 #[test]
 fn diff_and_commit_include_force_added_ignored_files_with_working_content() {
-    // Catches `git add --all` in the private index dropping files the user force-added past
-    // `.gitignore` (and `reset` then unstaging them), or glob-expanding literal bracket names.
     let root = TempDir::new().unwrap();
     let repository = repository_with_component_only(&root);
     std::fs::write(repository.join(".gitignore"), "*.local\nignored_dir/\n").unwrap();
@@ -1132,7 +1071,6 @@ fn diff_and_commit_include_force_added_ignored_files_with_working_content() {
         assert!(!tracked.lines().any(|line| line == absent), "{tracked}");
     }
 
-    // Subfolder commit includes its own force-added ignored file and keeps outside staging intact.
     let component = repository.join("component");
     std::fs::write(component.join("sub.local"), "sub v1\n").unwrap();
     std::fs::write(repository.join("outside.local"), "outside\n").unwrap();
@@ -1170,8 +1108,6 @@ fn diff_and_commit_include_force_added_ignored_files_with_working_content() {
     let tree = git(&repository, &["ls-tree", "-r", "--name-only", "HEAD"]);
     assert!(!tree.lines().any(|line| line == "outside.local"), "{tree}");
 
-    // A tracked gitignored file marked skip-worktree and still present on disk must not break diff
-    // or commit (git add --force rejects pathspecs matching only skip-worktree entries).
     std::fs::write(repository.join("sparse.local"), "committed sparse\n").unwrap();
     git(&repository, &["add", "--force", "sparse.local"]);
     git(
