@@ -47,7 +47,14 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+      - name: Restore the patched Codex install
+        id: patched-codex
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/kratos-real-codex-cli
+          key: patched-codex-0.159.1-${{ hashFiles('scripts/build-codex-sandbox.ps1', 'scripts/codex-sandbox-read-grants.patch') }}
       - name: Install pinned native Codex without package scripts
+        if: steps.patched-codex.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $install = Join-Path $env:USERPROFILE 'kratos-real-codex-cli'
@@ -55,6 +62,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Pinned Codex installation failed' }
           $exe = Join-Path $install 'node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe'
           & ./scripts/build-codex-sandbox.ps1 -CodexExe $exe
+      - name: Point the tests at the patched Codex
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:USERPROFILE 'kratos-real-codex-cli/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe'
+          if ((& $exe --version) -ne 'codex-cli 0.159.1') { throw 'The cached Codex is not 0.159.1' }
+          if (-not (Test-Path (Join-Path (Split-Path -Parent (Split-Path -Parent $exe)) 'codex-resources/NOTICE.kratos-sandbox'))) { throw 'The cached Codex has no patched sandbox helper' }
           "KRATOS_REAL_CODEX_EXE=$exe" >> $env:GITHUB_ENV
           "KRATOS_REAL_CODEX_HOME=$(Join-Path $env:USERPROFILE 'kratos-real-codex-home')" >> $env:GITHUB_ENV
       - name: Provision the isolated elevated sandbox
