@@ -372,6 +372,11 @@ pub(crate) enum Press {
     Copy,
     /// Ctrl+V or Shift+Insert.
     Paste,
+    /// Ctrl+Shift+F opens the search. Plain Ctrl+F stays with the shell, where it moves the cursor forward.
+    Find,
+    /// A character typed with no Ctrl or Alt. It reaches the shell through the window's text input, where an input
+    /// method can first compose it, as Chinese, Japanese and Korean typing needs.
+    Text,
     /// Everything else goes to the shell.
     Shell,
 }
@@ -379,14 +384,26 @@ pub(crate) enum Press {
 impl Press {
     pub(crate) fn of(keystroke: &Keystroke, selected: bool) -> Self {
         let held = &keystroke.modifiers;
-        match keystroke.key.as_str() {
-            "`" if held.control => Self::Window,
-            "c" if held.control && (held.shift || selected) => Self::Copy,
-            "v" if held.control => Self::Paste,
-            "insert" if held.shift => Self::Paste,
+        match (keystroke.key.as_str(), held.control, held.shift) {
+            ("`", true, _) => Self::Window,
+            ("c", true, true) => Self::Copy,
+            ("c", true, false) if selected => Self::Copy,
+            ("v", true, _) | ("insert", _, true) => Self::Paste,
+            ("f", true, true) => Self::Find,
+            _ if typed(keystroke) => Self::Text,
             _ => Self::Shell,
         }
     }
+}
+
+/// Whether `keystroke` types a character. Enter and Tab carry one on some systems but stay keys, since a shell wants
+/// the key's own code for them.
+fn typed(keystroke: &Keystroke) -> bool {
+    let held = &keystroke.modifiers;
+    let text = keystroke.key_char.as_deref().unwrap_or_default();
+    !text.is_empty()
+        && !text.chars().any(char::is_control)
+        && !(held.control || held.alt || held.platform)
 }
 
 /// The bytes a keystroke sends to the shell, or `None` when the terminal leaves the key to the window.
@@ -531,7 +548,25 @@ mod tests {
         assert_eq!(pressed("ctrl-v", false), Press::Paste);
         assert_eq!(pressed("shift-insert", false), Press::Paste);
         assert_eq!(pressed("ctrl-`", false), Press::Window);
+        assert_eq!(pressed("ctrl-shift-f", false), Press::Find);
+        assert_eq!(pressed("ctrl-f", false), Press::Shell);
         assert_eq!(pressed("v", false), Press::Shell);
+        let mut typed = key("v");
+        typed.key_char = Some("v".into());
+        assert_eq!(Press::of(&typed, false), Press::Text);
+        typed.modifiers.alt = true;
+        assert_eq!(Press::of(&typed, false), Press::Shell, "Alt+v sends ESC v");
+        let mut enter = key("enter");
+        enter.key_char = Some(
+            "
+"
+            .into(),
+        );
+        assert_eq!(
+            Press::of(&enter, false),
+            Press::Shell,
+            "Enter sends its key code"
+        );
     }
 
     #[test]
@@ -602,7 +637,7 @@ mod tests {
 
     #[test]
     fn the_256_colors_are_the_theme_then_a_cube_then_grays() {
-        let ansi = crate::code::CodeStyle::default().ansi;
+        let ansi = crate::code::CodeStyle::kratos(crate::theme::Appearance::Dark).ansi;
         assert_eq!(indexed(3, &ansi), ansi[3]);
         assert_eq!(
             Rgba::from(indexed(16, &ansi)),

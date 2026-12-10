@@ -1,24 +1,24 @@
-//! The subscriptions in the title bar: a hand of provider cards slid across the table, which fans out wider under the
-//! pointer and opens a panel of each subscription's usage when clicked.
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnchoredPositionMode, AnimationExt as _, Context, Div, Hsla, InteractiveElement,
+    Anchor, AnchoredPositionMode, AnimationExt as _, BoxShadow, Context, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, anchored,
-    deferred, div, point, px, rgb, rgba,
+    deferred, div, point, px,
 };
 
-use crate::{frost::frosted, motion, provider::Provider, theme};
+use crate::{
+    frost::{drop_shadow, floating_card},
+    motion::{self, Presence},
+    provider::Provider,
+    theme,
+};
 
-const CARD: f32 = 22.;
-/// How far each card slides out from under the one on top of it, at rest and while the pointer is over the hand.
-const STEP: f32 = 14.;
-const STEP_FANNED: f32 = 26.;
-/// Past this many subscriptions the hand shows the first ones and a count of the rest.
-const MOST_SHOWN: usize = 6;
+const CARD_SIZE: f32 = 22.;
+const CARD_SPACING: f32 = 14.;
+const CARD_SPACING_HOVERED: f32 = 26.;
+const CARD_LIFT_STEP: f32 = 1.;
+const MAX_VISIBLE_CARDS: usize = 6;
 const PANEL_WIDTH: f32 = 330.;
 
-/// The stretch of time a usage limit counts over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Period {
     FiveHours,
@@ -36,7 +36,6 @@ impl Period {
     }
 }
 
-/// One usage limit of a subscription: how much of it is used, from 0 to 1, and how long until it resets.
 pub(crate) struct Limit {
     period: Period,
     used: f32,
@@ -46,12 +45,10 @@ pub(crate) struct Limit {
 pub(crate) struct Subscription {
     pub(crate) provider: Provider,
     pub(crate) plan: &'static str,
-    /// Shortest period first. A plan has only the limits it really has.
     pub(crate) limits: &'static [Limit],
 }
 
-/// Sample subscriptions until the engine reports the real ones. The one in use comes first and sits on top.
-const SAMPLE: [Subscription; 4] = [
+const SAMPLE_SUBSCRIPTIONS: [Subscription; 4] = [
     Subscription {
         provider: Provider::Claude,
         plan: "Max",
@@ -111,70 +108,79 @@ const SAMPLE: [Subscription; 4] = [
     },
 ];
 
-/// A provider's subscription, if the user has one.
 pub(crate) fn subscription(provider: Provider) -> Option<&'static Subscription> {
-    SAMPLE.iter().find(|each| each.provider == provider)
+    SAMPLE_SUBSCRIPTIONS
+        .iter()
+        .find(|entry| entry.provider == provider)
 }
 
-#[derive(Default)]
 pub(crate) struct UsageStack {
     open: bool,
-    /// Whether the pointer is over the hand, which fans the cards out.
-    hovered: bool,
+    fan_transition: Presence,
+}
+
+impl Default for UsageStack {
+    fn default() -> Self {
+        Self {
+            open: false,
+            fan_transition: Presence::new(false),
+        }
+    }
 }
 
 impl Render for UsageStack {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = SAMPLE.len().min(MOST_SHOWN);
-        let hidden = SAMPLE.len() - shown;
-        let step = if self.hovered { STEP_FANNED } else { STEP };
-        let width = CARD + step * (shown - 1) as f32;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible_count = SAMPLE_SUBSCRIPTIONS.len().min(MAX_VISIBLE_CARDS);
+        let overflow_count = SAMPLE_SUBSCRIPTIONS.len() - visible_count;
+        let fan_progress = self.fan_transition.progress(window);
+        let spacing = CARD_SPACING + (CARD_SPACING_HOVERED - CARD_SPACING) * fan_progress;
+        let stack_width = CARD_SIZE + spacing * (visible_count - 1) as f32;
         let stack = div()
             .id("subscriptions")
-            // Above the title bar's drag area, so a click opens the panel instead of starting a window drag.
             .occlude()
             .relative()
-            .h(px(CARD))
-            .w(px(width))
+            .h(px(CARD_SIZE))
+            .w(px(stack_width))
             .cursor_pointer()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.hovered = *hovered;
+                this.fan_transition.set_visible(*hovered);
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open = !this.open;
                 cx.notify();
             }))
-            // The card on top is drawn last.
             .children(
-                SAMPLE[..shown]
+                SAMPLE_SUBSCRIPTIONS[..visible_count]
                     .iter()
                     .enumerate()
                     .rev()
-                    .map(|(index, subscription)| card(step * index as f32, subscription)),
+                    .map(|(index, entry)| {
+                        let lift_y = CARD_LIFT_STEP * fan_progress * (visible_count - index) as f32;
+                        stacked_card(spacing * index as f32, lift_y, entry)
+                    }),
             )
             .when(self.open, |stack| {
                 stack.child(deferred(
                     anchored()
                         .position_mode(AnchoredPositionMode::Local)
                         .anchor(Anchor::TopRight)
-                        .position(point(px(width), px(CARD + 10.)))
+                        .position(point(px(stack_width), px(CARD_SIZE + 10.)))
                         .snap_to_window_with_margin(px(8.))
                         .child(
                             div()
                                 .id("usage-panel")
                                 .occlude()
                                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                    // A press on the hand itself is left to its click, which closes the panel.
-                                    if !this.hovered {
+                                    if !this.fan_transition.is_visible() {
                                         this.open = false;
                                         cx.notify();
                                     }
                                 }))
-                                .child(panel())
+                                .child(usage_panel())
                                 .with_animation(
                                     "appear",
-                                    motion::appear(motion::QUICK),
+                                    motion::appear(motion::QUICK_DURATION),
                                     |panel, shown| panel.opacity(shown).mt(px(-4. * (1. - shown))),
                                 ),
                         ),
@@ -186,81 +192,55 @@ impl Render for UsageStack {
             .items_center()
             .gap(px(6.))
             .child(stack)
-            .when(hidden > 0, |row| {
+            .when(overflow_count > 0, |row| {
                 row.child(
                     div()
                         .text_size(px(11.))
                         .text_color(theme::text_muted())
-                        .child(format!("+{hidden}")),
+                        .child(format!("+{overflow_count}")),
                 )
             })
     }
 }
 
-/// One card of the hand: a small tile with a provider's logo, `left` from the hand's start, casting a shadow on the
-/// card it overlaps so the edge between them shows.
-fn card(left: f32, subscription: &Subscription) -> impl IntoElement {
-    card_face(CARD, subscription.provider, 13.)
-        .absolute()
-        .top_0()
-        .left(px(left))
-        .shadow(vec![card_shadow(point(px(3.), px(0.)))])
-}
-
-/// A subscription's card, `size` pixels square with its logo in the middle.
-fn card_face(size: f32, provider: Provider, logo: f32) -> Div {
+fn stacked_card(offset_x: f32, lift_y: f32, entry: &Subscription) -> impl IntoElement {
     div()
-        .size(px(size))
+        .absolute()
+        .top(px(-lift_y))
+        .left(px(offset_x))
+        .size(px(CARD_SIZE))
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(6.))
         .border_1()
-        .border_color(rgba(0xFFFFFF2E))
-        .bg(rgb(0x1E1D1A))
-        .child(provider.mark().render(logo, provider.tint()))
+        .border_color(theme::ink(0.18))
+        .bg(theme::surface(1.))
+        .shadow(vec![BoxShadow {
+            color: Hsla::black().opacity(0.6),
+            offset: point(px(3.), px(0.)),
+            blur_radius: px(5.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .child(entry.provider.mark().render(13., entry.provider.tint()))
 }
 
-/// The shadow a card casts on the one under it, toward `offset`.
-fn card_shadow(offset: gpui::Point<gpui::Pixels>) -> gpui::BoxShadow {
-    gpui::BoxShadow {
-        color: gpui::Hsla::black().opacity(0.6),
-        offset,
-        blur_radius: px(5.),
-        spread_radius: px(0.),
-        inset: false,
-    }
-}
-
-/// The fill of a usage bar: soft green with plenty left, through yellow, to red at the limit. The hue moves smoothly
-/// with `used` (0 to 1) at one saturation and lightness, so no step jumps out.
-pub(crate) fn usage_color(used: f32) -> Hsla {
+fn usage_color(used: f32) -> Hsla {
     const GREEN_HUE: f32 = 130. / 360.;
     gpui::hsla(GREEN_HUE * (1. - used.clamp(0., 1.)), 0.55, 0.6, 1.)
 }
 
-/// The usage of every subscription, one row each.
-fn panel() -> impl IntoElement {
-    frosted(
+fn usage_panel() -> impl IntoElement {
+    floating_card(
         14.,
-        28.,
+        drop_shadow(14., 36., 0.45),
         div()
             .w(px(PANEL_WIDTH))
             .flex()
             .flex_col()
             .gap(px(4.))
             .p(px(8.))
-            .rounded(px(14.))
-            .border_1()
-            .border_color(theme::glass_rim())
-            .bg(rgba(0x161614E6))
-            .shadow(vec![gpui::BoxShadow {
-                color: gpui::Hsla::black().opacity(0.45),
-                offset: point(px(0.), px(14.)),
-                blur_radius: px(36.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
             .child(
                 div()
                     .px(px(8.))
@@ -270,11 +250,11 @@ fn panel() -> impl IntoElement {
                     .text_color(theme::text_muted())
                     .child("Subscriptions"),
             )
-            .children(SAMPLE.iter().map(row)),
+            .children(SAMPLE_SUBSCRIPTIONS.iter().map(subscription_row)),
     )
 }
 
-fn row(subscription: &Subscription) -> impl IntoElement {
+fn subscription_row(entry: &Subscription) -> impl IntoElement {
     div()
         .flex()
         .gap(px(10.))
@@ -290,12 +270,7 @@ fn row(subscription: &Subscription) -> impl IntoElement {
                 .justify_center()
                 .rounded(px(7.))
                 .bg(theme::on_glass())
-                .child(
-                    subscription
-                        .provider
-                        .mark()
-                        .render(15., subscription.provider.tint()),
-                ),
+                .child(entry.provider.mark().render(15., entry.provider.tint())),
         )
         .child(
             div()
@@ -309,18 +284,13 @@ fn row(subscription: &Subscription) -> impl IntoElement {
                         .items_center()
                         .gap(px(6.))
                         .text_size(px(13.))
-                        .child(subscription.provider.name())
-                        .child(
-                            div()
-                                .text_color(theme::text_muted())
-                                .child(subscription.plan),
-                        ),
+                        .child(entry.provider.name())
+                        .child(div().text_color(theme::text_muted()).child(entry.plan)),
                 )
-                .children(subscription.limits.iter().map(limit_line)),
+                .children(entry.limits.iter().map(limit_line)),
         )
 }
 
-/// One limit on one line: its period, a bar colored by how much is used, the percentage, and the time to its reset.
 pub(crate) fn limit_line(limit: &Limit) -> impl IntoElement {
     div()
         .flex()
@@ -368,20 +338,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_bar_runs_from_green_to_red() {
-        assert!(
-            (usage_color(0.).h * 360. - 130.).abs() < 0.01,
-            "empty is green"
-        );
-        assert_eq!(usage_color(1.).h, 0., "full is red");
-        assert!(
-            usage_color(0.3).h > usage_color(0.6).h,
-            "more use is redder"
-        );
-        assert_eq!(
-            usage_color(1.5),
-            usage_color(1.),
-            "past the limit stays red"
-        );
+    fn usage_color_runs_from_green_to_red() {
+        assert!((usage_color(0.).h * 360. - 130.).abs() < 0.01);
+        assert_eq!(usage_color(1.).h, 0.);
+        assert!(usage_color(0.3).h > usage_color(0.6).h);
+        assert_eq!(usage_color(1.5), usage_color(1.));
+    }
+
+    #[test]
+    fn usage_stack_starts_closed_and_tracks_hover_fan_state() {
+        let mut stack = UsageStack::default();
+        assert!(!stack.open);
+        assert!(!stack.fan_transition.is_visible());
+        stack.fan_transition.set_visible(true);
+        assert!(stack.fan_transition.is_visible());
+        stack.fan_transition.set_visible(false);
+        assert!(!stack.fan_transition.is_visible());
     }
 }

@@ -11,18 +11,25 @@ use alacritty_terminal::{
     event::Event,
     grid::{Dimensions as _, Scroll},
     index::{Column, Line, Point as GridPoint, Side},
+    selection::SelectionRange,
     selection::{Selection, SelectionType},
-    term::{TermMode, cell::Flags},
+    term::{TermMode, cell::Flags, search::Match},
     vte::ansi::{Color, CursorShape, NamedColor},
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, App, BorderStyle, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable,
-    Font, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollWheelEvent,
-    SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, Task, TextAlign, TextRun,
-    UnderlineStyle, Window, canvas, div, fill, font, outline, point, px, rgba, size,
+    Anchor, App, BorderStyle, Bounds, ClipboardItem, Context, ElementInputHandler, EventEmitter,
+    FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
+    Render, ScrollWheelEvent, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled,
+    Task, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill, font, outline, point, px,
+    size,
 };
+
+mod find;
+mod ime;
+#[cfg(test)]
+mod tests;
 
 use crate::{
     assets::Icon,
@@ -30,6 +37,7 @@ use crate::{
     frost::frosted,
     menu,
     terminal::{self, GridSize, Press, Session, ShellKind},
+    terminal_panel::find::Search,
     theme,
 };
 
@@ -50,6 +58,11 @@ pub(crate) const NARROWEST: f32 = 360.;
 pub(crate) enum TerminalEvent {
     /// The last shell exited or was closed, so the panel has nothing to show.
     Empty,
+    /// Ctrl+click on a project file's path, which opens in the code sheet.
+    Open {
+        path: SharedString,
+        line: Option<u32>,
+    },
 }
 
 /// One tab: its shell, the running session, and the task that hears the session's events.
@@ -79,6 +92,11 @@ pub(crate) struct TerminalPanel {
     cell: Rc<Cell<f32>>,
     /// Scrolling that has not yet added up to a whole line.
     scrolled: f32,
+    /// What an input method is composing, drawn at the cursor until it is committed to the shell.
+    composing: Option<SharedString>,
+    /// The link under the pointer while Ctrl is held, underlined so the user sees Ctrl+click will open it.
+    link: Option<Match>,
+    search: Option<Search>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalPanel {}
@@ -106,6 +124,9 @@ impl TerminalPanel {
             grid: Rc::new(Cell::new(Bounds::default())),
             cell: Rc::new(Cell::new(8.)),
             scrolled: 0.,
+            composing: None,
+            link: None,
+            search: None,
         }
     }
 
@@ -126,6 +147,12 @@ impl TerminalPanel {
 
     pub(crate) fn default_shell(&self) -> usize {
         self.default
+    }
+
+    /// Draws the shells in `style`'s terminal font and colors from the next frame.
+    pub(crate) fn set_style(&mut self, style: &CodeStyle) {
+        self.font = font(style.terminal_font.clone());
+        self.ansi = style.ansi;
     }
 
     pub(crate) fn set_default(&mut self, index: usize) {
@@ -224,6 +251,9 @@ impl TerminalPanel {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_key(&event.keystroke, cx) {
+            return;
+        }
         let Some(session) = self.session() else {
             return;
         };
@@ -234,7 +264,11 @@ impl TerminalPanel {
             .selection_to_string()
             .filter(|text| !text.is_empty());
         match Press::of(&event.keystroke, selected.is_some()) {
-            Press::Window => return,
+            Press::Window | Press::Text => return,
+            Press::Find => {
+                drop(session);
+                self.open_search(cx);
+            }
             Press::Copy => {
                 if let Some(text) = selected {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -288,6 +322,9 @@ impl TerminalPanel {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         self.menu = false;
+        if event.modifiers.secondary() && self.open_link(event.position, cx) {
+            return;
+        }
         let Some(session) = self.session() else {
             return;
         };
@@ -304,8 +341,10 @@ impl TerminalPanel {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if event.pressed_button != Some(MouseButton::Left) {
-            return;
+        match event.pressed_button {
+            None => return self.hover(event.position, event.modifiers.secondary(), cx),
+            Some(MouseButton::Left) => {}
+            Some(_) => return,
         }
         let Some(session) = self.session() else {
             return;
@@ -373,7 +412,6 @@ impl Render for TerminalPanel {
         let focused = self.focus.is_focused(window);
         frosted(
             RADIUS,
-            32.,
             div()
                 .size_full()
                 .flex()
@@ -381,9 +419,12 @@ impl Render for TerminalPanel {
                 .rounded(px(RADIUS))
                 .border_1()
                 .border_color(theme::glass_rim())
-                .bg(rgba(0x0F0F0EEE))
+                .bg(theme::well(0.93))
                 .overflow_hidden()
                 .child(self.header(cx))
+                .when_some(self.search.as_ref(), |panel, search| {
+                    panel.child(self.search_bar(search, cx))
+                })
                 .child(match self.session() {
                     Some(session) => self.grid(session, focused, cx).into_any_element(),
                     None => self.empty(cx).into_any_element(),
@@ -450,7 +491,7 @@ impl TerminalPanel {
             .items_center()
             .gap(px(4.))
             .border_b_1()
-            .border_color(rgba(0xFFFFFF0F))
+            .border_color(theme::ink(0.06))
             .text_size(px(12.5))
             .child(
                 div()
@@ -463,6 +504,7 @@ impl TerminalPanel {
                     .overflow_x_scroll()
                     .children(tabs),
             )
+            .child(self.search_button(cx))
             .child(self.new_tab(cx))
     }
 
@@ -574,6 +616,7 @@ impl TerminalPanel {
         focused: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let found = self.found(&session);
         let painter = Painter {
             session,
             font: self.font.clone(),
@@ -581,7 +624,12 @@ impl TerminalPanel {
             focused,
             grid: self.grid.clone(),
             cell: self.cell.clone(),
+            composing: self.composing.clone(),
+            link: self.link.clone(),
+            found,
         };
+        let panel = cx.entity();
+        let keys = self.focus.clone();
         div()
             .id("terminal-grid")
             .track_focus(&self.focus)
@@ -590,7 +638,10 @@ impl TerminalPanel {
             .min_h_0()
             .p(px(INSET))
             .pr(px(INSET - 4.))
-            .cursor_text()
+            .map(|grid| match self.link {
+                Some(_) => grid.cursor_pointer(),
+                None => grid.cursor_text(),
+            })
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(
@@ -605,7 +656,10 @@ impl TerminalPanel {
                         let painter = painter.clone();
                         move |bounds, window, _| painter.fit(bounds, window)
                     },
-                    move |bounds, width, window, cx| painter.paint(bounds, width, window, cx),
+                    move |bounds, width, window, cx| {
+                        window.handle_input(&keys, ElementInputHandler::new(bounds, panel), cx);
+                        painter.paint(bounds, width, window, cx);
+                    },
                 )
                 .size_full(),
             )
@@ -621,6 +675,10 @@ struct Painter {
     focused: bool,
     grid: Rc<Cell<Bounds<Pixels>>>,
     cell: Rc<Cell<f32>>,
+    composing: Option<SharedString>,
+    link: Option<Match>,
+    /// The search's matches in view, the one it stopped on first.
+    found: Vec<Match>,
 }
 
 /// A stretch of one row whose cells look alike, drawn as one piece of text.
@@ -680,18 +738,24 @@ impl Painter {
             let mut bg = (cell.bg != Color::Named(NamedColor::Background))
                 .then(|| terminal::color(cell.bg, &colors, &self.ansi));
             if cell.flags.contains(Flags::INVERSE) {
-                let back = bg.unwrap_or(rgba(0x0F0F0EFF).into());
+                let back = bg.unwrap_or(theme::well(1.).into());
                 bg = Some(fg);
                 fg = back;
             }
             if cell.flags.contains(Flags::DIM) {
                 fg = fg.opacity(0.7);
             }
-            if selection.is_some_and(|range| range.contains(indexed.point)) {
-                bg = Some(rgba(0xE8E3D640).into());
-            }
+            bg = self.lit(indexed.point, selection).or(bg);
             let wide = cell.flags.contains(Flags::WIDE_CHAR);
-            let look = cell.flags & (Flags::BOLD_ITALIC | Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
+            let mut look =
+                cell.flags & (Flags::BOLD_ITALIC | Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
+            if self
+                .link
+                .as_ref()
+                .is_some_and(|link| link.contains(&indexed.point))
+            {
+                look |= Flags::UNDERLINE;
+            }
             let column = indexed.point.column.0;
             let continues = row.last().is_some_and(|last: &Stretch| {
                 !wide
@@ -759,6 +823,10 @@ impl Painter {
             origin.x + width * cursor.point.column.0 as f32,
             origin.y + line * row as f32,
         );
+        if let Some(text) = &self.composing {
+            self.compose(text, at, window, cx);
+            return;
+        }
         let color: Hsla = theme::text().into();
         let block = Bounds::new(at, size(width, line));
         match (self.focused, cursor.shape) {
@@ -773,7 +841,7 @@ impl Painter {
                 window.paint_quad(fill(block, color.opacity(0.9)));
                 let under = term.grid()[cursor.point].c;
                 if under != ' ' {
-                    let dark: Hsla = rgba(0x0F0F0EFF).into();
+                    let dark: Hsla = theme::well(1.).into();
                     self.text(
                         &under.to_string(),
                         (dark, Flags::empty()),
@@ -831,6 +899,45 @@ impl Painter {
             Some(width),
         );
         // Painting fails only if the glyph atlas is lost, and the next frame paints again.
+        shaped
+            .paint(at, px(LINE_HEIGHT), TextAlign::Left, None, window, cx)
+            .ok();
+    }
+
+    /// The color a cell takes when it is selected or the search found it, if it is either.
+    fn lit(&self, point: GridPoint, selection: Option<SelectionRange>) -> Option<Hsla> {
+        if selection.is_some_and(|range| range.contains(point)) {
+            return Some(theme::with_alpha(theme::text(), 0.25).into());
+        }
+        let index = self.found.iter().position(|found| found.contains(&point))?;
+        let alpha = if index == 0 { 0.55 } else { 0.22 };
+        Some(theme::with_alpha(theme::accent(), alpha).into())
+    }
+
+    /// Draws what an input method is composing over the cursor, underlined, at its natural width, since its
+    /// characters may be wide.
+    fn compose(&self, text: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        let color: Hsla = theme::text().into();
+        let run = TextRun {
+            len: text.len(),
+            font: self.font.clone(),
+            color,
+            background_color: None,
+            underline: Some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(color),
+                wavy: false,
+            }),
+            strikethrough: None,
+        };
+        let shaped =
+            window
+                .text_system()
+                .shape_line(text.to_owned().into(), px(FONT_SIZE), &[run], None);
+        window.paint_quad(fill(
+            Bounds::new(at, size(shaped.width, px(LINE_HEIGHT))),
+            theme::well(1.),
+        ));
         shaped
             .paint(at, px(LINE_HEIGHT), TextAlign::Left, None, window, cx)
             .ok();
