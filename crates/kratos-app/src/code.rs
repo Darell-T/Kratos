@@ -5,8 +5,8 @@
 use std::ops::Range;
 
 use gpui::{
-    Div, FontStyle, HighlightStyle, Hsla, ParentElement, SharedString, Styled, StyledText, div, px,
-    rgb,
+    Div, FontStyle, HighlightStyle, Hsla, InteractiveElement, ParentElement, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, div, px, rgb,
 };
 
 use crate::theme::{self, Appearance};
@@ -210,6 +210,36 @@ impl Columns {
             gutter: self.gutter.child(gutter),
             code: self.code.child(code),
         }
+    }
+
+    /// The columns in a scrolling area: the gutter stays put while the code scrolls sideways under long lines, and
+    /// both scroll up and down together.
+    pub(crate) fn scrolling(self, scroll: &ScrollHandle) -> Stateful<Div> {
+        // Each scroll area moves only along its own axis, so a sideways flick never scrolls the page and the reverse.
+        let mut code = div()
+            .id("code-columns")
+            .flex_1()
+            .min_w_0()
+            // A row, so the code column takes the width of its longest line.
+            .flex()
+            .overflow_x_scroll()
+            .child(self.code.flex_none().min_w_full());
+        code.style().restrict_scroll_to_axis = Some(true);
+        let mut page = div()
+            .id("code-page")
+            .track_scroll(scroll)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .py(px(8.))
+                    .child(self.gutter.flex_none())
+                    .child(code),
+            );
+        page.style().restrict_scroll_to_axis = Some(true);
+        page
     }
 }
 

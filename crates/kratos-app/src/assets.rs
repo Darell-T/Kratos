@@ -195,6 +195,40 @@ impl Icon {
         bytes: include_bytes!("../assets/icons/plan.svg"),
     };
 
+    // GitHub's own pull request and check marks, from Primer Octicons (see assets/icons/octicons/LICENSE).
+    pub(crate) const PR_OPEN: Self = Self {
+        path: "icons/octicons/git-pull-request.svg",
+        bytes: include_bytes!("../assets/icons/octicons/git-pull-request.svg"),
+    };
+    pub(crate) const PR_MERGED: Self = Self {
+        path: "icons/octicons/git-merge.svg",
+        bytes: include_bytes!("../assets/icons/octicons/git-merge.svg"),
+    };
+    pub(crate) const PR_CLOSED: Self = Self {
+        path: "icons/octicons/git-pull-request-closed.svg",
+        bytes: include_bytes!("../assets/icons/octicons/git-pull-request-closed.svg"),
+    };
+    pub(crate) const PR_DRAFT: Self = Self {
+        path: "icons/octicons/git-pull-request-draft.svg",
+        bytes: include_bytes!("../assets/icons/octicons/git-pull-request-draft.svg"),
+    };
+    pub(crate) const COMMIT: Self = Self {
+        path: "icons/octicons/git-commit.svg",
+        bytes: include_bytes!("../assets/icons/octicons/git-commit.svg"),
+    };
+    pub(crate) const CHECK_PASSED: Self = Self {
+        path: "icons/octicons/check-circle-fill.svg",
+        bytes: include_bytes!("../assets/icons/octicons/check-circle-fill.svg"),
+    };
+    pub(crate) const CHECK_FAILED: Self = Self {
+        path: "icons/octicons/x-circle-fill.svg",
+        bytes: include_bytes!("../assets/icons/octicons/x-circle-fill.svg"),
+    };
+    pub(crate) const CHECK_RUNNING: Self = Self {
+        path: "icons/octicons/dot-fill.svg",
+        bytes: include_bytes!("../assets/icons/octicons/dot-fill.svg"),
+    };
+
     // Provider marks, from Zeron (see assets/icons/providers/LICENSE). Codex uses OpenAI's.
     pub(crate) const CLAUDE: Self = Self {
         path: "icons/providers/claude.svg",
@@ -225,7 +259,7 @@ impl Icon {
         bytes: include_bytes!("../assets/icons/providers/openai.svg"),
     };
 
-    const ALL: [Self; 48] = [
+    const ALL: [Self; 56] = [
         Self::ARROW_UP,
         Self::BRANCH,
         Self::CHEVRON_DOWN,
@@ -274,6 +308,14 @@ impl Icon {
         Self::VSCODE,
         Self::ZED,
         Self::WINDSURF,
+        Self::PR_OPEN,
+        Self::PR_MERGED,
+        Self::PR_CLOSED,
+        Self::PR_DRAFT,
+        Self::COMMIT,
+        Self::CHECK_PASSED,
+        Self::CHECK_FAILED,
+        Self::CHECK_RUNNING,
     ];
 
     /// The icon as an element `size` pixels square. GPUI paints an SVG in the SVG element's own text color, which it

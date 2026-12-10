@@ -1,123 +1,343 @@
-//! The main panel's wallpaper: a picture the user picks, in its own colors, faded a little toward the bottom, and drawn
-//! as a fine ordered dither, then placed so its subject looks over the composer.
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use std::{path::Path, sync::Arc};
-
-use gpui::{Bounds, Pixels, Point, RenderImage, Size, Window, point, px, size};
+use gpui::{
+    Bounds, ImageSource, IntoElement, ParentElement, Pixels, Point, RenderImage, Size, Styled,
+    Window, div, img, point, px, size,
+};
 use image::{Frame, ImageResult, RgbaImage, imageops::FilterType};
+use serde::{Deserialize, Serialize};
 
-/// Side of one dither cell in screen pixels.
-const CELL: u32 = 2;
-/// Levels each color channel is cut to.
-const LEVELS: u8 = 8;
-/// The 4x4 Bayer matrix, the threshold pattern of an ordered dither.
-const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-/// Brightness at the top and the bottom of the picture. The picture keeps its own colors; only the bottom, under the
-/// composer, is dimmed so the panel settles there.
-const TOP_BRIGHTNESS: f32 = 1.;
-const BOTTOM_BRIGHTNESS: f32 = 0.45;
-/// Where a portrait's eyes usually sit, as fractions of the picture's width and height. This point is placed just
-/// above the composer, so the subject looks over it.
-const FOCUS: (f32, f32) = (0.5, 0.4);
+use crate::{home::wallpaper_focus, slider::SliderRange, stir::Stir, theme, title_bar};
 
-/// A loaded wallpaper: the toned picture at its own size, and the dither of it last drawn.
-pub(crate) struct Wallpaper {
-    toned: RgbaImage,
-    /// The dither is made at the exact screen size the picture is drawn at, so every dot is one sharp screen pixel
-    /// block. It is made again only when that size changes.
-    drawn: Option<(Size<u32>, Arc<RenderImage>)>,
+const DITHER_CELL_SIZE: u32 = 2;
+const DITHER_LEVELS: u8 = 8;
+const BAYER_4X4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+const BLUR_REFERENCE_HEIGHT: f32 = 650.;
+const FOCUS_POINT: (f32, f32) = (0.5, 0.4);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct WallpaperSettings {
+    pub(crate) dither: bool,
+    pub(crate) brightness: u8,
+    pub(crate) blur: u8,
+    pub(crate) fade: u8,
+    pub(crate) dim: u8,
 }
 
-/// Loads the picture at `path` and tones it for the panel.
+impl Default for WallpaperSettings {
+    fn default() -> Self {
+        Self {
+            dither: true,
+            brightness: 100,
+            blur: 0,
+            fade: 48,
+            dim: 32,
+        }
+    }
+}
+
+impl WallpaperSettings {
+    pub(crate) fn clamped(self) -> Self {
+        WallpaperSlider::ALL
+            .into_iter()
+            .fold(self, |settings, slider| {
+                slider.apply(settings, slider.value(settings))
+            })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WallpaperSlider {
+    Brightness,
+    Blur,
+    Fade,
+    Dim,
+}
+
+impl WallpaperSlider {
+    pub(crate) const ALL: [Self; 4] = [Self::Brightness, Self::Blur, Self::Fade, Self::Dim];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Brightness => "Brightness",
+            Self::Blur => "Blur",
+            Self::Fade => "Fade at the bottom",
+            Self::Dim => "Dim around the composer",
+        }
+    }
+
+    pub(crate) fn range(self) -> SliderRange {
+        match self {
+            Self::Brightness => SliderRange {
+                min: 50,
+                max: 150,
+                step: 10,
+            },
+            Self::Blur => SliderRange {
+                min: 0,
+                max: 20,
+                step: 2,
+            },
+            Self::Fade | Self::Dim => SliderRange {
+                min: 0,
+                max: 80,
+                step: 8,
+            },
+        }
+    }
+
+    pub(crate) fn value(self, settings: WallpaperSettings) -> u8 {
+        match self {
+            Self::Brightness => settings.brightness,
+            Self::Blur => settings.blur,
+            Self::Fade => settings.fade,
+            Self::Dim => settings.dim,
+        }
+    }
+
+    pub(crate) fn apply(self, mut settings: WallpaperSettings, value: u8) -> WallpaperSettings {
+        let range = self.range();
+        let clamped = value.clamp(range.min, range.max);
+        match self {
+            Self::Brightness => settings.brightness = clamped,
+            Self::Blur => settings.blur = clamped,
+            Self::Fade => settings.fade = clamped,
+            Self::Dim => settings.dim = clamped,
+        }
+        settings
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RenderKey {
+    pixels: Size<u32>,
+    dither: bool,
+    brightness: u8,
+    blur: u8,
+}
+
+pub(crate) struct Wallpaper {
+    source: RgbaImage,
+    cached: Option<(RenderKey, Arc<RenderImage>)>,
+}
+
+struct LoadedWallpaper {
+    image: Wallpaper,
+    path: PathBuf,
+}
+
+pub(crate) struct WallpaperState {
+    active: Option<LoadedWallpaper>,
+    pub(crate) settings: WallpaperSettings,
+}
+
+impl WallpaperState {
+    pub(crate) fn new(loaded: Option<(Wallpaper, PathBuf)>, settings: WallpaperSettings) -> Self {
+        Self {
+            active: loaded.map(|(image, path)| LoadedWallpaper { image, path }),
+            settings,
+        }
+    }
+
+    pub(crate) fn set_image(&mut self, image: Wallpaper, path: PathBuf) {
+        self.active = Some(LoadedWallpaper { image, path });
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.active = None;
+    }
+
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.active.as_ref().map(|loaded| loaded.path.as_path())
+    }
+
+    pub(crate) fn dim_fraction(&self) -> f32 {
+        f32::from(self.settings.dim) / 100.
+    }
+
+    pub(crate) fn prepare_layer(
+        &mut self,
+        window: &mut Window,
+        panel: Size<Pixels>,
+        sidebar_width: f32,
+        stir: Stir,
+    ) -> Option<WallpaperLayer> {
+        let loaded = self.active.as_mut()?;
+        let focus = wallpaper_focus(panel) + point(px(sidebar_width), px(title_bar::HEIGHT));
+        let placed = loaded.image.placement(window.viewport_size(), focus);
+        let scale = window.scale_factor();
+        let snap = |length: Pixels| (f32::from(length) * scale).round();
+        let pixels = size(
+            snap(placed.size.width) as u32,
+            snap(placed.size.height) as u32,
+        );
+        Some(WallpaperLayer {
+            image: loaded.image.render_image(pixels, self.settings, window),
+            bounds: Bounds::new(
+                point(
+                    px(snap(placed.origin.x) / scale),
+                    px(snap(placed.origin.y) / scale),
+                ),
+                size(
+                    px(pixels.width as f32 / scale),
+                    px(pixels.height as f32 / scale),
+                ),
+            ),
+            stir,
+            fade_fraction: f32::from(self.settings.fade) / 100.,
+        })
+    }
+}
+
+pub(crate) struct WallpaperLayer {
+    image: Arc<RenderImage>,
+    bounds: Bounds<Pixels>,
+    stir: Stir,
+    fade_fraction: f32,
+}
+
+impl WallpaperLayer {
+    pub(crate) fn render(self) -> impl IntoElement {
+        div()
+            .absolute()
+            .size_full()
+            .bg(theme::wallpaper_backing())
+            .child(
+                img(ImageSource::Render(self.image.clone()))
+                    .absolute()
+                    .left(self.bounds.origin.x)
+                    .top(self.bounds.origin.y)
+                    .w(self.bounds.size.width)
+                    .h(self.bounds.size.height),
+            )
+            .children(self.stir.element(self.image, self.bounds))
+            .child(bottom_fade_overlay(self.fade_fraction))
+    }
+}
+
+fn bottom_fade_overlay(height_fraction: f32) -> impl IntoElement {
+    let background = theme::current().background;
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(gpui::relative(height_fraction))
+        .bg(gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(theme::with_alpha(background, 0.), 0.),
+            gpui::linear_color_stop(theme::with_alpha(background, 0.9), 1.),
+        ))
+}
+
 pub(crate) fn load(path: &Path) -> ImageResult<Wallpaper> {
     Ok(Wallpaper {
-        toned: tone(&image::open(path)?.to_rgba8()),
-        drawn: None,
+        source: image::open(path)?.to_rgba8(),
+        cached: None,
     })
 }
 
 impl Wallpaper {
     fn size(&self) -> Size<f32> {
-        size(self.toned.width() as f32, self.toned.height() as f32)
+        size(self.source.width() as f32, self.source.height() as f32)
     }
 
-    /// The picture dithered for drawing at `pixels`, the screen size of its placement. A resize makes a new one and
-    /// frees the old one from GPUI's image cache.
-    pub(crate) fn image_at(&mut self, pixels: Size<u32>, window: &mut Window) -> Arc<RenderImage> {
-        if let Some((drawn_at, image)) = &self.drawn
-            && *drawn_at == pixels
+    fn render_image(
+        &mut self,
+        pixels: Size<u32>,
+        settings: WallpaperSettings,
+        window: &mut Window,
+    ) -> Arc<RenderImage> {
+        let key = RenderKey {
+            pixels,
+            dither: settings.dither,
+            brightness: settings.brightness,
+            blur: settings.blur,
+        };
+        if let Some((cached_key, image)) = &self.cached
+            && *cached_key == key
         {
             return image.clone();
         }
-        let resized = image::imageops::resize(
-            &self.toned,
+        let mut rendered = image::imageops::resize(
+            &self.source,
             pixels.width.max(1),
             pixels.height.max(1),
             FilterType::CatmullRom,
         );
-        let mut dithered = dither(&resized);
-        // GPUI uploads frames as BGRA.
-        for pixel in dithered.pixels_mut() {
+        if settings.brightness != 100 {
+            rendered = adjust_brightness(rendered, f32::from(settings.brightness) / 100.);
+        }
+        if settings.blur > 0 {
+            let sigma = f32::from(settings.blur) * pixels.height as f32 / BLUR_REFERENCE_HEIGHT;
+            rendered = image::imageops::fast_blur(&rendered, sigma);
+        }
+        if settings.dither {
+            rendered = apply_dither(&rendered);
+        }
+        for pixel in rendered.pixels_mut() {
             pixel.0.swap(0, 2);
         }
-        let image = Arc::new(RenderImage::new([Frame::new(dithered)]));
-        if let Some((_, old)) = self.drawn.replace((pixels, image.clone())) {
-            // The image may never have been drawn, and then there is nothing to free.
-            window.drop_image(old).ok();
+        let image = Arc::new(RenderImage::new([Frame::new(rendered)]));
+        if let Some((_, previous)) = self.cached.replace((key, image.clone())) {
+            window.drop_image(previous).ok();
         }
         image
     }
 
-    /// Where to draw the picture in a panel of `panel` size so that its focus lands on `focus_at`. It is scaled just
-    /// enough to cover the whole panel from there, so no edge of the panel is left bare.
-    pub(crate) fn placement(&self, panel: Size<Pixels>, focus_at: Point<Pixels>) -> Bounds<Pixels> {
+    fn placement(&self, panel: Size<Pixels>, focus_at: Point<Pixels>) -> Bounds<Pixels> {
         let (panel_w, panel_h) = (f32::from(panel.width), f32::from(panel.height));
-        let (at_x, at_y) = (f32::from(focus_at.x), f32::from(focus_at.y));
-        let picture = self.size();
-        let (focus_x, focus_y) = (FOCUS.0 * picture.width, FOCUS.1 * picture.height);
-        let (rest_x, rest_y) = (picture.width - focus_x, picture.height - focus_y);
+        let (target_x, target_y) = (f32::from(focus_at.x), f32::from(focus_at.y));
+        let image_size = self.size();
+        let (focus_x, focus_y) = (
+            FOCUS_POINT.0 * image_size.width,
+            FOCUS_POINT.1 * image_size.height,
+        );
+        let (rem_x, rem_y) = (image_size.width - focus_x, image_size.height - focus_y);
         let scale = [
-            at_x / focus_x,
-            (panel_w - at_x) / rest_x,
-            at_y / focus_y,
-            (panel_h - at_y) / rest_y,
+            target_x / focus_x,
+            (panel_w - target_x) / rem_x,
+            target_y / focus_y,
+            (panel_h - target_y) / rem_y,
         ]
         .into_iter()
         .fold(0., f32::max);
         Bounds::new(
-            point(px(at_x - focus_x * scale), px(at_y - focus_y * scale)),
-            size(px(picture.width * scale), px(picture.height * scale)),
+            point(
+                px(target_x - focus_x * scale),
+                px(target_y - focus_y * scale),
+            ),
+            size(px(image_size.width * scale), px(image_size.height * scale)),
         )
     }
 }
 
-/// Fades the picture from `TOP_BRIGHTNESS` at the top to `BOTTOM_BRIGHTNESS` at the bottom, scaling every channel
-/// alike so each color keeps its hue and saturation.
-fn tone(source: &RgbaImage) -> RgbaImage {
-    let mut toned = source.clone();
-    let last_row = (toned.height().max(2) - 1) as f32;
-    for (_, y, pixel) in toned.enumerate_pixels_mut() {
-        let brightness =
-            TOP_BRIGHTNESS + (BOTTOM_BRIGHTNESS - TOP_BRIGHTNESS) * y as f32 / last_row;
+fn adjust_brightness(mut image: RgbaImage, factor: f32) -> RgbaImage {
+    for pixel in image.pixels_mut() {
         for channel in &mut pixel.0[..3] {
-            *channel = (f32::from(*channel) * brightness).round().clamp(0., 255.) as u8;
+            *channel = (f32::from(*channel) * factor).round().clamp(0., 255.) as u8;
         }
     }
-    toned
+    image
 }
 
-/// Averages `source` into `CELL`-sized cells, cuts each channel to `LEVELS` shades with a Bayer threshold, and scales
-/// the cells back up to the source's size without smoothing.
-fn dither(source: &RgbaImage) -> RgbaImage {
-    let (width, height) = (source.width() / CELL, source.height() / CELL);
+fn apply_dither(source: &RgbaImage) -> RgbaImage {
+    let (width, height) = (
+        source.width() / DITHER_CELL_SIZE,
+        source.height() / DITHER_CELL_SIZE,
+    );
     let mut cells =
         image::imageops::resize(source, width.max(1), height.max(1), FilterType::Triangle);
-    let step = 255. / f32::from(LEVELS - 1);
+    let step = 255. / f32::from(DITHER_LEVELS - 1);
     for (x, y, pixel) in cells.enumerate_pixels_mut() {
-        let threshold = f32::from(BAYER[(y % 4) as usize][(x % 4) as usize]) / 16. - 0.5;
+        let threshold = f32::from(BAYER_4X4[(y % 4) as usize][(x % 4) as usize]) / 16. - 0.5;
         for channel in &mut pixel.0[..3] {
             let level = (f32::from(*channel) / step + threshold).round();
-            *channel = (level.clamp(0., f32::from(LEVELS - 1)) * step).round() as u8;
+            *channel = (level.clamp(0., f32::from(DITHER_LEVELS - 1)) * step).round() as u8;
         }
     }
     image::imageops::resize(&cells, source.width(), source.height(), FilterType::Nearest)
@@ -128,19 +348,19 @@ mod tests {
     use super::*;
     use image::Rgba;
 
-    fn gradient() -> RgbaImage {
+    fn sample_gradient() -> RgbaImage {
         RgbaImage::from_fn(96, 48, |x, y| {
             Rgba([(x * 2) as u8, (y * 5) as u8, 128, 255])
         })
     }
 
     #[test]
-    fn every_channel_lands_on_one_of_the_levels() {
-        let step = 255. / f32::from(LEVELS - 1);
-        let allowed: Vec<u8> = (0..LEVELS)
+    fn dither_quantizes_every_channel_to_palette_levels() {
+        let step = 255. / f32::from(DITHER_LEVELS - 1);
+        let allowed: Vec<u8> = (0..DITHER_LEVELS)
             .map(|level| (f32::from(level) * step).round() as u8)
             .collect();
-        for pixel in dither(&gradient()).pixels() {
+        for pixel in apply_dither(&sample_gradient()).pixels() {
             for channel in &pixel.0[..3] {
                 assert!(
                     allowed.contains(channel),
@@ -151,72 +371,128 @@ mod tests {
     }
 
     #[test]
-    fn each_cell_is_one_flat_color() {
-        let dithered = dither(&gradient());
+    fn dither_cells_have_uniform_color() {
+        let dithered = apply_dither(&sample_gradient());
         for (x, y, pixel) in dithered.enumerate_pixels() {
-            let corner = dithered.get_pixel(x - x % CELL, y - y % CELL);
+            let corner = dithered.get_pixel(x - x % DITHER_CELL_SIZE, y - y % DITHER_CELL_SIZE);
             assert_eq!(pixel, corner, "pixel ({x}, {y}) differs from its cell");
         }
     }
 
     #[test]
-    fn a_flat_midtone_becomes_a_pattern_of_two_neighboring_levels() {
+    fn dither_splits_midtone_across_adjacent_levels() {
         let flat = RgbaImage::from_pixel(48, 48, Rgba([140, 140, 140, 255]));
-        let mut shades: Vec<u8> = dither(&flat).pixels().map(|pixel| pixel.0[0]).collect();
+        let mut shades: Vec<u8> = apply_dither(&flat)
+            .pixels()
+            .map(|pixel| pixel.0[0])
+            .collect();
         shades.sort_unstable();
         shades.dedup();
-        let step = 255. / f32::from(LEVELS - 1);
-        let below = (140. / step).floor();
-        let neighbors = [below, below + 1.].map(|level| (level * step).round() as u8);
-        assert_eq!(shades, neighbors, "140 sits between two neighboring levels");
+        let step = 255. / f32::from(DITHER_LEVELS - 1);
+        let lower = (140. / step).floor();
+        let expected = [lower, lower + 1.].map(|level| (level * step).round() as u8);
+        assert_eq!(shades, expected);
     }
 
     #[test]
-    fn white_fades_from_full_at_the_top_to_dim_at_the_bottom() {
-        let toned = tone(&RgbaImage::from_pixel(4, 100, Rgba([255, 255, 255, 255])));
+    fn brightness_scales_channels_and_clamps_to_white() {
+        let gray = RgbaImage::from_pixel(2, 2, Rgba([100, 100, 100, 255]));
         assert_eq!(
-            toned.get_pixel(0, 0).0[..3],
-            [255; 3],
-            "the top keeps full brightness"
+            adjust_brightness(gray.clone(), 0.5).get_pixel(0, 0).0,
+            [50, 50, 50, 255]
         );
         assert_eq!(
-            toned.get_pixel(0, 99).0[..3],
-            [115; 3],
-            "the bottom keeps 45%"
+            adjust_brightness(gray.clone(), 1.5).get_pixel(0, 0).0,
+            [150, 150, 150, 255]
+        );
+        assert_eq!(
+            adjust_brightness(gray, 3.).get_pixel(0, 0).0,
+            [255, 255, 255, 255]
         );
     }
 
     #[test]
-    fn a_color_keeps_its_hue_and_saturation() {
-        let toned = tone(&RgbaImage::from_pixel(1, 3, Rgba([200, 100, 50, 255])));
+    fn clamped_settings_enforce_slider_bounds() {
+        let above_max = WallpaperSettings {
+            dither: false,
+            brightness: 255,
+            blur: 90,
+            fade: 100,
+            dim: 0,
+        };
         assert_eq!(
-            toned.get_pixel(0, 0).0,
-            [200, 100, 50, 255],
-            "the top row is unchanged"
+            above_max.clamped(),
+            WallpaperSettings {
+                dither: false,
+                brightness: 150,
+                blur: 20,
+                fade: 80,
+                dim: 0,
+            }
         );
-        let [r, g, b, _] = toned.get_pixel(0, 2).0.map(f32::from);
-        assert!(
-            (g / r - 0.5).abs() < 0.01 && (b / r - 0.25).abs() < 0.01,
-            "dimmed, the channels keep their proportions: {r} {g} {b}"
-        );
-    }
-
-    fn wallpaper(width: u32, height: u32) -> Wallpaper {
-        Wallpaper {
-            toned: RgbaImage::new(width, height),
-            drawn: None,
+        let below_min = WallpaperSettings {
+            dither: true,
+            brightness: 0,
+            blur: 0,
+            fade: 0,
+            dim: 0,
+        };
+        assert_eq!(below_min.clamped().brightness, 50);
+        for slider in WallpaperSlider::ALL {
+            let range = slider.range();
+            assert!(range.min < range.max && range.step > 0);
+            assert_eq!(
+                slider.value(slider.apply(WallpaperSettings::default(), range.min)),
+                range.min
+            );
+            assert_eq!(
+                slider.value(slider.apply(WallpaperSettings::default(), range.max)),
+                range.max
+            );
         }
     }
 
     #[test]
-    fn the_focus_lands_where_asked_and_the_panel_is_covered() {
+    fn brightness_preserves_channel_ratios() {
+        let adjusted =
+            adjust_brightness(RgbaImage::from_pixel(1, 1, Rgba([200, 100, 50, 255])), 0.6);
+        let [r, g, b, _] = adjusted.get_pixel(0, 0).0.map(f32::from);
+        assert!((g / r - 0.5).abs() < 0.01 && (b / r - 0.25).abs() < 0.01);
+    }
+
+    fn blank_wallpaper(width: u32, height: u32) -> Wallpaper {
+        Wallpaper {
+            source: RgbaImage::new(width, height),
+            cached: None,
+        }
+    }
+
+    #[test]
+    fn placement_aligns_focus_and_covers_panel() {
         let panel = size(px(1166.), px(846.));
-        let at = point(px(583.), px(280.));
-        let placed = wallpaper(1920, 1080).placement(panel, at);
-        let focus =
-            placed.origin + point(placed.size.width * FOCUS.0, placed.size.height * FOCUS.1);
-        assert!((focus.x - at.x).abs() < px(0.01) && (focus.y - at.y).abs() < px(0.01));
+        let target = point(px(583.), px(280.));
+        let placed = blank_wallpaper(1920, 1080).placement(panel, target);
+        let focus = placed.origin
+            + point(
+                placed.size.width * FOCUS_POINT.0,
+                placed.size.height * FOCUS_POINT.1,
+            );
+        assert!((focus.x - target.x).abs() < px(0.01) && (focus.y - target.y).abs() < px(0.01));
         assert!(placed.origin.x <= px(0.) && placed.origin.y <= px(0.));
         assert!(placed.right() >= panel.width && placed.bottom() >= panel.height);
+    }
+
+    #[test]
+    fn default_settings_align_to_every_slider_stop() {
+        let defaults = WallpaperSettings::default();
+        for slider in WallpaperSlider::ALL {
+            let value = slider.value(defaults);
+            assert!(
+                slider.range().contains_stop(value),
+                "{} default {value} is off-grid for {:?}",
+                slider.label(),
+                slider.range()
+            );
+        }
     }
 }
