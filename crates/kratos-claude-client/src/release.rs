@@ -267,7 +267,6 @@ async fn run(
     })?;
     let stdout = child.take_stdout().expect("stdout was piped");
     let stderr = child.take_stderr().expect("stderr was piped");
-    // Two output buffers make this future large, so it lives on the heap and every caller's future stays small.
     let finished = Box::pin(async {
         let (out, err, status) = tokio::join!(
             read_tail(stdout, MAX_OUTPUT_BYTES),

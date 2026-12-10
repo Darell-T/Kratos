@@ -1,4 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![expect(
+    clippy::struct_excessive_bools,
+    clippy::fn_params_excessive_bools,
+    clippy::unreachable,
+    reason = "the app's loose bool and Option state gets its own pass into enums; until then only the engine crates are held to these lints"
+)]
 
 mod access;
 mod agent;
