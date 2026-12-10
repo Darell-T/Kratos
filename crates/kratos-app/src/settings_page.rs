@@ -833,7 +833,11 @@ mod tests {
         });
         let tops = element_tops(
             cx,
-            &["access-Ask me", "access-Approve for me", "access-Yolo"],
+            &[
+                "access-Ask me",
+                "access-Approve for me",
+                "access-Full access",
+            ],
         );
         assert!(
             tops.iter().all(|top| *top == tops[0]),

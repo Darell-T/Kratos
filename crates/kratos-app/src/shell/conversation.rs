@@ -287,7 +287,7 @@ impl Shell {
         };
         thread.access = access;
         if let Some(turn) = thread.last_turn() {
-            turn.allow_all = access == Access::Yolo;
+            turn.allow_all = access == Access::Full;
         }
     }
 

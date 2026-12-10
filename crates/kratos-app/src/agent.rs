@@ -304,7 +304,7 @@ pub(crate) struct Turn {
     stopped: bool,
     /// The answers to the commands it asked to run, in order.
     answers: Vec<Answer>,
-    /// Commands the thread runs without asking: all of them under Yolo, or the ones always allowed.
+    /// Commands the thread runs without asking: all of them under Full access, or the ones always allowed.
     pub(crate) allow_all: bool,
     pub(crate) allowed: Vec<SharedString>,
     /// The tool calls whose output is open.
