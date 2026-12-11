@@ -518,7 +518,6 @@ impl ModelPicker {
                 picker.select(Choice::Model(model), cx);
             }))
             .text_size(px(13.))
-            .child(model.maker.mark().render(14., model.maker.tint()))
             .child(
                 div()
                     .min_w_0()
@@ -627,7 +626,6 @@ impl ModelPicker {
                     .items_center()
                     .gap(px(8.))
                     .text_size(px(12.5))
-                    .child(model.maker.mark().render(13., model.maker.tint()))
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
