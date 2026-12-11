@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, BoxShadow, Div, Entity, ExternalPaths, InteractiveElement, IntoElement,
-    ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    point, px, rgba,
+    AnimationExt as _, AnyElement, App, BoxShadow, Div, Entity, ExternalPaths, InteractiveElement,
+    IntoElement, ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, point, px, rgba,
 };
 use gpui_base::{
     Textarea,
@@ -17,6 +17,7 @@ use crate::{
     attached, dictation,
     environment::Environment,
     frost::{drop_shadow, floating_shadow, frosted},
+    motion,
     picker::ModelPicker,
     ring::ContextMeter,
     theme,
@@ -28,14 +29,14 @@ pub(crate) const REPLY_ROWS: (usize, usize) = (1, 6);
 pub(crate) const SAMPLE_CONTEXT_USED: f32 = 0.34;
 const REPLY_HEIGHT: f32 = 46.;
 const REPLY_BUTTON: f32 = 32.;
-const CORNER_RADIUS: f32 = 19.;
-const TRAY_HEIGHT: f32 = 38.;
-const CARD_PADDING: f32 = 14.;
-const MESSAGE_FONT_SIZE: f32 = 14.;
-const LINE_HEIGHT: f32 = 20.;
+const CORNER_RADIUS: f32 = 22.;
+const TRAY_HEIGHT: f32 = 44.;
+const CARD_PADDING: f32 = 16.;
+const MESSAGE_FONT_SIZE: f32 = 15.;
+const LINE_HEIGHT: f32 = 22.;
 const BACKDROP_DIM_BLUR: f32 = 120.;
-const CONTROL_SIZE: f32 = 32.;
-const CONTROL_GAP: f32 = 10.;
+const CONTROL_SIZE: f32 = 34.;
+const CONTROL_GAP: f32 = 12.;
 const STOP_SQUARE_SIZE: f32 = 12.;
 const STOP_CORNER_RADIUS: f32 = 3.;
 
@@ -101,19 +102,29 @@ pub(crate) fn composer(
                         .m(px(-1.))
                         .rounded(px(CORNER_RADIUS))
                         .border_1()
-                        .border_color(border_color(focused))
                         .bg(theme::floating())
                         .shadow(vec![raised_card_shadow()])
-                        .child(composer_body(message, controls)),
+                        .child(composer_body(message, controls))
+                        .with_animation(
+                            SharedString::from(format!("composer-focus-{focused}")),
+                            motion::appear(motion::QUICK_DURATION),
+                            move |card, shown| {
+                                card.border_color(theme::blend(
+                                    border_color(!focused),
+                                    border_color(focused),
+                                    shown,
+                                ))
+                            },
+                        ),
                 )
                 .child(
                     div()
                         .h(px(TRAY_HEIGHT))
-                        .px(px(6.))
+                        .px(px(10.))
                         .flex()
                         .items_center()
-                        .gap(px(2.))
-                        .text_size(px(12.5))
+                        .gap(px(4.))
+                        .text_size(px(13.))
                         .text_color(theme::text_soft())
                         .child(environment)
                         .child(div().flex_1())
@@ -123,7 +134,7 @@ pub(crate) fn composer(
 }
 
 fn raised_card_shadow() -> BoxShadow {
-    drop_shadow(4., 14., 0.28)
+    drop_shadow(6., 18., 0.32)
 }
 
 fn backdrop_dim_shadow(opacity: f32) -> BoxShadow {
@@ -142,7 +153,10 @@ fn composer_body(message: &Entity<TextareaState>, controls: ComposerControls) ->
         .flex()
         .flex_col()
         .gap(px(CONTROL_GAP))
-        .p(px(CARD_PADDING))
+        .pt(px(CARD_PADDING + 2.))
+        .pb(px(10.))
+        .pl(px(CARD_PADDING + 4.))
+        .pr(px(10.))
         .when(!controls.attachments.is_empty(), |body| {
             body.child(
                 div()
@@ -155,6 +169,7 @@ fn composer_body(message: &Entity<TextareaState>, controls: ComposerControls) ->
         .child(
             div()
                 .min_h(px(ROWS.0 as f32 * LINE_HEIGHT))
+                .pr(px(10.))
                 .text_size(px(MESSAGE_FONT_SIZE))
                 .line_height(px(LINE_HEIGHT))
                 .child(Textarea::new(message)),
@@ -162,10 +177,11 @@ fn composer_body(message: &Entity<TextareaState>, controls: ComposerControls) ->
         .child(
             div()
                 .h(px(CONTROL_SIZE))
+                .ml(px(-10.))
                 .flex()
                 .items_center()
-                .gap(px(2.))
-                .text_size(px(13.))
+                .gap(px(4.))
+                .text_size(px(14.))
                 .child(attach_button("attach", CONTROL_SIZE, controls.attach))
                 .child(div().flex_1())
                 .child(controls.picker)
@@ -207,6 +223,17 @@ pub(crate) fn send_button(
     stop: WindowAction,
 ) -> impl IntoElement {
     let can_stop = state.working && !state.has_text;
+    let ready = can_stop || state.has_text;
+    let (bg_color, icon_color): (Rgba, Rgba) = if ready {
+        (theme::text(), theme::window())
+    } else {
+        (theme::ink(0.1), theme::text_faint())
+    };
+    let (was_bg, _) = if ready {
+        (theme::ink(0.1), theme::text_faint())
+    } else {
+        (theme::text(), theme::window())
+    };
     let button = div()
         .id("send")
         .size(px(size))
@@ -215,29 +242,38 @@ pub(crate) fn send_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full();
-    if can_stop {
-        return button
-            .cursor_pointer()
-            .hover(|button| button.bg(theme::ink(0.08)))
-            .on_click(move |_, window, cx| stop(window, cx))
-            .child(
-                div()
-                    .size(px(STOP_SQUARE_SIZE))
-                    .rounded(px(STOP_CORNER_RADIUS))
-                    .bg(theme::text()),
-            );
-    }
-    let (bg_color, icon_color): (Rgba, Rgba) = if state.has_text {
-        (theme::text(), theme::window())
+        .rounded_full()
+        .when(ready, |button| {
+            button
+                .cursor_pointer()
+                .hover(|button| button.opacity(0.88))
+                .active(|button| button.opacity(0.76))
+        });
+    let glyph = if can_stop {
+        div()
+            .size(px(STOP_SQUARE_SIZE - 2.))
+            .rounded(px(STOP_CORNER_RADIUS))
+            .bg(icon_color)
+            .into_any_element()
     } else {
-        (theme::ink(0.08), theme::text_faint())
+        Icon::ARROW_UP.render(16., icon_color).into_any_element()
+    };
+    let button = if can_stop {
+        button.on_click(move |_, window, cx| stop(window, cx))
+    } else {
+        button.on_click(move |_, window, cx| send(window, cx))
     };
     button
-        .bg(bg_color)
-        .when(state.has_text, Styled::cursor_pointer)
-        .on_click(move |_, window, cx| send(window, cx))
-        .child(Icon::ARROW_UP.render(16., icon_color))
+        .child(div().flex().child(glyph).with_animation(
+            SharedString::from(format!("send-glyph-{can_stop}-{ready}")),
+            motion::appear(motion::QUICK_DURATION),
+            |glyph, shown| glyph.opacity(shown).top(px(3. * (1. - shown))),
+        ))
+        .with_animation(
+            SharedString::from(format!("send-fill-{ready}")),
+            motion::appear(motion::QUICK_DURATION),
+            move |button, shown| button.bg(theme::blend(was_bg, bg_color, shown)),
+        )
 }
 
 pub(crate) fn reply_composer(

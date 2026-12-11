@@ -156,6 +156,13 @@ impl Shell {
             }
             SidebarAction::Rename(id) => self.start_rename(id, window, cx),
             SidebarAction::Delete(id) => self.delete_thread(id, window, cx),
+            SidebarAction::ToggleSection(section) => {
+                if let Some(at) = self.folded_sections.iter().position(|&s| s == section) {
+                    self.folded_sections.remove(at);
+                } else {
+                    self.folded_sections.push(section);
+                }
+            }
         }
         cx.notify();
     }
@@ -330,6 +337,7 @@ impl Shell {
                 project: ui::file_name(&self.project),
                 scroll: &self.sidebar_scroll,
                 engine: self.engine.link_status(),
+                folded: &self.folded_sections,
             },
             &on_action,
         )

@@ -134,13 +134,19 @@ fn steps(
             .into_any_element()
     };
     let act = scope.act.clone();
+    let (from, to) = if open { (0., 0.25) } else { (0.25, 0.) };
     let summary = status_row(
-        if open {
-            Icon::CHEVRON_DOWN
-        } else {
-            Icon::CHEVRON_RIGHT
-        }
-        .render(12., theme::text_muted()),
+        Icon::CHEVRON_RIGHT
+            .render(12., theme::text_muted())
+            .with_animation(
+                SharedString::from(format!("steps-turn-{entry}-{start}-{open}")),
+                motion::appear(motion::QUICK_DURATION),
+                move |chevron, turned| {
+                    chevron.with_transformation(Transformation::rotate(percentage(
+                        from + (to - from) * turned,
+                    )))
+                },
+            ),
     )
     .id((SharedString::from(format!("steps-{entry}")), start))
     .text_color(theme::text_muted())
@@ -162,7 +168,12 @@ fn steps(
         .enumerate()
         .map(|(offset, step)| {
             let row = part(step, start + offset, turn, entry, moving, scope);
-            bead(row, (false, offset + 1 == count)).into_any_element()
+            motion::rise_in(
+                bead(row, (false, offset + 1 == count)),
+                (SharedString::from(format!("step-{entry}-{start}")), offset),
+                offset,
+            )
+            .into_any_element()
         })
         .collect();
     div()

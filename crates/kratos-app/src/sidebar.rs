@@ -2,16 +2,16 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    point, px,
+    Anchor, AnimationExt as _, AnyElement, App, Div, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Transformation, Window, div, percentage, point, px,
 };
 use gpui_base::{Textarea, input::TextareaState};
 
 use crate::{
     assets::Icon,
     keys, menu,
-    motion::Glide,
+    motion::{self, Glide},
     theme,
     threads::{Place, ThreadId},
     ui::icon_button,
@@ -40,6 +40,13 @@ pub(crate) enum SidebarAction {
     Pin(ThreadId),
     Rename(ThreadId),
     Delete(ThreadId),
+    ToggleSection(Section),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Section {
+    Pinned,
+    Threads,
 }
 
 pub(crate) type OnSidebarAction = Rc<dyn Fn(SidebarAction, &mut Window, &mut App)>;
@@ -51,6 +58,7 @@ pub(crate) struct SidebarProps<'a> {
     pub(crate) project: SharedString,
     pub(crate) scroll: &'a Glide,
     pub(crate) engine: EngineLink,
+    pub(crate) folded: &'a [Section],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,89 +73,153 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
         props.rows.iter().partition(|row| row.pinned);
     let render_rows = |rows: Vec<&ThreadRow>| -> Vec<AnyElement> {
         rows.into_iter()
-            .map(|row| thread_row(row, props, on_action))
+            .enumerate()
+            .map(|(order, row)| {
+                motion::rise_in(
+                    div().child(thread_row(row, props, on_action)),
+                    ("thread-row-in", row.id as usize),
+                    order,
+                )
+                .into_any_element()
+            })
             .collect()
     };
     let nav_button = |icon, label, shortcut: &'static str, action: SidebarAction| {
         let on_action = on_action.clone();
-        nav_item(icon, label, hint(shortcut))
+        nav_item(icon, label, shortcut_chip(shortcut))
             .id(label)
             .cursor_pointer()
             .hover(|style| style.bg(theme::hover()))
             .on_click(move |_, window, cx| on_action(action, window, cx))
     };
-    div().w(px(WIDTH)).flex_none().flex().child(
+    let section = |section: Section, title: SharedString, rows: Vec<&ThreadRow>| {
+        let folded = props.folded.contains(&section);
         div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .p(px(8.))
-            .child(nav_button(
-                Icon::PEN,
-                "New thread",
-                keys::label("New thread"),
-                SidebarAction::Go(Place::Home),
-            ))
-            .child(nav_button(
-                Icon::SEARCH,
-                "Search",
-                keys::label("Search threads, files and actions"),
-                SidebarAction::Search,
-            ))
-            .child(nav_button(
-                Icon::PULL_REQUEST,
-                "Pull requests",
-                "",
-                SidebarAction::Go(Place::PullRequests),
-            ))
-            .child(nav_item(Icon::USERS, "Teams", hint("Soon")).opacity(0.55))
-            .child(
-                props.scroll.over(
-                    div()
-                        .id("threads")
-                        .track_scroll(&props.scroll.handle)
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .when(!pinned.is_empty(), |threads| {
-                            threads
-                                .child(section_heading("Pinned", None))
-                                .children(render_rows(pinned))
-                        })
-                        .child(section_heading("Threads", Some(props.project.clone())))
-                        .children(render_rows(unpinned)),
-                ),
-            )
-            .child(machine_footer(props.engine, on_action.clone())),
-    )
+            .child(section_heading(section, title, folded, on_action))
+            .when(!folded, |list| list.children(render_rows(rows)))
+    };
+    let panel = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .rounded(px(12.))
+        .bg(theme::sidebar_tint());
+    div()
+        .w(px(WIDTH))
+        .flex_none()
+        .flex()
+        .pl(px(8.))
+        .pr(px(6.))
+        .pb(px(8.))
+        .child(
+            panel.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(theme::ink(0.07))
+                    .bg(theme::ink(0.025))
+                    .overflow_hidden()
+                    .p(px(6.))
+                    .child(nav_button(
+                        Icon::PEN,
+                        "New thread",
+                        keys::label("New thread"),
+                        SidebarAction::Go(Place::Home),
+                    ))
+                    .child(nav_button(
+                        Icon::SEARCH,
+                        "Search",
+                        keys::label("Search threads, files and actions"),
+                        SidebarAction::Search,
+                    ))
+                    .child(nav_button(
+                        Icon::PULL_REQUEST,
+                        "Pull requests",
+                        "",
+                        SidebarAction::Go(Place::PullRequests),
+                    ))
+                    .child(nav_item(Icon::USERS, "Teams", hint("Soon")).opacity(0.55))
+                    .child(
+                        props.scroll.over(
+                            div()
+                                .id("threads")
+                                .track_scroll(&props.scroll.handle)
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .when(!pinned.is_empty(), |threads| {
+                                    threads.child(section(Section::Pinned, "Pinned".into(), pinned))
+                                })
+                                .child(section(Section::Threads, props.project.clone(), unpinned)),
+                        ),
+                    )
+                    .child(machine_footer(props.engine, on_action.clone())),
+            ),
+        )
 }
 
-fn section_heading(text: &'static str, trailing: Option<SharedString>) -> Div {
+fn section_heading(
+    section: Section,
+    title: SharedString,
+    folded: bool,
+    on_action: &OnSidebarAction,
+) -> Stateful<Div> {
+    let on_action = on_action.clone();
+    let (from, to) = if folded { (1., 0.75) } else { (0.75, 1.) };
     div()
+        .id(("section", section as usize))
+        .group("section-heading")
         .flex()
         .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .pt(px(16.))
-        .pb(px(4.))
+        .gap(px(4.))
+        .mt(px(12.))
+        .mb(px(2.))
         .px(px(8.))
+        .h(px(24.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme::text_muted())
+        .hover(|style| style.text_color(theme::text_soft()))
+        .on_click(move |_, window, cx| on_action(SidebarAction::ToggleSection(section), window, cx))
+        .child(div().min_w_0().truncate().child(title))
         .child(
-            div()
-                .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::text_muted())
-                .child(text),
+            Icon::CHEVRON_DOWN
+                .render(11., theme::text_faint())
+                .with_animation(
+                    SharedString::from(format!("section-{section:?}-{folded}")),
+                    motion::appear(motion::QUICK_DURATION),
+                    move |chevron, turned| {
+                        chevron.with_transformation(Transformation::rotate(percentage(
+                            from + (to - from) * turned,
+                        )))
+                    },
+                ),
         )
-        .children(trailing.map(|trailing| {
-            div()
-                .min_w_0()
-                .truncate()
-                .font_family(theme::MONO_FONT)
-                .text_size(px(11.))
-                .text_color(theme::text_faint())
-                .child(trailing)
-        }))
+}
+
+fn shortcut_chip(keys: &'static str) -> Div {
+    if keys.is_empty() {
+        return div();
+    }
+    div()
+        .px(px(5.))
+        .h(px(18.))
+        .flex()
+        .items_center()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(theme::ink(0.08))
+        .bg(theme::ink(0.03))
+        .font_family(theme::MONO_FONT)
+        .text_size(px(10.))
+        .text_color(theme::text_muted())
+        .child(keys)
 }
 
 fn list_row() -> Div {
@@ -157,7 +229,8 @@ fn list_row() -> Div {
         .items_center()
         .gap(px(10.))
         .px(px(8.))
-        .rounded(px(6.))
+        .rounded(px(7.))
+        .text_size(px(13.5))
         .text_color(theme::text_soft())
 }
 
@@ -305,21 +378,20 @@ fn thread_menu(thread: &ThreadRow, on_action: &OnSidebarAction) -> impl IntoElem
 }
 
 fn machine_footer(engine: EngineLink, on_action: OnSidebarAction) -> impl IntoElement {
-    let status = match engine {
-        EngineLink::Looking => hint("this machine · finding the engine…"),
-        EngineLink::On => hint("this machine · engine on"),
-        EngineLink::Off => hint("engine off · showing samples").text_color(theme::coral()),
+    let (status, color) = match engine {
+        EngineLink::Looking => ("finding the engine…", theme::text_muted()),
+        EngineLink::On => ("engine on", theme::text_muted()),
+        EngineLink::Off => ("engine off", theme::coral()),
     };
     div()
         .flex()
         .items_center()
-        .gap(px(10.))
-        .p(px(10.))
-        .border_t_1()
-        .border_color(theme::divider())
+        .gap(px(9.))
+        .px(px(6.))
+        .pt(px(6.))
         .child(
             div()
-                .size(px(26.))
+                .size(px(24.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -327,29 +399,28 @@ fn machine_footer(engine: EngineLink, on_action: OnSidebarAction) -> impl IntoEl
                 .border_1()
                 .border_color(theme::badge_border())
                 .bg(theme::badge())
-                .text_color(theme::accent())
-                .font_family(theme::MONO_FONT)
+                .text_color(theme::text())
                 .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .child("K"),
         )
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child("Local"),
-                )
-                .child(status),
+                .items_baseline()
+                .gap(px(5.))
+                .text_size(px(13.))
+                .child(div().font_weight(FontWeight::MEDIUM).child("Local"))
+                .child(div().text_color(theme::text_faint()).child("·"))
+                .child(div().truncate().text_color(color).child(status)),
         )
         .child(
-            icon_button("settings", 32., 7.)
+            icon_button("settings", 28., 7.)
                 .on_click(move |_, window, cx| {
                     on_action(SidebarAction::Go(Place::Settings), window, cx);
                 })
-                .child(Icon::SETTINGS.render(16., theme::text_muted())),
+                .child(Icon::SETTINGS.render(15., theme::text_muted())),
         )
 }

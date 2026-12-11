@@ -345,15 +345,10 @@ impl ModelPicker {
                 )
                 .child(self.effort_section(cx)),
         );
-        let (anchor, offset) = if self.place == ChipPlace::NewThread {
-            (Anchor::TopRight, point(px(0.), px(34.)))
-        } else {
-            (Anchor::BottomRight, point(px(0.), px(-6.)))
-        };
         menu::popover(
             "model-menu",
-            anchor,
-            offset,
+            Anchor::BottomRight,
+            point(px(0.), px(-8.)),
             WIDTH,
             cx.listener(|picker, _, _, cx| {
                 if !picker.over_button {

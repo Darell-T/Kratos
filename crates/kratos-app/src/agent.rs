@@ -2,8 +2,8 @@ use std::{rc::Rc, time::Duration};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnimationExt as _, AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Rgba,
+    SharedString, StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, px,
 };
 
 use kratos_protocol::ApprovalDecision;
@@ -13,6 +13,7 @@ use crate::{
     diff::{self, Diff},
     live::{End, Live, Part},
     markdown::{self, Scope},
+    motion,
     orb::reasoning_orb,
     theme,
     working::{Mark, shimmer, working},

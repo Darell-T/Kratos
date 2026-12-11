@@ -126,6 +126,7 @@ pub(crate) struct Shell {
     palette: Option<Palette>,
     project_files: Option<Vec<SharedString>>,
     thread_menu: Option<ThreadId>,
+    folded_sections: Vec<sidebar::Section>,
     renaming: Option<(ThreadId, Entity<TextareaState>)>,
     focus: FocusHandle,
     sidebar_motion: motion::Presence,
@@ -145,12 +146,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let message = composer_input(
-            composer::ROWS,
-            "Ask anything, @ to mention a file or agent",
-            window,
-            cx,
-        );
+        let message = composer_input(composer::ROWS, "Ask anything", window, cx);
         let reply = composer_input(
             composer::REPLY_ROWS,
             "Reply, or steer the agent while it works",
@@ -241,6 +237,7 @@ impl Shell {
             palette: None,
             project_files: None,
             thread_menu: None,
+            folded_sections: Vec::new(),
             renaming: None,
             focus: cx.focus_handle(),
             sidebar_motion: motion::Presence::new(saved.layout.sidebar_open),
@@ -595,9 +592,6 @@ impl Render for Shell {
                 MouseButton::Left,
                 cx.listener(|shell, _: &MouseUpEvent, _, _| shell.panes.resize_drag = None),
             )
-            .when(sidebar_progress > 0., |shell| {
-                shell.child(sidebar_backdrop(sidebar_progress))
-            })
             .child(title_bar(self.title_bar_props(window, cx)))
             .child(
                 div()
@@ -638,16 +632,6 @@ impl Render for Shell {
             })
             .children(palette_overlay)
     }
-}
-
-fn sidebar_backdrop(progress: f32) -> impl IntoElement {
-    div()
-        .absolute()
-        .top(px(title_bar::HEIGHT))
-        .bottom_0()
-        .left_0()
-        .w(px(sidebar::WIDTH * progress))
-        .bg(theme::sidebar_tint())
 }
 
 fn main_panel(
