@@ -267,8 +267,10 @@ impl Shell {
             })
             .collect();
         let active_tab = &self.tabs[self.active];
+        self.tab_scroll.scroll_to_item(self.active);
         TitleBarProps {
             is_fullscreen: window.is_fullscreen(),
+            tab_scroll: self.tab_scroll.clone(),
             tabs,
             on_tab: Self::callback2(cx, Self::handle_tab_action),
             new_tab: Self::action(cx, Self::new_tab),

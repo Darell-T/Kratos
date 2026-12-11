@@ -1,9 +1,11 @@
 use gpui::{AppContext as _, Context, PathPromptOptions, Window};
 
+use gpui_base::input::InputState;
+
 use super::Shell;
 use crate::{
+    composer,
     team::{Team, TeamAction, TeamDialog},
-    ui,
 };
 
 impl Shell {
@@ -18,7 +20,8 @@ impl Shell {
             .unwrap_or_default();
         let name = draft.name.clone();
         let input = cx.new(|cx| {
-            let mut state = ui::textarea((1, 1), "Team name", window, cx);
+            let mut state = InputState::new(window, cx).placeholder("Team name");
+            state.set_editor_style(composer::editor_style());
             state.set_value(name, window, cx);
             state.focus(window, cx);
             state

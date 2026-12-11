@@ -21,6 +21,7 @@ use crate::{
 
 pub(crate) const WIDTH: f32 = 248.;
 const TILE: f32 = 70.;
+const TILES_PER_ROW: usize = 3;
 const PICTURE: f32 = 40.;
 const ROLE_WIDTH: f32 = 76.;
 const SPINNER: f32 = 12.;
@@ -237,25 +238,28 @@ fn teams_section(
     if folded {
         return div().child(heading);
     }
-    let tiles = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(2.))
-        .px(px(2.))
-        .pb(px(4.))
-        .children(
-            teams
-                .iter()
-                .enumerate()
-                .map(|(at, team)| team_tile(at, team, open == Some(at), on_action)),
-        );
+    let open_row = open.map(|at| at / TILES_PER_ROW);
+    let rows = teams.chunks(TILES_PER_ROW).enumerate().map(|(row, chunk)| {
+        let first = row * TILES_PER_ROW;
+        div()
+            .child(div().flex().gap(px(2.)).px(px(2.)).pb(px(4.)).children(
+                chunk.iter().enumerate().map(|(offset, team)| {
+                    let at = first + offset;
+                    team_tile(at, team, open == Some(at), on_action)
+                }),
+            ))
+            .when(open_row == Some(row), |row| {
+                row.children(
+                    open.and_then(|at| teams.get(at).map(|team| crew(at, team, on_action))),
+                )
+            })
+    });
     div()
         .child(heading)
         .when(teams.is_empty(), |section| {
             section.child(new_team_row(on_action))
         })
-        .when(!teams.is_empty(), |section| section.child(tiles))
-        .children(open.and_then(|at| teams.get(at).map(|team| crew(at, team, on_action))))
+        .children(rows)
 }
 
 fn team_face(team: &TeamCard) -> AnyElement {
@@ -329,6 +333,7 @@ fn team_tile(at: usize, team: &TeamCard, open: bool, on_action: &OnSidebarAction
         ring.into_any_element()
     };
     tile_frame(("team-tile", at))
+        .debug_selector(move || format!("team-{at}"))
         .on_click(move |_, window, cx| toggle(SidebarAction::ToggleTeam(at), window, cx))
         .child(ring)
         .child(
@@ -770,12 +775,14 @@ mod tests {
                     scroll: &self.scroll,
                     engine: EngineLink::On,
                     folded: &[],
-                    teams: vec![TeamCard {
-                        name: "Night shift".into(),
-                        initial: "N".into(),
-                        picture: None,
-                        members: vec![("Builder", "GPT-5.5"), ("Reviewer", "Opus 5.5")],
-                    }],
+                    teams: (0..6)
+                        .map(|_| TeamCard {
+                            name: "Night shift".into(),
+                            initial: "N".into(),
+                            picture: None,
+                            members: vec![("Builder", "GPT-5.5"), ("Reviewer", "Opus 5.5")],
+                        })
+                        .collect(),
                     open_team: self.open_team,
                 },
                 &on_action,
@@ -847,6 +854,11 @@ mod tests {
         assert!(
             reviewer.top() > builder.top(),
             "members follow the order of work"
+        );
+        let next_row = cx.debug_bounds("team-3").expect("the second row of tiles");
+        assert!(
+            reviewer.top() < next_row.top(),
+            "the members open right under their own row of tiles"
         );
     }
 }

@@ -17,6 +17,7 @@ use crate::{
 
 pub(crate) const TEXT_SIZE: f32 = 14.5;
 const LINE_HEIGHT: f32 = 23.;
+const TABLE_COLUMN: f32 = 120.;
 
 pub(crate) struct Scope<'a> {
     pub(crate) style: &'a CodeStyle,
@@ -46,6 +47,7 @@ enum Block {
         items: Vec<Vec<Block>>,
     },
     Quote(Vec<Block>),
+    Table(Vec<Vec<Inline>>),
     Rule,
 }
 
@@ -86,7 +88,8 @@ fn plain<'a>(event: &'a Event) -> &'a str {
 }
 
 fn parse(text: &str) -> Vec<Block> {
-    let mut events = Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH).peekable();
+    let mut events =
+        Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES).peekable();
     blocks(&mut events, None)
 }
 
@@ -119,6 +122,7 @@ fn block(events: &mut Events, tag: Tag) -> Option<Block> {
         Tag::CodeBlock(kind) => code_block(events, kind),
         Tag::List(start) => list(events, start),
         Tag::BlockQuote(kind) => Block::Quote(blocks(events, Some(TagEnd::BlockQuote(kind)))),
+        Tag::Table(_) => table(events),
         _ => return None,
     })
 }
@@ -140,6 +144,25 @@ fn code_block(events: &mut Events, kind: CodeBlockKind) -> Block {
         language,
         text: text.trim_end_matches('\n').to_owned(),
     }
+}
+
+fn table(events: &mut Events) -> Block {
+    let mut rows: Vec<Vec<Inline>> = Vec::new();
+    while let Some(event) = events.next() {
+        match event {
+            Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Vec::new()),
+            Event::Start(Tag::TableCell) => {
+                let cell = inline(events, Some(TagEnd::TableCell));
+                if let Some(row) = rows.last_mut() {
+                    row.push(cell);
+                }
+                continue;
+            }
+            Event::End(TagEnd::Table) => break,
+            _ => {}
+        }
+    }
+    Block::Table(rows)
 }
 
 fn list(events: &mut Events, start: Option<u64>) -> Block {
@@ -285,12 +308,57 @@ fn block_element(
             .text_color(theme::text_soft())
             .child(column(inner, at, counter, scope))
             .into_any_element(),
+        Block::Table(rows) => table_element(rows, &id, scope),
         Block::Rule => div()
             .h(px(1.))
             .my(px(4.))
             .bg(theme::divider())
             .into_any_element(),
     }
+}
+
+fn table_element(rows: &[Vec<Inline>], id: &str, scope: &Scope) -> AnyElement {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    div()
+        .id(SharedString::from(format!("{id}-table")))
+        .overflow_x_scroll()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(theme::ink(0.08))
+        .child(
+            div()
+                .min_w(px(columns as f32 * TABLE_COLUMN))
+                .flex()
+                .flex_col()
+                .children(rows.iter().enumerate().map(|(at, row)| {
+                    let head = at == 0;
+                    div()
+                        .flex()
+                        .when(at + 1 < rows.len(), |row| {
+                            row.border_b_1().border_color(theme::ink(0.06))
+                        })
+                        .when(head, |row| row.bg(theme::ink(0.03)))
+                        .children(row.iter().enumerate().map(|(column, cell)| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(12.))
+                                .py(px(7.))
+                                .child(paragraph(
+                                    cell,
+                                    format!("{id}-{at}-{column}"),
+                                    scope.text_size - 1.,
+                                    if head {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    },
+                                    scope.code,
+                                ))
+                        }))
+                })),
+        )
+        .into_any_element()
 }
 
 fn paragraph(
@@ -461,7 +529,10 @@ fn code(language: &str, text: &str, id: SharedString, scope: &Scope) -> impl Int
                 .font_family(style.font.clone())
                 .text_size(px(style.size))
                 .line_height(px(style.line_height()))
-                .child(div().flex().flex_col().children(lines)),
+                .flex()
+                .flex_col()
+                .items_start()
+                .children(lines),
         )
 }
 
@@ -521,6 +592,19 @@ mod tests {
         let text: Hsla = theme::text().into();
         assert_eq!(code_color(InlineCode::Plain), text);
         assert_ne!(code_color(InlineCode::Tinted), text);
+    }
+
+    #[test]
+    fn a_table_keeps_its_header_and_rows_as_cells() {
+        let blocks =
+            parse("| Field | Worst case |\n| --- | --- |\n| email | bartholomew@example.com |");
+        assert_eq!(
+            blocks,
+            vec![Block::Table(vec![
+                vec![text("Field"), text("Worst case")],
+                vec![text("email"), text("bartholomew@example.com")],
+            ])]
+        );
     }
 
     #[test]

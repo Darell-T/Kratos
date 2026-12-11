@@ -39,6 +39,31 @@ const ASKS_LINES: &[Step] = &[Step::Ask {
 
 const WORKS: &[Step] = &[Step::Think { ticks: 1_000_000 }];
 
+const WORST_TURN: &[Step] = &[
+    Step::Think { ticks: 20 },
+    Step::Call {
+        tool: agent::Tool::Search,
+        target: "sidebar overflow min_w_0 truncate northwind-industries-holdings-customer-portal",
+        ticks: 5,
+        output: "crates/northwind-industries-holdings-customer-portal-monorepo/apps/web/src/components/navigation/sidebar/SidebarThreadRow.tsx:1284  <div className=\"min-w-0 truncate\">",
+    },
+    Step::Call {
+        tool: agent::Tool::Read,
+        target: "crates/northwind-industries-holdings-customer-portal-monorepo/apps/web/src/components/navigation/sidebar/SidebarThreadRow.tsx",
+        ticks: 5,
+        output: "",
+    },
+    Step::Call {
+        tool: agent::Tool::Run,
+        target: "cargo test --workspace --locked --no-fail-fast -- --test-threads=1 sidebar::tests::a_team_tile_opens_its_crew_and_a_waiting_thread_shows_its_question",
+        ticks: 5,
+        output: "error[E0308]: mismatched types\n  --> crates/kratos-app/src/sample_data.rs:63:42\n   |\n63 |             let mut thread = Thread::new(id as u64, title.into(), Provider::ALL[id % 4].default_model());\n   |                              ----------- ^^^^^^^^^ expected `u32`, found `u64`\nerror: could not compile `kratos-app` (bin \"kratos-app\") due to 1 previous error; 1 warning emitted",
+    },
+    Step::Say(
+        "Bartholomew's report links to https://northwind-industries-holdings.example.com/customer-portal/issues/128475?utm_source=slack&utm_medium=share&utm_campaign=q4-launch-retro-followup-aleksandra which has no break points.\n\n```rust\nlet very_long_line_that_never_wraps_in_the_code_block = northwind::customer_portal::navigation::sidebar::thread_row::render(&props, &on_action, window, cx);\n```\n\n| Field | Worst case |\n| --- | --- |\n| name | Aleksandra Wiśniewska-Kowalczyk |\n| email | bartholomew.fitzgerald@northwind-industries-holdings.example.com |\n\nسلام — این متن راست‌به‌چپ است. 修复侧边栏在窄窗口下的溢出问题。",
+    ),
+];
+
 pub(crate) fn threads() -> Vec<Thread> {
     match chosen() {
         Set::Demo => threads::samples(),
@@ -75,6 +100,11 @@ fn worst_threads() -> Vec<Thread> {
             thread
         })
         .collect();
+    threads[3].entries[0] = threads::Entry::You {
+        text: "https://northwind-industries-holdings.example.com/customer-portal/issues/128475?utm_source=slack&utm_medium=share&utm_campaign=q4-launch-retro-followup-aleksandra\n\nCan you look at why the sidebar overflows? Aleksandra Wiśniewska-Kowalczyk reported it from a 1366×768 laptop.".into(),
+        files: Vec::new(),
+    };
+    threads[3].entries[1] = threads::Entry::Agent(agent::Turn::finished(WORST_TURN));
     for (at, steps) in [(0, ASKS_LONG), (2, ASKS_LINES), (4, WORKS), (5, WORKS)] {
         let mut turn = threads[at].turn(steps);
         while turn.advance() {}

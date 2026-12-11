@@ -14,8 +14,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnimationExt as _, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Render, SharedString, Size, StyleRefinement, Styled, Subscription, Task,
-    Window, div, px,
+    ParentElement, Pixels, Render, ScrollHandle, SharedString, Size, StyleRefinement, Styled,
+    Subscription, Task, Window, div, px,
 };
 use gpui_base::input::TextareaState;
 
@@ -129,6 +129,7 @@ pub(crate) struct Shell {
     teams: Vec<Team>,
     team_dialog: Option<TeamDialog>,
     open_team: Option<usize>,
+    tab_scroll: ScrollHandle,
     project_files: Option<Vec<SharedString>>,
     thread_menu: Option<ThreadId>,
     folded_sections: Vec<sidebar::Section>,
@@ -243,6 +244,7 @@ impl Shell {
             teams: crate::sample_data::teams(),
             team_dialog: None,
             open_team: None,
+            tab_scroll: ScrollHandle::new(),
             project_files: None,
             thread_menu: None,
             folded_sections: Vec::new(),

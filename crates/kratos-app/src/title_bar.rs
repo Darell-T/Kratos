@@ -3,7 +3,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Div, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
+    WindowControlArea, div, px,
 };
 
 use crate::{
@@ -20,6 +21,7 @@ pub(crate) const HEIGHT: f32 = 40.;
 const TRAFFIC_LIGHTS_WIDTH: f32 = 72.;
 const LEFT_PADDING: f32 = 12.;
 const TAB_WIDTH: f32 = 220.;
+const TAB_MIN_WIDTH: f32 = 104.;
 const TAB_ICON_SIZE: f32 = 15.;
 
 #[derive(Clone, Copy)]
@@ -58,6 +60,7 @@ pub(crate) struct TitleBarProps {
     pub(crate) usage: Entity<UsageStack>,
     pub(crate) drop_pull: Option<OnDropPull>,
     pub(crate) is_fullscreen: bool,
+    pub(crate) tab_scroll: ScrollHandle,
 }
 
 pub(crate) fn title_bar(props: TitleBarProps) -> impl IntoElement {
@@ -73,6 +76,7 @@ pub(crate) fn title_bar(props: TitleBarProps) -> impl IntoElement {
         usage,
         drop_pull,
         is_fullscreen,
+        tab_scroll,
     } = props;
     let left_padding = if cfg!(target_os = "macos") {
         TRAFFIC_LIGHTS_WIDTH
@@ -134,10 +138,22 @@ pub(crate) fn title_bar(props: TitleBarProps) -> impl IntoElement {
                         .drag_over::<DraggedPull>(|style, _, _, _| style.bg(theme::hover()))
                         .on_drop(move |pull: &DraggedPull, window, cx| on_drop(pull, window, cx))
                 })
-                .children(
-                    tabs.into_iter()
-                        .enumerate()
-                        .map(|(index, item)| tab_element(index, item, &on_tab)),
+                .child(
+                    div()
+                        .id("tab-strip")
+                        .track_scroll(&tab_scroll)
+                        .min_w_0()
+                        .flex_shrink(1.)
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .overflow_x_scroll()
+                        .children(
+                            tabs.into_iter()
+                                .enumerate()
+                                .map(|(index, item)| tab_element(index, item, &on_tab)),
+                        ),
                 )
                 .child(
                     bar_icon_button("new-tab")
@@ -246,7 +262,7 @@ fn tab_element(index: usize, item: TabItem, on_tab: &OnTabAction) -> impl IntoEl
         .group(group.clone())
         .occlude()
         .h(px(30.))
-        .min_w(px(72.))
+        .min_w(px(TAB_MIN_WIDTH))
         .max_w(px(TAB_WIDTH))
         .flex_1()
         .pl(px(11.))

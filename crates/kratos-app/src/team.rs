@@ -7,7 +7,7 @@ use gpui::{
     IntoElement, MouseButton, ObjectFit, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledImage as _, Window, div, img, point, px, rgba,
 };
-use gpui_base::{Textarea, input::TextareaState};
+use gpui_base::input::{Input, InputState};
 
 use crate::{
     assets::Icon,
@@ -176,7 +176,7 @@ pub(crate) enum TeamAction {
 pub(crate) type OnTeamAction = Rc<dyn Fn(TeamAction, &mut Window, &mut App)>;
 
 pub(crate) struct TeamDialog {
-    pub(crate) name: Entity<TextareaState>,
+    pub(crate) name: Entity<InputState>,
     pub(crate) draft: Team,
     pub(crate) editing: Option<usize>,
     pub(crate) menu: Option<Seat>,
@@ -285,7 +285,7 @@ fn header(dialog: &TeamDialog, on: &OnTeamAction) -> Div {
                     div()
                         .text_size(px(18.))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(Textarea::new(&dialog.name)),
+                        .child(Input::new(&dialog.name)),
                 )
                 .child(
                     div()
@@ -441,7 +441,6 @@ fn text_block(title: impl IntoElement, detail: SharedString) -> Div {
         .child(title)
         .child(
             div()
-                .truncate()
                 .text_size(px(11.5))
                 .text_color(theme::text_faint())
                 .child(detail),
@@ -706,7 +705,7 @@ mod tests {
         cx.update(gpui_base::init);
         let (host, cx) = cx.add_window_view(|window, cx| Host {
             dialog: TeamDialog {
-                name: cx.new(|cx| crate::ui::textarea((1, 1), "Team name", window, cx)),
+                name: cx.new(|cx| gpui_base::input::InputState::new(window, cx)),
                 draft: Team::default(),
                 editing: None,
                 menu: None,
