@@ -1,10 +1,13 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Bounds, IntoElement, PathBuilder, Pixels, Point, Rgba, Styled, Window, canvas, point, px,
+    Anchor, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    PathBuilder, Pixels, Point, Render, Rgba, StatefulInteractiveElement, Styled, Window, canvas,
+    div, point, px, relative,
 };
 
-use crate::theme;
+use crate::{menu, theme};
 
 const SIZE: f32 = 12.;
 const STROKE: f32 = 1.75;
@@ -23,13 +26,132 @@ pub(crate) fn context_ring(used: f32) -> impl IntoElement {
     .flex_none()
 }
 
+fn fill(used: f32) -> Rgba {
+    if used >= 0.9 {
+        theme::coral()
+    } else if used >= 0.75 {
+        theme::accent()
+    } else {
+        theme::text_soft()
+    }
+}
+
 fn paint(bounds: Bounds<Pixels>, used: f32, window: &mut Window) {
     let center = bounds.center();
     let radius = (SIZE - STROKE) / 2.;
     stroke_arc(center, radius, 0., 1., track(), window);
     if used > 0. {
-        stroke_arc(center, radius, 0., used, theme::text_soft(), window);
+        stroke_arc(center, radius, 0., used, fill(used), window);
     }
+}
+
+pub(crate) struct ContextMeter {
+    pub(crate) used: f32,
+    open: bool,
+}
+
+impl ContextMeter {
+    pub(crate) fn new(used: f32) -> Self {
+        Self { used, open: false }
+    }
+}
+
+impl Render for ContextMeter {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let used = self.used.clamp(0., 1.);
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                div()
+                    .id("context-meter")
+                    .size(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(self.open, |button| button.bg(theme::hover()))
+                    .hover(|style| style.bg(theme::hover()))
+                    .on_click(cx.listener(|meter, _, _, cx| {
+                        meter.open = !meter.open;
+                        cx.notify();
+                    }))
+                    .child(context_ring(used)),
+            )
+            .when(self.open, |meter| {
+                meter.child(div().absolute().top_0().right_0().child(menu::popover(
+                    "context-menu",
+                    Anchor::BottomRight,
+                    point(px(0.), px(-6.)),
+                    248.,
+                    cx.listener(|meter, _, _, cx| {
+                        meter.open = false;
+                        cx.notify();
+                    }),
+                    [
+                        menu::heading("Context window").into_any_element(),
+                        breakdown(used).into_any_element(),
+                    ],
+                )))
+            })
+    }
+}
+
+fn breakdown(used: f32) -> impl IntoElement {
+    let percent = |fraction: f32| format!("{:.0}%", fraction * 100.);
+    div()
+        .px(px(9.))
+        .pb(px(8.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(fill(used))
+                        .child(percent(used)),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child("used"),
+                ),
+        )
+        .child(
+            div()
+                .h(px(4.))
+                .rounded_full()
+                .bg(track())
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(used))
+                        .rounded_full()
+                        .bg(fill(used)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .text_size(px(12.))
+                .text_color(theme::text_muted())
+                .child("Free")
+                .child(
+                    div()
+                        .text_color(theme::text_soft())
+                        .child(percent(1. - used)),
+                ),
+        )
 }
 
 fn stroke_arc(
@@ -78,6 +200,14 @@ fn on_circle(center: Point<Pixels>, radius: f32, fraction: f32) -> Point<Pixels>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fill_turns_amber_at_three_quarters_and_coral_at_nine_tenths() {
+        assert_eq!(fill(0.74), theme::text_soft());
+        assert_eq!(fill(0.75), theme::accent());
+        assert_eq!(fill(0.89), theme::accent());
+        assert_eq!(fill(0.9), theme::coral());
+    }
 
     fn close(a: Point<Pixels>, b: (f32, f32)) -> bool {
         (f32::from(a.x) - b.0).abs() < 1e-4 && (f32::from(a.y) - b.1).abs() < 1e-4

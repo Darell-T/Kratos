@@ -334,6 +334,7 @@ impl Shell {
             attach: Self::action(cx, |shell, _, cx| shell.attach(cx)),
             picker: self.picker.clone(),
             access: self.access_picker.clone(),
+            context: self.context_meter.clone(),
             attachments,
             drop: Rc::new(move |paths: &gpui::ExternalPaths, _, cx| {
                 drop_shell
