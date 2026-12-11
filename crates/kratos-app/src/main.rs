@@ -33,6 +33,7 @@ mod markdown;
 mod menu;
 mod motion;
 mod notice;
+mod orb;
 mod palette;
 mod picker;
 mod provider;

@@ -80,7 +80,7 @@ fn part(
 ) -> AnyElement {
     match shown {
         Shown::Thinking { seconds, done } => {
-            thinking(seconds, done || !moving, scope.agent_color, (entry, index)).into_any_element()
+            thinking(seconds, done || !moving, scope.agent_color).into_any_element()
         }
         Shown::Call {
             step,
@@ -257,15 +257,16 @@ fn status_row(icon: impl IntoElement) -> Div {
 const ROW_HEIGHT: f32 = 26.;
 const ICON_COLUMN: f32 = 24.;
 const MARK_SIDE: f32 = 30.;
+const ORB_SIDE: f32 = 16.;
 const ICON_SIDE: f32 = 13.;
 
-fn thinking(seconds: u32, done: bool, color: Rgba, key: (usize, usize)) -> impl IntoElement {
+fn thinking(seconds: u32, done: bool, color: Rgba) -> impl IntoElement {
     if done {
         status_row(Icon::THOUGHT.render(ICON_SIDE, theme::text_muted()))
             .text_color(theme::text_muted())
             .child(format!("Thought for {seconds}s"))
     } else {
-        status_row(working(Mark::random(key), color, MARK_SIDE)).child(shimmer("Thinking", color))
+        status_row(solving_orb(color, ORB_SIDE)).child(shimmer("Thinking", color))
     }
 }
 
