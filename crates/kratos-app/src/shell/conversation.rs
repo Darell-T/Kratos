@@ -208,7 +208,7 @@ impl Shell {
         };
         match action {
             Act::Toggle(step) => turn.toggle(step),
-            Act::Fold(run) => turn.fold(run),
+            Act::Fold(run) => turn.flip(run),
             Act::Answer(answer) if turn.live.is_some() => {
                 let request = turn.live_request();
                 self.answer_live(request, answer, cx);

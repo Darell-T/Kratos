@@ -27,11 +27,15 @@ pub(crate) fn turn(turn: &Turn, entry: usize, last: bool, scope: &Scope) -> impl
     let (shown, status) = turn.progress();
     let moving = status == Status::Working;
     let group: SharedString = format!("turn-{entry}").into();
-    let parts: Vec<AnyElement> = runs(shown)
+    let runs = runs(shown);
+    let last_run = runs.len().saturating_sub(1);
+    let parts: Vec<AnyElement> = runs
         .into_iter()
-        .flat_map(|(start, run)| {
+        .enumerate()
+        .flat_map(|(index, (start, run))| {
             if run.iter().any(|step| matches!(step, Shown::Call { .. })) {
-                vec![steps(start, run, turn, entry, moving, scope)]
+                let live = moving && index == last_run;
+                vec![steps(start, run, turn, entry, (moving, live), scope)]
             } else {
                 run.into_iter()
                     .enumerate()
@@ -115,11 +119,20 @@ fn steps(
     run: Vec<Shown>,
     turn: &Turn,
     entry: usize,
-    moving: bool,
+    (moving, live): (bool, bool),
     scope: &Scope,
 ) -> AnyElement {
-    let open = !turn.folded.contains(&start);
+    let open = turn.run_is_open(start, live);
     let count = run.len();
+    let (title, detail) = run_summary(&run);
+    let heading = if live {
+        shimmer(title, scope.agent_color).into_any_element()
+    } else {
+        div()
+            .text_color(theme::text_soft())
+            .child(title)
+            .into_any_element()
+    };
     let act = scope.act.clone();
     let summary = status_row(
         if open {
@@ -134,7 +147,16 @@ fn steps(
     .cursor_pointer()
     .hover(|style| style.text_color(theme::text_soft()))
     .on_click(move |_, window, cx| act(entry, Act::Fold(start), window, cx))
-    .child(steps_summary(count));
+    .child(heading)
+    .when(!detail.is_empty(), |row| {
+        row.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme::text_faint())
+                .child(format!("· {detail}")),
+        )
+    });
     let rows: Vec<AnyElement> = run
         .into_iter()
         .enumerate()
@@ -149,13 +171,6 @@ fn steps(
         .child(bead(summary.into_any_element(), (true, !open)))
         .when(open, |run| run.children(rows))
         .into_any_element()
-}
-
-fn steps_summary(count: usize) -> String {
-    match count {
-        1 => "1 step".to_owned(),
-        _ => format!("{count} steps"),
-    }
 }
 
 fn bead_line() -> Rgba {
@@ -466,12 +481,6 @@ mod tests {
     use gpui::{Context, Render, TestAppContext};
 
     use super::*;
-
-    #[test]
-    fn counts_steps_in_words() {
-        assert_eq!(steps_summary(1), "1 step");
-        assert_eq!(steps_summary(4), "4 steps");
-    }
 
     struct NarrowCall;
 

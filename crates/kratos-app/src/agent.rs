@@ -256,6 +256,40 @@ impl Shown {
     }
 }
 
+fn run_summary(run: &[Shown]) -> (&'static str, String) {
+    let mut counts = [0usize; 4];
+    for step in run {
+        if let Shown::Call { tool, .. } = step {
+            let slot = match tool {
+                Tool::Search => 0,
+                Tool::Read => 1,
+                Tool::Edit(_) | Tool::Changed => 2,
+                Tool::Run => 3,
+            };
+            counts[slot] += 1;
+        }
+    }
+    let phrase = |count: usize, one: &str, many: &str| match count {
+        0 => None,
+        1 => Some(one.to_owned()),
+        _ => Some(many.replace('#', &count.to_string())),
+    };
+    let parts: Vec<String> = [
+        phrase(counts[0], "searched once", "searched # times"),
+        phrase(counts[1], "read 1 file", "read # files"),
+        phrase(counts[2], "edited 1 file", "edited # files"),
+        phrase(counts[3], "ran 1 command", "ran # commands"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let thought = run
+        .iter()
+        .any(|step| matches!(step, Shown::Thinking { .. }));
+    let title = if thought { "Thought process" } else { "Worked" };
+    (title, parts.join(", "))
+}
+
 fn runs(shown: Vec<Shown>) -> Vec<(usize, Vec<Shown>)> {
     let mut runs: Vec<(usize, Vec<Shown>)> = Vec::new();
     for (index, step) in shown.into_iter().enumerate() {
@@ -277,7 +311,7 @@ pub(crate) struct Turn {
     pub(crate) allow_all: bool,
     pub(crate) allowed: Vec<SharedString>,
     open: Vec<usize>,
-    folded: Vec<usize>,
+    flipped: Vec<usize>,
     pub(crate) live: Option<Live>,
 }
 
@@ -291,7 +325,7 @@ impl Turn {
             allow_all: false,
             allowed: Vec::new(),
             open: Vec::new(),
-            folded: Vec::new(),
+            flipped: Vec::new(),
             live: None,
         }
     }
@@ -402,13 +436,17 @@ impl Turn {
         }
     }
 
-    pub(crate) fn fold(&mut self, run: usize) {
-        match self.folded.iter().position(|&folded| folded == run) {
+    pub(crate) fn flip(&mut self, run: usize) {
+        match self.flipped.iter().position(|&flipped| flipped == run) {
             Some(at) => {
-                self.folded.remove(at);
+                self.flipped.remove(at);
             }
-            None => self.folded.push(run),
+            None => self.flipped.push(run),
         }
+    }
+
+    pub(crate) fn run_is_open(&self, run: usize, live: bool) -> bool {
+        live != self.flipped.contains(&run)
     }
 
     pub(crate) fn edits(&self) -> impl Iterator<Item = &'static Diff> {
@@ -608,12 +646,30 @@ mod tests {
     }
 
     #[test]
-    fn a_run_folds_and_unfolds() {
+    fn a_finished_run_rests_folded_and_a_click_opens_it() {
         let mut turn = Turn::finished(STEPS);
-        turn.fold(0);
-        assert_eq!(turn.folded, [0]);
-        turn.fold(0);
-        assert!(turn.folded.is_empty());
+        assert!(!turn.run_is_open(0, false));
+        turn.flip(0);
+        assert!(turn.run_is_open(0, false));
+        turn.flip(0);
+        assert!(!turn.run_is_open(0, false));
+    }
+
+    #[test]
+    fn the_live_run_rests_open_and_a_click_folds_it() {
+        let mut turn = Turn::live();
+        assert!(turn.run_is_open(0, true));
+        turn.flip(0);
+        assert!(!turn.run_is_open(0, true));
+    }
+
+    #[test]
+    fn a_run_heading_counts_its_calls_in_words() {
+        let (shown, _) = Turn::finished(STEPS).progress();
+        let (_, run) = runs(shown).into_iter().next().expect("the turn has a run");
+        let (title, detail) = run_summary(&run);
+        assert_eq!(title, "Thought process");
+        assert_eq!(detail, "ran 1 command");
     }
 
     #[test]
