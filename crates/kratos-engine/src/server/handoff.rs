@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::json::read_json;
 use super::threads::details;
 use super::{ApiError, ServerState, ThreadPath, path};
-use crate::handoff::{Patch, packet};
+use crate::handoff::{Patch, Scope, agent_pathspecs, packet};
 use crate::providers::Agent;
 
 pub(super) async fn hand_off(
@@ -88,23 +88,37 @@ async fn handoff_text(
         .into_iter()
         .map(|event| event.event)
         .collect();
-    let base = match &stored.place {
-        Place::Worktree(worktree) => worktree.base.as_deref(),
-        Place::ProjectFolder => None,
+    let (base, pathspecs, scope) = match &stored.place {
+        Place::Worktree(worktree) => (
+            worktree.base.as_deref(),
+            vec![".".to_owned()],
+            Scope::WholeFolder,
+        ),
+        Place::ProjectFolder => (
+            None,
+            agent_pathspecs(&stored.folder, &events),
+            Scope::AgentEdits,
+        ),
     };
-    let diff = state
-        .worktrees
-        .diff(FilePath::new(&stored.folder), base)
-        .await
-        .ok();
+    let diff = if pathspecs.is_empty() {
+        None
+    } else {
+        state
+            .worktrees
+            .diff(FilePath::new(&stored.folder), base, &pathspecs)
+            .await
+            .ok()
+    };
     let patch = diff.as_ref().map_or(
         Patch {
             text: "",
             truncated: false,
+            scope,
         },
         |diff| Patch {
             text: &diff.patch,
             truncated: diff.truncated,
+            scope,
         },
     );
     let text = packet(&events, &patch, stored.thread.provider);

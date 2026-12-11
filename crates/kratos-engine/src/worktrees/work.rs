@@ -60,6 +60,7 @@ impl Worktrees {
         &self,
         folder: &Path,
         base: Option<&str>,
+        pathspecs: &[String],
     ) -> Result<ThreadDiff, PlaceError> {
         let head = match self.head_commit(folder).await {
             Ok(head) => Some(head),
@@ -72,7 +73,7 @@ impl Worktrees {
         };
         let index = self.scratch_index();
         let patch = self
-            .staged_patch(folder, head.as_deref(), &base, &index)
+            .staged_patch(folder, head.as_deref(), &base, &index, pathspecs)
             .await?;
         Ok(ThreadDiff {
             base,
@@ -87,12 +88,13 @@ impl Worktrees {
         head: Option<&str>,
         base: &str,
         index: &Path,
+        pathspecs: &[String],
     ) -> Result<Capped, PlaceError> {
         if let Some(head) = head {
             self.seed_private_index(folder, head, index).await?;
         }
         self.stage_folder(folder, index).await?;
-        let args = [
+        let mut args = vec![
             "diff",
             "--cached",
             "--no-color",
@@ -100,8 +102,8 @@ impl Worktrees {
             "--no-textconv",
             base,
             "--",
-            ".",
         ];
+        args.extend(pathspecs.iter().map(String::as_str));
         Ok(self
             .git
             .read_in_index(folder, &args, git::QUICK, index, MAX_PATCH_BYTES)

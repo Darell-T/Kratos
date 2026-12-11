@@ -22,7 +22,7 @@ pub(super) async fn diff(
     };
     let diff = state
         .worktrees
-        .diff(FilePath::new(&thread.folder), base)
+        .diff(FilePath::new(&thread.folder), base, &[".".to_owned()])
         .await?;
     Ok(json_reply(StatusCode::OK, &diff))
 }

@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use kratos_protocol::{
     AgentItem, ItemStatus, MessageInput, MessageOrigin, Provider, ThreadEventBody,
@@ -13,6 +14,53 @@ const LISTED_TESTS: usize = 20;
 pub struct Patch<'a> {
     pub text: &'a str,
     pub truncated: bool,
+    pub scope: Scope,
+}
+
+#[derive(Clone, Copy)]
+pub enum Scope {
+    WholeFolder,
+    AgentEdits,
+}
+
+const AGENT_EDITS_NOTE: &str = "\nChanges made through shell commands are not listed above, and \
+    neither are edits in files no agent touched. git status shows everything uncommitted in the \
+    folder.\n";
+
+pub fn agent_pathspecs(folder: &str, events: &[ThreadEventBody]) -> Vec<String> {
+    let edited: BTreeSet<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            ThreadEventBody::TurnCompleted { changes, .. } => Some(&changes.files),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|file| inside(folder, file))
+        .collect();
+    edited
+        .into_iter()
+        .map(|path| format!(":(literal){path}"))
+        .collect()
+}
+
+fn inside(folder: &str, file: &str) -> Option<String> {
+    let file = slashed(file);
+    let relative = if Path::new(&file).is_relative() && !file.starts_with('/') {
+        file.trim_start_matches("./").to_owned()
+    } else {
+        let folder = format!("{}/", slashed(folder).trim_end_matches('/'));
+        let head = file.get(..folder.len())?;
+        head.eq_ignore_ascii_case(&folder)
+            .then(|| file[folder.len()..].to_owned())?
+    };
+    let escapes = relative.split('/').any(|part| part == "..");
+    (!relative.is_empty() && !escapes).then_some(relative)
+}
+
+fn slashed(path: &str) -> String {
+    path.strip_prefix(r"\\?\")
+        .unwrap_or(path)
+        .replace('\\', "/")
 }
 
 pub fn packet(events: &[ThreadEventBody], patch: &Patch<'_>, from: Provider) -> String {
@@ -28,7 +76,15 @@ pub fn packet(events: &[ThreadEventBody], patch: &Patch<'_>, from: Provider) -> 
         from.as_str()
     );
     let tail = "\nBefore you change anything, reply in two lines: the goal, and your next step.";
-    let mut room = BUDGET_CHARS.saturating_sub(head.len() + tail.len() + OMITTED_ROOM);
+    let (files_title, scope_note) = match patch.scope {
+        Scope::WholeFolder => ("Files changed, lines added and removed", ""),
+        Scope::AgentEdits => (
+            "Files the agents changed with their edit tools, lines added and removed",
+            AGENT_EDITS_NOTE,
+        ),
+    };
+    let mut room =
+        BUDGET_CHARS.saturating_sub(head.len() + tail.len() + scope_note.len() + OMITTED_ROOM);
     let sections = [
         Section::new(
             "Later messages from the user, oldest first",
@@ -37,11 +93,7 @@ pub fn packet(events: &[ThreadEventBody], patch: &Patch<'_>, from: Provider) -> 
         ),
         Section::new("Tests removed", facts.removed_tests(), Keep::First),
         Section::new("Tests newly skipped", facts.skipped_tests(), Keep::First),
-        Section::new(
-            "Files changed, lines added and removed",
-            facts.file_lines(),
-            Keep::First,
-        ),
+        Section::new(files_title, facts.file_lines(), Keep::First),
         Section::new(
             "The last commands the agent ran, oldest first",
             record.recent_commands(),
@@ -61,7 +113,7 @@ pub fn packet(events: &[ThreadEventBody], patch: &Patch<'_>, from: Provider) -> 
     if patch.truncated {
         omitted.push("the end of the diff, which was too long to read".to_owned());
     }
-    format!("{head}{body}{}{tail}", omitted_note(&omitted))
+    format!("{head}{body}{scope_note}{}{tail}", omitted_note(&omitted))
 }
 
 const OMITTED_ROOM: usize = 400;
@@ -112,7 +164,10 @@ impl Section {
         if kept.is_empty() {
             return;
         }
-        let lines: String = kept.iter().map(|item| format!("- {item}\n")).collect();
+        let lines: String = kept
+            .iter()
+            .map(|item| format!("- {}\n", item.replace('\n', "\n  ")))
+            .collect();
         *room = room.saturating_sub(header.len() + lines.len());
         body.push_str(&header);
         body.push_str(&lines);
@@ -454,7 +509,9 @@ fn called_with_name(code: &str, calls: &[&str]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use kratos_protocol::{CappedText, MessageId, RequiredText, ThreadId, TurnId};
+    use kratos_protocol::{
+        CappedText, MessageId, RequiredText, ThreadId, TurnChanges, TurnId, TurnOutcome,
+    };
 
     use super::*;
 
@@ -497,6 +554,7 @@ mod tests {
         Patch {
             text: "",
             truncated: false,
+            scope: Scope::WholeFolder,
         }
     }
 
@@ -610,6 +668,7 @@ diff --git a/web/app.test.ts b/web/app.test.ts
         let patch = Patch {
             text: PATCH,
             truncated: false,
+            scope: Scope::WholeFolder,
         };
         let packet = packet(&[from_user("Task.")], &patch, Provider::Codex);
 
@@ -627,6 +686,7 @@ diff --git a/web/app.test.ts b/web/app.test.ts
         let patch = Patch {
             text: PATCH,
             truncated: false,
+            scope: Scope::WholeFolder,
         };
         let packet = packet(&[from_user("Task.")], &patch, Provider::Codex);
 
@@ -646,6 +706,7 @@ diff --git a/web/app.test.ts b/web/app.test.ts
         let patch = Patch {
             text: &patch,
             truncated: true,
+            scope: Scope::WholeFolder,
         };
         let packet = packet(&events, &patch, Provider::Claude);
 
@@ -663,5 +724,79 @@ diff --git a/web/app.test.ts b/web/app.test.ts
         let packet = packet(&[], &no_patch(), Provider::Codex);
         assert!(packet.contains("The thread has no message from the user."));
         let _ = ThreadId::new("unused".to_owned());
+    }
+
+    fn turn_edited(files: &[&str]) -> ThreadEventBody {
+        ThreadEventBody::TurnCompleted {
+            turn_id: TurnId::new("turn".to_owned()),
+            outcome: TurnOutcome::Completed,
+            changes: TurnChanges {
+                files: files.iter().map(|file| (*file).to_owned()).collect(),
+                edited_since_command: false,
+                ran_command: false,
+            },
+            context: None,
+        }
+    }
+
+    #[test]
+    fn only_files_an_agent_edited_inside_the_folder_become_pathspecs() {
+        let events = [
+            turn_edited(&[r"C:\work\app\src\lib.rs", "tests/api.rs"]),
+            turn_edited(&[
+                "c:/WORK/app/src/lib.rs",
+                "./README.md",
+                r"C:\work\other\notes.md",
+                "../outside.rs",
+                r"\\?\C:\work\app\docs\a b.md",
+            ]),
+        ];
+
+        assert_eq!(
+            agent_pathspecs(r"C:\work\app", &events),
+            [
+                ":(literal)README.md",
+                ":(literal)docs/a b.md",
+                ":(literal)src/lib.rs",
+                ":(literal)tests/api.rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_packet_limited_to_agent_edits_says_what_it_leaves_out() {
+        let patch = Patch {
+            text: PATCH,
+            truncated: false,
+            scope: Scope::AgentEdits,
+        };
+        let limited = packet(&[from_user("Task.")], &patch, Provider::Codex);
+
+        assert!(limited.contains("Files the agents changed with their edit tools"));
+        assert!(limited.contains("shell commands are not listed above"));
+        assert!(limited.contains("git status shows everything uncommitted"));
+        let whole = Patch {
+            scope: Scope::WholeFolder,
+            ..patch
+        };
+        assert!(!packet(&[from_user("Task.")], &whole, Provider::Codex).contains("git status"));
+    }
+
+    #[test]
+    fn a_reply_over_several_lines_stays_inside_its_item() {
+        let events = [
+            from_user("Task."),
+            agent(AgentItem::Message {
+                id: "m".into(),
+                text: "Done.\n\n1. Ran the tests.".into(),
+            }),
+        ];
+
+        let text = packet(&events, &no_patch(), Provider::Claude);
+
+        assert!(
+            text.contains("- Done.\n  \n  1. Ran the tests.\n"),
+            "{text}"
+        );
     }
 }

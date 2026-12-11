@@ -99,7 +99,14 @@ fn a_codex_thread_moves_to_claude_which_gets_the_task_and_the_changes_from_krato
         refused.body
     );
     std::fs::remove_file(repository.join("src/parse.rs")).unwrap();
-    std::fs::write(repository.join("README.md"), "hello, parser\n").unwrap();
+    let deleted = json!({ "type": "fileChange", "id": "patch-1", "status": "completed",
+        "changes": [{ "path": repository.join("src").join("parse.rs"),
+                      "kind": { "type": "delete" }, "diff": "" }] });
+    engine.fake_codex_request(codex_control::emit(
+        "item/completed",
+        json!({ "threadId": "thread-A", "turnId": "turn-1", "completedAtMs": 0, "item": deleted }),
+    ));
+    std::fs::write(repository.join("README.md"), "the user's own edit\n").unwrap();
     let port = codex_control::read_port(&engine.fake_codex_control_file()).unwrap();
     engine.fake_codex_request(codex_control::complete("thread-A", "turn-1", "completed"));
     wait_until("ended the turn", || {
@@ -121,8 +128,12 @@ fn a_codex_thread_moves_to_claude_which_gets_the_task_and_the_changes_from_krato
         text.contains("Tests removed:\n- parses_numbers\n"),
         "{text}"
     );
-    assert!(text.contains("- README.md +1 -1\n"), "{text}");
     assert!(text.contains("- src/parse.rs +0 -2\n"), "{text}");
+    assert!(!text.contains("README.md"), "{text}");
+    assert!(
+        text.contains("git status shows everything uncommitted"),
+        "{text}"
+    );
     assert!(
         events(&client, &thread).contains(&ThreadEventBody::HandedOff {
             from: Provider::Codex,
