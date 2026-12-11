@@ -1,4 +1,5 @@
 use std::path::Path as FilePath;
+use std::time::SystemTime;
 
 use axum::body::Body;
 use axum::extract::State;
@@ -13,7 +14,7 @@ use uuid::Uuid;
 use super::json::read_json;
 use super::threads::details;
 use super::{ApiError, ServerState, ThreadPath, path};
-use crate::handoff::{Patch, Scope, agent_pathspecs, packet};
+use crate::handoff::{AgentWork, Patch, Scope, inside, packet};
 use crate::providers::Agent;
 
 pub(super) async fn hand_off(
@@ -71,34 +72,29 @@ async fn handoff_text(
     stored: &ProviderThread,
 ) -> Result<RequiredText, ApiError> {
     let thread_id = stored.thread.id.clone();
-    let events: Vec<ThreadEventBody> = state
+    let events = state
         .store
         .call(move |store| store.events_after(&thread_id, Seq::BEFORE_FIRST, usize::MAX))
-        .await?
-        .into_iter()
-        .map(|event| event.event)
-        .collect();
-    let (base, pathspecs, scope) = match &stored.place {
+        .await?;
+    let folder = FilePath::new(&stored.folder);
+    let (diff, scope) = match &stored.place {
         Place::Worktree(worktree) => (
-            worktree.base.as_deref(),
-            vec![".".to_owned()],
+            state.worktrees.diff(folder, worktree.base.as_deref()).await,
             Scope::WholeFolder,
         ),
-        Place::ProjectFolder => (
-            None,
-            agent_pathspecs(&stored.folder, &events),
-            Scope::AgentEdits,
-        ),
+        Place::ProjectFolder => {
+            let work = AgentWork::read(&stored.folder, &events);
+            let did = |file: &FilePath| {
+                inside(&stored.folder, &file.to_string_lossy())
+                    .is_some_and(|relative| work.did(&relative, changed_at(file)))
+            };
+            (
+                state.worktrees.diff_of(folder, did).await,
+                Scope::AgentEdits,
+            )
+        }
     };
-    let diff = if pathspecs.is_empty() {
-        None
-    } else {
-        state
-            .worktrees
-            .diff(FilePath::new(&stored.folder), base, &pathspecs)
-            .await
-            .ok()
-    };
+    let diff = diff.ok();
     let patch = diff.as_ref().map_or(
         Patch {
             text: "",
@@ -111,11 +107,18 @@ async fn handoff_text(
             scope,
         },
     );
-    let text = packet(&events, &patch, stored.thread.provider);
+    let bodies: Vec<ThreadEventBody> = events.into_iter().map(|event| event.event).collect();
+    let text = packet(&bodies, &patch, stored.thread.provider);
     RequiredText::new(&text).ok_or_else(|| {
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Kratos built an empty handoff message",
         )
     })
+}
+
+fn changed_at(file: &FilePath) -> Option<SystemTime> {
+    file.ancestors()
+        .find_map(|path| std::fs::symlink_metadata(path).ok())
+        .and_then(|meta| meta.modified().ok())
 }

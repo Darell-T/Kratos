@@ -106,12 +106,13 @@ fn a_codex_thread_moves_to_claude_which_gets_the_task_and_the_changes_from_krato
         "item/completed",
         json!({ "threadId": "thread-A", "turnId": "turn-1", "completedAtMs": 0, "item": deleted }),
     ));
-    std::fs::write(repository.join("README.md"), "the user's own edit\n").unwrap();
+    std::fs::write(repository.join("src/generated.rs"), "pub fn made() {}\n").unwrap();
     let port = codex_control::read_port(&engine.fake_codex_control_file()).unwrap();
     engine.fake_codex_request(codex_control::complete("thread-A", "turn-1", "completed"));
     wait_until("ended the turn", || {
         details(&client, &thread).running_turn.is_none()
     });
+    std::fs::write(repository.join("README.md"), "the user's own edit\n").unwrap();
 
     let moved = hand_off(&client, &thread, "claude");
     assert_eq!(moved.status, 200, "{}", moved.body);
@@ -129,6 +130,7 @@ fn a_codex_thread_moves_to_claude_which_gets_the_task_and_the_changes_from_krato
         "{text}"
     );
     assert!(text.contains("- src/parse.rs +0 -2\n"), "{text}");
+    assert!(text.contains("- src/generated.rs +1 -0\n"), "{text}");
     assert!(!text.contains("README.md"), "{text}");
     assert!(
         text.contains("git status shows everything uncommitted"),
@@ -269,4 +271,36 @@ fn a_setting_the_new_provider_cannot_use_refuses_the_move_and_leaves_the_thread_
             .iter()
             .any(|event| matches!(event, ThreadEventBody::HandedOff { .. }))
     );
+}
+
+#[test]
+fn a_handoff_lists_hundreds_of_files_a_turn_made_without_its_edit_tools() {
+    let root = TempDir::new().unwrap();
+    let repository = new_repository(&root);
+    let engine = RunningEngine::start_with_answering_claude(&root.path().join("kratos"));
+    let workspace = workspace_at(&engine, &repository);
+    let client = engine.client();
+    let thread = create(&client, &workspace, "codegen", PlaceRequest::default());
+    post(&client, &thread, "Generate the bindings.");
+    engine.start_turn();
+    wait_until("ran the turn", || {
+        details(&client, &thread).running_turn.is_some()
+    });
+    let generated = repository.join("generated");
+    std::fs::create_dir(&generated).unwrap();
+    let long_name = "binding_for_a_type_with_a_long_descriptive_name".repeat(2);
+    for index in 0..400 {
+        std::fs::write(generated.join(format!("{long_name}_{index}.rs")), "x\n").unwrap();
+    }
+    engine.fake_codex_request(codex_control::complete("thread-A", "turn-1", "completed"));
+    wait_until("ended the turn", || {
+        details(&client, &thread).running_turn.is_none()
+    });
+
+    let moved = hand_off(&client, &thread, "claude");
+
+    assert_eq!(moved.status, 200, "{}", moved.body);
+    let text = sent_text(&first_process_received(&engine.fake_claude_log()));
+    assert!(text.contains(&format!("{long_name}_0.rs +1 -0")), "{text}");
+    assert!(text.contains("of 400 files the agents changed"), "{text}");
 }

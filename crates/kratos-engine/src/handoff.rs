@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::time::SystemTime;
 
 use kratos_protocol::{
-    AgentItem, ItemStatus, MessageInput, MessageOrigin, Provider, ThreadEventBody,
+    AgentItem, ItemStatus, MessageInput, MessageOrigin, Provider, ThreadEvent, ThreadEventBody,
 };
 
 pub const BUDGET_CHARS: usize = 8_000;
@@ -23,26 +24,49 @@ pub enum Scope {
     AgentEdits,
 }
 
-const AGENT_EDITS_NOTE: &str = "\nThis message leaves out changes made through shell commands \
-    and edits in files no agent touched. git status shows everything uncommitted in the folder.\n";
+const AGENT_EDITS_NOTE: &str = "\nThe list holds files the agents edited and files that changed \
+    while one of their turns ran, so it can include an edit you made during a turn. git status \
+    shows everything uncommitted in the folder.\n";
 
-pub fn agent_pathspecs(folder: &str, events: &[ThreadEventBody]) -> Vec<String> {
-    let edited: BTreeSet<String> = events
-        .iter()
-        .filter_map(|event| match event {
-            ThreadEventBody::TurnCompleted { changes, .. } => Some(&changes.files),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|file| inside(folder, file))
-        .collect();
-    edited
-        .into_iter()
-        .map(|path| format!(":(literal){path}"))
-        .collect()
+pub struct AgentWork {
+    edited: BTreeSet<String>,
+    turns: Vec<(SystemTime, SystemTime)>,
 }
 
-fn inside(folder: &str, file: &str) -> Option<String> {
+impl AgentWork {
+    pub fn read(folder: &str, events: &[ThreadEvent]) -> AgentWork {
+        let mut work = AgentWork {
+            edited: BTreeSet::new(),
+            turns: Vec::new(),
+        };
+        let mut started = None;
+        for event in events {
+            match &event.event {
+                ThreadEventBody::TurnStarted { .. } => started = Some(event.at.instant()),
+                ThreadEventBody::TurnCompleted { changes, .. } => {
+                    let edited = changes.files.iter().filter_map(|file| inside(folder, file));
+                    work.edited.extend(edited);
+                    if let Some(start) = started.take() {
+                        work.turns.push((start, event.at.instant()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        work
+    }
+
+    pub fn did(&self, relative: &str, changed_at: Option<SystemTime>) -> bool {
+        self.edited.contains(relative)
+            || changed_at.is_some_and(|at| {
+                self.turns
+                    .iter()
+                    .any(|&(start, end)| (start..=end).contains(&at))
+            })
+    }
+}
+
+pub fn inside(folder: &str, file: &str) -> Option<String> {
     let file = slashed(file);
     let relative = if Path::new(&file).is_relative() && !file.starts_with('/') {
         file.trim_start_matches("./").to_owned()
@@ -78,7 +102,7 @@ pub fn packet(events: &[ThreadEventBody], patch: &Patch<'_>, from: Provider) -> 
     let (files_title, scope_note) = match patch.scope {
         Scope::WholeFolder => ("Files changed, lines added and removed", ""),
         Scope::AgentEdits => (
-            "Files the agents changed with their edit tools, lines added and removed",
+            "Files the agents changed, lines added and removed",
             AGENT_EDITS_NOTE,
         ),
     };
@@ -508,8 +532,11 @@ fn called_with_name(code: &str, calls: &[&str]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use kratos_protocol::{
-        CappedText, MessageId, RequiredText, ThreadId, TurnChanges, TurnId, TurnOutcome,
+        CappedText, MessageId, RequiredText, Seq, ThreadId, Timestamp, TurnChanges, TurnId,
+        TurnOrigin, TurnOutcome,
     };
 
     use super::*;
@@ -738,28 +765,69 @@ diff --git a/web/app.test.ts b/web/app.test.ts
         }
     }
 
+    fn at(seconds: u64, event: ThreadEventBody) -> ThreadEvent {
+        ThreadEvent {
+            thread_id: ThreadId::new("thread".to_owned()),
+            seq: Seq::BEFORE_FIRST,
+            at: Timestamp::at(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap(),
+            event,
+        }
+    }
+
+    fn started() -> ThreadEventBody {
+        ThreadEventBody::TurnStarted {
+            turn_id: TurnId::new("turn".to_owned()),
+            origin: TurnOrigin::default(),
+        }
+    }
+
     #[test]
-    fn only_files_an_agent_edited_inside_the_folder_become_pathspecs() {
+    fn files_an_agent_edited_inside_the_folder_count_as_its_work() {
         let events = [
-            turn_edited(&[r"C:\work\app\src\lib.rs", "tests/api.rs"]),
-            turn_edited(&[
-                "c:/WORK/app/src/lib.rs",
-                "./README.md",
-                r"C:\work\other\notes.md",
-                "../outside.rs",
-                r"\\?\C:\work\app\docs\a b.md",
-            ]),
+            at(10, started()),
+            at(
+                20,
+                turn_edited(&[r"C:\work\app\src\lib.rs", "tests/api.rs"]),
+            ),
+            at(30, started()),
+            at(
+                40,
+                turn_edited(&[
+                    "./README.md",
+                    r"C:\work\other\notes.md",
+                    "../outside.rs",
+                    r"\\?\c:\WORK\app\docs\a b.md",
+                ]),
+            ),
         ];
 
-        assert_eq!(
-            agent_pathspecs(r"C:\work\app", &events),
-            [
-                ":(literal)README.md",
-                ":(literal)docs/a b.md",
-                ":(literal)src/lib.rs",
-                ":(literal)tests/api.rs",
-            ]
-        );
+        let work = AgentWork::read(r"C:\work\app", &events);
+
+        for edited in ["src/lib.rs", "tests/api.rs", "README.md", "docs/a b.md"] {
+            assert!(work.did(edited, None), "{edited}");
+        }
+        for elsewhere in ["notes.md", "outside.rs", "../outside.rs", "src/main.rs"] {
+            assert!(!work.did(elsewhere, None), "{elsewhere}");
+        }
+    }
+
+    #[test]
+    fn a_file_changed_while_a_turn_ran_counts_and_one_changed_between_turns_does_not() {
+        let events = [
+            at(10, started()),
+            at(20, turn_edited(&[])),
+            at(30, started()),
+            at(40, turn_edited(&[])),
+        ];
+        let work = AgentWork::read("/work/app", &events);
+        let second = |seconds| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds));
+
+        assert!(work.did("gen.rs", second(15)));
+        assert!(work.did("gen.rs", second(40)));
+        assert!(!work.did("gen.rs", second(25)));
+        assert!(!work.did("gen.rs", second(5)));
+        assert!(!work.did("gen.rs", second(41)));
+        assert!(!work.did("gen.rs", None));
     }
 
     #[test]
@@ -771,8 +839,8 @@ diff --git a/web/app.test.ts b/web/app.test.ts
         };
         let limited = packet(&[from_user("Task.")], &patch, Provider::Codex);
 
-        assert!(limited.contains("Files the agents changed with their edit tools"));
-        assert!(limited.contains("leaves out changes made through shell commands"));
+        assert!(limited.contains("Files the agents changed, lines added"));
+        assert!(limited.contains("can include an edit you made during a turn"));
         assert!(limited.contains("git status shows everything uncommitted"));
         let whole = Patch {
             scope: Scope::WholeFolder,
