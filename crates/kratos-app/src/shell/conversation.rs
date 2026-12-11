@@ -57,7 +57,6 @@ impl Shell {
                     self.send_live(id, cx);
                 }
                 self.tabs[self.active].replace(Place::Thread(id));
-                self.panes.session_open = None;
                 self.reply.update(cx, |state, cx| state.focus(window, cx));
             }
         }

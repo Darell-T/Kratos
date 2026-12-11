@@ -8,12 +8,8 @@ use crate::theme;
 const BLUR_RADIUS: f32 = 16.;
 
 pub(crate) fn frosted(corner_radius: f32, child: impl IntoElement) -> Frosted {
-    frosted_with_corners(Corners::all(px(corner_radius)), child)
-}
-
-pub(crate) fn frosted_with_corners(corners: Corners<Pixels>, child: impl IntoElement) -> Frosted {
     Frosted {
-        corners,
+        corners: Corners::all(px(corner_radius)),
         child: child.into_any_element(),
     }
 }

@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, BoxShadow, Corners, Div, Entity, ExternalPaths, InteractiveElement,
-    IntoElement, ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, div, point, px, rgba,
+    AnyElement, App, BoxShadow, Div, Entity, ExternalPaths, InteractiveElement, IntoElement,
+    ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    point, px, rgba,
 };
 use gpui_base::{
     Textarea,
@@ -16,7 +16,7 @@ use crate::{
     assets::Icon,
     attached, dictation,
     environment::Environment,
-    frost::{floating_shadow, frosted, frosted_with_corners},
+    frost::{drop_shadow, floating_shadow, frosted},
     picker::ModelPicker,
     ring::ContextMeter,
     theme,
@@ -29,6 +29,7 @@ pub(crate) const SAMPLE_CONTEXT_USED: f32 = 0.34;
 const REPLY_HEIGHT: f32 = 46.;
 const REPLY_BUTTON: f32 = 32.;
 const CORNER_RADIUS: f32 = 19.;
+const TRAY_HEIGHT: f32 = 38.;
 const CARD_PADDING: f32 = 14.;
 const MESSAGE_FONT_SIZE: f32 = 14.;
 const LINE_HEIGHT: f32 = 20.;
@@ -81,29 +82,48 @@ pub(crate) fn composer(
     environment: Entity<Environment>,
     backdrop_dim: f32,
 ) -> impl IntoElement {
-    let card_corners = Corners {
-        top_left: px(0.),
-        ..Corners::all(px(CORNER_RADIUS))
-    };
+    let access = controls.access.clone();
+    let focused = controls.state.focused;
     div()
-        .flex()
-        .flex_col()
-        .items_start()
         .rounded(px(CORNER_RADIUS))
         .shadow(vec![backdrop_dim_shadow(backdrop_dim)])
-        .child(environment)
-        .child(frosted_with_corners(
-            card_corners,
+        .child(frosted(
+            CORNER_RADIUS,
             div()
-                .w_full()
+                .flex()
+                .flex_col()
                 .rounded(px(CORNER_RADIUS))
-                .rounded_tl(px(0.))
                 .border_1()
-                .border_color(border_color(controls.state.focused))
+                .border_color(theme::ink(0.06))
                 .bg(theme::composer_surface())
-                .shadow(vec![floating_shadow()])
-                .child(composer_body(message, controls)),
+                .child(
+                    div()
+                        .m(px(-1.))
+                        .rounded(px(CORNER_RADIUS))
+                        .border_1()
+                        .border_color(border_color(focused))
+                        .bg(theme::floating())
+                        .shadow(vec![raised_card_shadow()])
+                        .child(composer_body(message, controls)),
+                )
+                .child(
+                    div()
+                        .h(px(TRAY_HEIGHT))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .text_size(px(12.5))
+                        .text_color(theme::text_soft())
+                        .child(environment)
+                        .child(div().flex_1())
+                        .child(access),
+                ),
         ))
+}
+
+fn raised_card_shadow() -> BoxShadow {
+    drop_shadow(4., 14., 0.28)
 }
 
 fn backdrop_dim_shadow(opacity: f32) -> BoxShadow {
@@ -147,7 +167,6 @@ fn composer_body(message: &Entity<TextareaState>, controls: ComposerControls) ->
                 .gap(px(2.))
                 .text_size(px(13.))
                 .child(attach_button("attach", CONTROL_SIZE, controls.attach))
-                .child(controls.access)
                 .child(div().flex_1())
                 .child(controls.picker)
                 .children(dictation_button("dictate", CONTROL_SIZE, message.clone()))

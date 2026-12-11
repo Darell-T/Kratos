@@ -127,9 +127,9 @@ impl Render for AccessPicker {
             )
         } else {
             (
-                Anchor::TopLeft,
+                Anchor::TopRight,
                 point(px(0.), px(height + 6.)),
-                div().absolute().top_0().left_0(),
+                div().absolute().top_0().right_0(),
             )
         };
         div()

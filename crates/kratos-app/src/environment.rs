@@ -2,31 +2,25 @@ use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, Context, Corners, Div, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
+    Anchor, AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
 use crate::{
     assets::Icon,
-    frost::frosted_with_corners,
     menu, theme,
     ui::{WindowAction, file_name},
 };
-
-pub(crate) const TAB_RADIUS: f32 = 12.;
-const TAB_HEIGHT: f32 = 30.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuSection {
     Folder,
     Machine,
-    Worktree,
 }
 
 pub(crate) struct Environment {
     pub(crate) folder: PathBuf,
-    worktree: bool,
-    pub(crate) in_session_card: bool,
+    pub(crate) worktree: bool,
     open_menu: Option<MenuSection>,
     choose_folder: WindowAction,
 }
@@ -36,13 +30,12 @@ impl Environment {
         Self {
             folder,
             worktree: true,
-            in_session_card: false,
             open_menu: None,
             choose_folder,
         }
     }
 
-    fn worktree_label(use_worktree: bool) -> &'static str {
+    pub(crate) fn worktree_label(use_worktree: bool) -> &'static str {
         if use_worktree {
             "New worktree"
         } else {
@@ -96,29 +89,6 @@ impl Environment {
                     .child("Your other computers will show here once they connect over Tailscale.")
                     .into_any_element(),
             ],
-            MenuSection::Worktree => [true, false]
-                .into_iter()
-                .map(|use_worktree| {
-                    let label = Self::worktree_label(use_worktree);
-                    let detail = if use_worktree {
-                        "Works on its own copy of the branch, so your checkout stays as it is."
-                    } else {
-                        "Works in the folder as it is, beside your own changes."
-                    };
-                    menu::described(
-                        label,
-                        (Icon::BRANCH, theme::text_muted()),
-                        label,
-                        detail,
-                        self.worktree == use_worktree,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.worktree = use_worktree;
-                        this.close_menu(cx);
-                    }))
-                    .into_any_element()
-                })
-                .collect(),
         }
     }
 
@@ -134,14 +104,13 @@ impl Environment {
             .id(match section {
                 MenuSection::Folder => "env-folder",
                 MenuSection::Machine => "env-machine",
-                MenuSection::Worktree => "env-worktree",
             })
-            .h(px(if self.in_session_card { 28. } else { 22. }))
-            .px(px(if self.in_session_card { 8. } else { 6. }))
+            .h(px(26.))
+            .px(px(7.))
             .flex()
             .items_center()
-            .gap(px(if self.in_session_card { 8. } else { 6. }))
-            .rounded(px(if self.in_session_card { 7. } else { 8. }))
+            .gap(px(6.))
+            .rounded(px(7.))
             .cursor_pointer()
             .when(is_open, |control| control.bg(theme::hover()))
             .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
@@ -158,24 +127,16 @@ impl Environment {
             .when(section == MenuSection::Machine, |control| {
                 control.child(div().size(px(6.)).rounded_full().bg(theme::green()))
             })
-            .when(!self.in_session_card, |control| {
-                control.child(Icon::CHEVRON_DOWN.render(10., theme::text_muted()))
-            });
-        let (anchor, offset) = if self.in_session_card {
-            (Anchor::TopLeft, point(px(0.), px(32.)))
-        } else {
-            (Anchor::BottomLeft, point(px(0.), px(-6.)))
-        };
+            .child(Icon::CHEVRON_DOWN.render(10., theme::text_muted()));
         div()
             .relative()
             .min_w_0()
-            .when(self.in_session_card, Styled::w_full)
-            .child(control.when(self.in_session_card, Styled::w_full))
+            .child(control)
             .when(is_open, |container| {
                 container.child(div().absolute().top_0().left_0().child(menu::popover(
                     "environment-menu",
-                    anchor,
-                    offset,
+                    Anchor::TopLeft,
+                    point(px(0.), px(32.)),
                     260.,
                     cx.listener(|this, _, _, cx| this.close_menu(cx)),
                     self.menu_items(section, cx),
@@ -189,8 +150,8 @@ impl Environment {
         let checked = self.worktree;
         div()
             .id("env-worktree-toggle")
-            .h(px(22.))
-            .px(px(6.))
+            .h(px(26.))
+            .px(px(7.))
             .flex()
             .flex_none()
             .items_center()
@@ -224,10 +185,6 @@ impl Environment {
     }
 }
 
-fn path_slash() -> impl IntoElement {
-    div().px(px(1.)).text_color(theme::text_faint()).child("/")
-}
-
 impl Render for Environment {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = self.selector(
@@ -242,50 +199,13 @@ impl Render for Environment {
             "This machine".into(),
             cx,
         );
-        let worktree = self.selector(
-            MenuSection::Worktree,
-            Icon::BRANCH,
-            Self::worktree_label(self.worktree).into(),
-            cx,
-        );
-        if self.in_session_card {
-            return div()
-                .flex()
-                .flex_col()
-                .text_color(theme::text_soft())
-                .child(folder)
-                .child(machine)
-                .child(worktree)
-                .into_any_element();
-        }
-        let top_corners = Corners {
-            top_left: px(TAB_RADIUS),
-            top_right: px(TAB_RADIUS),
-            bottom_right: px(0.),
-            bottom_left: px(0.),
-        };
-        frosted_with_corners(
-            top_corners,
-            div()
-                .h(px(TAB_HEIGHT))
-                .px(px(4.))
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .rounded_t(px(TAB_RADIUS))
-                .border_t_1()
-                .border_l_1()
-                .border_r_1()
-                .border_color(theme::ink(0.1))
-                .bg(theme::composer_surface())
-                .text_size(px(12.))
-                .text_color(theme::text_soft())
-                .child(machine.flex_none())
-                .child(path_slash())
-                .child(folder)
-                .child(path_slash())
-                .child(self.worktree_checkbox(cx)),
-        )
-        .into_any_element()
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(folder)
+            .child(self.worktree_checkbox(cx))
+            .child(machine.flex_none())
     }
 }

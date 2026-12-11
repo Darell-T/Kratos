@@ -40,7 +40,6 @@ impl Shell {
     }
 
     pub(super) fn sync_after_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.panes.session_open = None;
         self.thread_menu = None;
         if matches!(self.panes.view, Some(View::Diff { .. })) {
             self.panes.view = None;

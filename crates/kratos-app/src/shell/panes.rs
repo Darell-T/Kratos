@@ -13,6 +13,7 @@ use crate::{
     code::CodeStyle,
     composer,
     diff::Diff,
+    environment::Environment,
     git_tab::{GitEvent, GitTab},
     motion::{Glide, Presence},
     saved::Saved,
@@ -67,7 +68,7 @@ pub(super) struct PaneState {
     pub(super) terminal: Entity<TerminalPanel>,
     pub(super) terminal_open: bool,
     pub(super) terminal_height: f32,
-    pub(super) session_open: Option<bool>,
+    pub(super) session_open: bool,
     collapsed_sections: Vec<Section>,
     pub(super) card_width: f32,
     pub(super) column_width: f32,
@@ -137,7 +138,7 @@ impl PaneState {
             terminal,
             terminal_open: false,
             terminal_height: saved.layout.terminal_height,
-            session_open: None,
+            session_open: false,
             collapsed_sections: Vec::new(),
             card_width: saved.layout.card_width,
             column_width: saved.layout.column_width,
@@ -270,12 +271,7 @@ impl Shell {
     }
 
     pub(super) fn is_card_visible(&self) -> bool {
-        !self.panes.sheet_open
-            && !self.panes.terminal_open
-            && self
-                .panes
-                .session_open
-                .unwrap_or_else(|| !self.current_changes().is_empty())
+        !self.panes.sheet_open && !self.panes.terminal_open && self.panes.session_open
     }
 
     pub(super) fn toggle_card(&mut self) {
@@ -287,7 +283,7 @@ impl Shell {
             self.panes.sheet_open = false;
             self.panes.terminal_open = false;
         }
-        self.panes.session_open = Some(!visible);
+        self.panes.session_open = !visible;
     }
 
     fn toggle_section(&mut self, section: Section) {
@@ -532,6 +528,18 @@ impl Shell {
             .into_any_element()
     }
 
+    fn session_facts(&self, cx: &Context<Self>) -> session::Facts {
+        let environment = self.environment.read(cx);
+        let thread = self.current();
+        session::Facts {
+            project: ui::file_name(&environment.folder),
+            worktree: Environment::worktree_label(environment.worktree),
+            model: thread.map_or(self.model, |thread| thread.model),
+            effort: thread.map_or(self.effort, |thread| thread.effort),
+            access: thread.map_or(self.access, |thread| thread.access),
+        }
+    }
+
     fn session_card(&self, progress: f32, changes: &[&'static Diff], cx: &Context<Self>) -> Div {
         let actions = session::Actions {
             open: Self::callback(cx, |shell, path, _, cx| shell.open_file(path, cx)),
@@ -551,7 +559,7 @@ impl Shell {
                     changes,
                     context_used: composer::SAMPLE_CONTEXT_USED,
                     hidden: &self.panes.collapsed_sections,
-                    environment: self.environment.clone(),
+                    facts: self.session_facts(cx),
                 },
                 &actions,
             ),

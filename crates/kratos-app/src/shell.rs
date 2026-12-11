@@ -379,8 +379,6 @@ impl Shell {
             picker.plan = plan;
             picker.compact = in_thread;
         });
-        self.environment
-            .update(cx, |environment, _| environment.in_session_card = in_thread);
     }
 
     fn wallpaper_layer(&mut self, window: &mut Window) -> Option<WallpaperLayer> {
