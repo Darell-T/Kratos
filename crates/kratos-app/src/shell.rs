@@ -8,6 +8,7 @@ mod navigation;
 mod palette;
 mod panes;
 mod settings;
+mod teams;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -45,6 +46,7 @@ use crate::{
     settings_page::{Settings, settings_page},
     sidebar::{self, EngineLink},
     stir::Stir,
+    team::{self as team_dialog, Team, TeamDialog},
     theme, themes,
     thread::thread,
     threads::{self, Place, Tab, Thread, ThreadId},
@@ -124,6 +126,8 @@ pub(crate) struct Shell {
     copied: Option<SharedString>,
     copied_clear_task: Option<Task<()>>,
     palette: Option<Palette>,
+    teams: Vec<Team>,
+    team_dialog: Option<TeamDialog>,
     project_files: Option<Vec<SharedString>>,
     thread_menu: Option<ThreadId>,
     folded_sections: Vec<sidebar::Section>,
@@ -235,6 +239,8 @@ impl Shell {
             copied: None,
             copied_clear_task: None,
             palette: None,
+            teams: Vec::new(),
+            team_dialog: None,
             project_files: None,
             thread_menu: None,
             folded_sections: Vec::new(),
@@ -470,7 +476,11 @@ impl Shell {
         }
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.team_dialog.is_some() {
+            self.close_team(window, cx);
+            return;
+        }
         if event.keystroke.key != "escape" || !self.panes.sheet_open {
             return;
         }
@@ -530,6 +540,17 @@ impl Render for Shell {
                 Self::action(cx, Self::close_palette),
             )
         });
+        let team_overlay = self.team_dialog.as_ref().map(|dialog| {
+            team_dialog::render(
+                dialog,
+                team_dialog::Place {
+                    project: ui::file_name(&self.project),
+                    machine: "This machine",
+                    named: self.team_named(cx),
+                },
+                Self::callback(cx, Self::handle_team_action),
+            )
+        });
         div()
             .id("shell")
             .key_context("Kratos")
@@ -581,7 +602,9 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &keys::OpenSettings, window, cx| {
                 shell.navigate_to(Place::Settings, window, cx);
             }))
-            .on_key_down(cx.listener(|shell, event: &KeyDownEvent, _, cx| shell.on_key(event, cx)))
+            .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
+                shell.on_key(event, window, cx)
+            }))
             .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, cx| {
                 if shell.panes.resize_drag.is_some() {
                     shell.resize_pane(event.position, window);
@@ -631,6 +654,7 @@ impl Render for Shell {
                 )
             })
             .children(palette_overlay)
+            .children(team_overlay)
     }
 }
 

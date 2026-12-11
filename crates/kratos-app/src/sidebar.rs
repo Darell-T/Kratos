@@ -34,6 +34,7 @@ pub(crate) struct ThreadRow {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SidebarAction {
     Search,
+    Team(Option<usize>),
     Go(Place),
     OpenMenu(ThreadId),
     CloseMenu,
@@ -59,6 +60,7 @@ pub(crate) struct SidebarProps<'a> {
     pub(crate) scroll: &'a Glide,
     pub(crate) engine: EngineLink,
     pub(crate) folded: &'a [Section],
+    pub(crate) teams: Vec<SharedString>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,7 +144,13 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
                         "",
                         SidebarAction::Go(Place::PullRequests),
                     ))
-                    .child(nav_item(Icon::USERS, "Teams", hint("Soon")).opacity(0.55))
+                    .child(nav_button(
+                        Icon::USERS,
+                        "Teams",
+                        "",
+                        SidebarAction::Team(None),
+                    ))
+                    .children(team_rows(&props.teams, on_action))
                     .child(
                         props.scroll.over(
                             div()
@@ -160,6 +168,24 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
                     .child(machine_footer(props.engine, on_action.clone())),
             ),
         )
+}
+
+fn team_rows(teams: &[SharedString], on_action: &OnSidebarAction) -> Vec<AnyElement> {
+    teams
+        .iter()
+        .enumerate()
+        .map(|(at, name)| {
+            let open = on_action.clone();
+            list_row()
+                .id(("team", at))
+                .pl(px(33.))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
+                .on_click(move |_, window, cx| open(SidebarAction::Team(Some(at)), window, cx))
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .into_any_element()
+        })
+        .collect()
 }
 
 fn section_heading(

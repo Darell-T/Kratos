@@ -139,13 +139,10 @@ impl Shell {
     ) {
         match action {
             SidebarAction::Search => self.open_palette(window, cx),
+            SidebarAction::Team(editing) => self.open_team(editing, window, cx),
             SidebarAction::Go(place) => self.navigate_to(place, window, cx),
             SidebarAction::OpenMenu(id) => {
-                self.thread_menu = if self.thread_menu == Some(id) {
-                    None
-                } else {
-                    Some(id)
-                };
+                self.thread_menu = (self.thread_menu != Some(id)).then_some(id);
             }
             SidebarAction::CloseMenu => self.thread_menu = None,
             SidebarAction::Pin(id) => {
@@ -338,6 +335,7 @@ impl Shell {
                 scroll: &self.sidebar_scroll,
                 engine: self.engine.link_status(),
                 folded: &self.folded_sections,
+                teams: self.teams.iter().map(|team| team.name.clone()).collect(),
             },
             &on_action,
         )
