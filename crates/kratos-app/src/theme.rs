@@ -4,7 +4,7 @@ use gpui::{
     BoxShadow, Rgba, StyleRefinement, Styled as _, WindowBackgroundAppearance, point, px, rgb,
 };
 
-pub(crate) const UI_FONT: &str = "Inter";
+pub(crate) const UI_FONT: &str = "Google Sans Flex";
 pub(crate) const MONO_FONT: &str = "JetBrains Mono";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -405,6 +405,16 @@ fn contrast(first: Rgba, second: Rgba) -> f32 {
     };
     let (first, second) = (luminance(first), luminance(second));
     (first.max(second) + 0.05) / (first.min(second) + 0.05)
+}
+
+pub(crate) fn blend(from: Rgba, to: Rgba, amount: f32) -> Rgba {
+    let lerp = |a: f32, b: f32| a + (b - a) * amount;
+    Rgba {
+        r: lerp(from.r, to.r),
+        g: lerp(from.g, to.g),
+        b: lerp(from.b, to.b),
+        a: lerp(from.a, to.a),
+    }
 }
 
 pub(crate) fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
