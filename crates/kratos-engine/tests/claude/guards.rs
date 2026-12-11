@@ -1,4 +1,4 @@
-use kratos_protocol::{ApprovalDecision, Permission, ThreadEventBody, ThreadSettings};
+use kratos_protocol::{AgentItem, ApprovalDecision, Permission, ThreadEventBody, ThreadSettings};
 use serde_json::{Value, json};
 
 use crate::harness::{A, B, C, D, E, Harness, Launch, Options};
@@ -516,4 +516,89 @@ async fn plan_mode_pre_tool_hook_refuses_to_exempt_linked_plans_dir_or_plan_file
             "symlinked plan file must not be exempt: {answer}"
         );
     }
+}
+
+async fn shell_hook(harness: &Harness, launch: &Launch, command: &str, event: &str, ended: Value) {
+    let mut input = json!({ "hook_event_name": event, "tool_name": "Bash",
+                            "tool_input": { "command": command } });
+    input
+        .as_object_mut()
+        .unwrap()
+        .extend(ended.as_object().unwrap().clone());
+    let callback = if event == "PostToolUse" {
+        "kratos-post"
+    } else {
+        "kratos-failed"
+    };
+    harness
+        .call(
+            launch,
+            "test/ask",
+            json!({ "requestId": command, "request": {
+                "subtype": "hook_callback", "callback_id": callback, "tool_use_id": command,
+                "input": input
+            }}),
+        )
+        .await;
+    response(harness, launch, command).await;
+}
+
+#[tokio::test]
+async fn a_shell_command_records_the_exit_code_claude_reports_and_none_for_one_still_running() {
+    let mut harness = Harness::start(Options::default()).await;
+    let launch = harness.begin(A, 1).await;
+    let finished = json!({ "tool_response": { "stdout": "ok", "interrupted": false } });
+    shell_hook(&harness, &launch, "git --version", "PostToolUse", finished).await;
+    let failed = json!({ "error": "Exit code 128\nfatal: Needed a single revision" });
+    shell_hook(
+        &harness,
+        &launch,
+        "git rev-parse nope",
+        "PostToolUseFailure",
+        failed,
+    )
+    .await;
+    let background = json!({ "tool_response": { "interrupted": false, "backgroundTaskId": "b1" } });
+    shell_hook(&harness, &launch, "cargo build", "PostToolUse", background).await;
+    let stopped = json!({ "tool_response": { "interrupted": true } });
+    shell_hook(&harness, &launch, "sleep 60", "PostToolUse", stopped).await;
+    let refused = json!({ "error": "The user doesn't want to proceed with this tool use." });
+    shell_hook(
+        &harness,
+        &launch,
+        "rm -rf build",
+        "PostToolUseFailure",
+        refused,
+    )
+    .await;
+    harness.finish(&launch, &[A], json!({})).await;
+    harness
+        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
+        .await;
+
+    let exit_codes: Vec<(String, Option<i32>)> = harness
+        .log()
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            ThreadEventBody::ItemCompleted {
+                item:
+                    AgentItem::Command {
+                        command, exit_code, ..
+                    },
+                ..
+            } => Some((command, exit_code)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        exit_codes,
+        [
+            ("git --version".to_owned(), Some(0)),
+            ("git rev-parse nope".to_owned(), Some(128)),
+            ("cargo build".to_owned(), None),
+            ("sleep 60".to_owned(), None),
+            ("rm -rf build".to_owned(), None),
+        ]
+    );
 }
