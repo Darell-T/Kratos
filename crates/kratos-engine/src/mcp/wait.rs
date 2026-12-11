@@ -82,6 +82,7 @@ pub(super) fn wait(
             ThreadEventBody::ThreadPaused { reason } => return Ok(WaitOutcome::Paused { reason }),
             ThreadEventBody::UserMessage { .. }
             | ThreadEventBody::MessageQueued { .. }
+            | ThreadEventBody::HandedOff { .. }
             | ThreadEventBody::MessageStatusChanged { .. }
             | ThreadEventBody::TurnStarted { .. }
             | ThreadEventBody::ItemCompleted { .. }

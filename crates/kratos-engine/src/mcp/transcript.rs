@@ -8,11 +8,7 @@ pub(super) fn line(event: &ThreadEventBody) -> Option<String> {
     match event {
         ThreadEventBody::UserMessage { text } => Some(format!("user: {text}")),
         ThreadEventBody::MessageQueued { input, origin, .. } => {
-            let writer = match origin {
-                MessageOrigin::Thread { thread_id, .. } => format!("thread {}", thread_id.as_str()),
-                MessageOrigin::User | MessageOrigin::Continuation { .. } => "user".to_owned(),
-            };
-            Some(format!("{writer}: {}", input_text(input)))
+            Some(format!("{}: {}", writer(origin), input_text(input)))
         }
         ThreadEventBody::ItemCompleted { item, .. } => item_line(item),
         ThreadEventBody::TurnCompleted { outcome, .. } => {
@@ -26,6 +22,9 @@ pub(super) fn line(event: &ThreadEventBody) -> Option<String> {
         }
         ThreadEventBody::ThreadPaused { reason } => Some(format!("paused: {}", pause_text(reason))),
         ThreadEventBody::ThreadArchived => Some("archived".to_owned()),
+        ThreadEventBody::HandedOff { from, to } => {
+            Some(format!("moved from {} to {}", from.as_str(), to.as_str()))
+        }
         ThreadEventBody::MessageStatusChanged { .. }
         | ThreadEventBody::TurnStarted { .. }
         | ThreadEventBody::ApprovalDecided { .. }
@@ -60,6 +59,14 @@ pub(super) fn newest(lines: &[String]) -> String {
 }
 
 const CUT: &str = " [cut]";
+
+fn writer(origin: &MessageOrigin) -> String {
+    match origin {
+        MessageOrigin::Thread { thread_id, .. } => format!("thread {}", thread_id.as_str()),
+        MessageOrigin::Handoff { from } => format!("Kratos handoff from {}", from.as_str()),
+        MessageOrigin::User | MessageOrigin::Continuation { .. } => "user".to_owned(),
+    }
+}
 
 fn item_line(item: &AgentItem) -> Option<String> {
     match item {

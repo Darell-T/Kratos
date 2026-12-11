@@ -1,7 +1,7 @@
 use serde::de::{Deserializer, Error};
 use serde::{Deserialize, Serialize};
 
-use crate::{AccessLimit, ContinuationId, RequiredText, ThreadId, Timestamp, TurnId};
+use crate::{AccessLimit, ContinuationId, Provider, RequiredText, ThreadId, Timestamp, TurnId};
 
 string_id! {
     #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -45,12 +45,17 @@ pub enum MessageOrigin {
         thread_id: ThreadId,
         limit: AccessLimit,
     },
+    Handoff {
+        from: Provider,
+    },
 }
 
 impl MessageOrigin {
     pub fn limit(&self) -> Option<AccessLimit> {
         match self {
-            MessageOrigin::User | MessageOrigin::Continuation { .. } => None,
+            MessageOrigin::User
+            | MessageOrigin::Continuation { .. }
+            | MessageOrigin::Handoff { .. } => None,
             MessageOrigin::Thread { limit, .. } => Some(*limit),
         }
     }

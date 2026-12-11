@@ -244,6 +244,7 @@ struct Unfinished {
     sending: Vec<MessageId>,
     folder: String,
     session: Option<String>,
+    ended_sessions: u32,
 }
 
 fn unfinished_claude_work(store: &mut Store) -> Result<BTreeMap<ThreadId, Unfinished>, StoreError> {
@@ -277,6 +278,7 @@ fn unfinished_claude_work(store: &mut Store) -> Result<BTreeMap<ThreadId, Unfini
                     sending,
                     folder: thread.folder,
                     session: thread.native_id,
+                    ended_sessions: thread.ended_sessions,
                 },
             );
         }
@@ -296,7 +298,7 @@ async fn read_transcript(
     let session = match work.session.as_deref().map(str::parse::<SessionId>) {
         Some(Ok(stored)) => stored,
         Some(Err(_)) => return cut_off,
-        None => wire::first_session(thread_id),
+        None => wire::new_session(thread_id, work.ended_sessions),
     };
     let path = transcript_path(claude_home, Path::new(&work.folder), session);
     delivered_message_ids(&path).await.unwrap_or(cut_off)

@@ -155,6 +155,13 @@ pub enum StoreError {
         thread_id: ThreadId,
         why: &'static str,
     },
+    #[error("Thread {thread_id} cannot move to another provider while {why}")]
+    HandoffRefused {
+        thread_id: ThreadId,
+        why: &'static str,
+    },
+    #[error("Thread {0} already runs on that provider")]
+    AlreadyOnProvider(ThreadId),
     #[error(
         "message {message_id} cannot go from {} to {}",
         messages::status_name(.from),
@@ -207,7 +214,9 @@ impl StoreError {
             | StoreError::ContinuationNotAtItsStop(_)
             | StoreError::TurnAlreadyRunning { .. }
             | StoreError::TurnNotRunning { .. }
-            | StoreError::ArchiveRefused { .. } => Some(Refusal::Conflict),
+            | StoreError::ArchiveRefused { .. }
+            | StoreError::HandoffRefused { .. }
+            | StoreError::AlreadyOnProvider(_) => Some(Refusal::Conflict),
             StoreError::UnreadableEvent { .. } | StoreError::Sqlite(_) => None,
         }
     }

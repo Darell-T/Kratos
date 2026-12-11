@@ -9,11 +9,12 @@ const MESSAGE_NAMESPACE: Uuid = Uuid::from_u128(0x6b72_6174_6f73_4d73_6749_6400_
 
 const SESSION_NAMESPACE: Uuid = Uuid::from_u128(0x6b72_6174_6f73_5365_7373_696f_6e00_0001);
 
-pub(super) fn first_session(thread_id: &ThreadId) -> SessionId {
-    SessionId::from(Uuid::new_v5(
-        &SESSION_NAMESPACE,
-        thread_id.as_str().as_bytes(),
-    ))
+pub(super) fn new_session(thread_id: &ThreadId, ended_sessions: u32) -> SessionId {
+    let name = match ended_sessions {
+        0 => thread_id.as_str().to_owned(),
+        ended => format!("{}#{ended}", thread_id.as_str()),
+    };
+    SessionId::from(Uuid::new_v5(&SESSION_NAMESPACE, name.as_bytes()))
 }
 
 pub fn native_id(message_id: &MessageId) -> Uuid {

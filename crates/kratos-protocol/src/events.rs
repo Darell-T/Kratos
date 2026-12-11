@@ -101,6 +101,8 @@ pub enum ThreadEventBody {
         provider: Provider,
         plan: Option<String>,
     },
+    #[serde(rename = "thread.handedOff")]
+    HandedOff { from: Provider, to: Provider },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

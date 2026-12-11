@@ -16,6 +16,7 @@ pub const THREAD_RESUME: &str = "/api/threads/{id}/resume";
 pub const THREAD_SETTINGS: &str = "/api/threads/{id}/settings";
 pub const THREAD_SKILLS: &str = "/api/threads/{id}/skills";
 pub const THREAD_ARCHIVE: &str = "/api/threads/{id}/archive";
+pub const THREAD_HANDOFF: &str = "/api/threads/{id}/handoff";
 pub const THREAD_DIFF: &str = "/api/threads/{id}/diff";
 pub const THREAD_COMMIT: &str = "/api/threads/{id}/commit";
 pub const THREAD_PULL_REQUEST: &str = "/api/threads/{id}/pull-request";
@@ -81,6 +82,10 @@ pub fn thread_pull_request(id: &ThreadId) -> String {
 
 pub fn thread_archive(id: &ThreadId) -> String {
     fill(THREAD_ARCHIVE, &[id.as_str()])
+}
+
+pub fn thread_handoff(id: &ThreadId) -> String {
+    fill(THREAD_HANDOFF, &[id.as_str()])
 }
 
 pub fn message(thread_id: &ThreadId, message_id: &MessageId) -> String {
@@ -180,6 +185,7 @@ mod tests {
             (THREAD_RESUME, thread_resume(&thread_id)),
             (THREAD_SETTINGS, thread_settings(&thread_id)),
             (THREAD_SKILLS, thread_skills(&thread_id)),
+            (THREAD_HANDOFF, thread_handoff(&thread_id)),
             (MESSAGE, message(&thread_id, &message_id)),
             (MESSAGE_STEER, message_steer(&thread_id, &message_id)),
             (MESSAGE_RETRY, message_retry(&thread_id, &message_id)),

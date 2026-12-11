@@ -166,7 +166,7 @@ impl Record {
                 thread_id.as_str(),
                 input_text(input)
             )),
-            MessageOrigin::Continuation { .. } => {}
+            MessageOrigin::Continuation { .. } | MessageOrigin::Handoff { .. } => {}
         }
     }
 

@@ -111,7 +111,10 @@ impl Actor {
                     .is_some_and(super::threads::ThreadState::holds_background_work);
                 let _ = reply.send(Ok(runs));
             }
-            Command::Close { thread_id, reply } => self.close_archived(&thread_id, reply),
+            Command::Close { thread_id, reply } => {
+                self.close_archived(&thread_id, reply);
+                self.threads.remove(&thread_id);
+            }
             Command::Shutdown { reply } => drop(reply.send(())),
         }
     }

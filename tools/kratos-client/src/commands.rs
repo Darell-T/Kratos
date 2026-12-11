@@ -30,6 +30,7 @@ usage: kratos-client [--url <url>] [--normalize] <command>
   stop <thread-id>
   resume <thread-id>
   archive <thread-id> [--files keep|discard]
+  handoff <thread-id> <provider> [--model <model>]
   diff <thread-id>
   commit <thread-id> <message>
   pull-request <thread-id> <title> [--body <text>]
@@ -55,6 +56,8 @@ branch named after the title, and --worktree <path> uses that existing worktree 
 archive removes a worktree Kratos made once none of its threads is left. With --files discard it
 also deletes the changed, untracked, and ignored files a removal would lose; it keeps them by
 default.
+handoff moves a thread to the other provider. The new agent starts from a short message Kratos
+writes from the thread's record, and --model picks its model; without it the provider's default runs.
 The engine is --url, else $KRATOS_URL, else http://127.0.0.1:4200. Requests carry the token the
 engine wrote to $KRATOS_HOME/client-token (default ~/.kratos/client-token), when there is one.
 --normalize replaces ids and times, so two engines' output compares with a plain diff.
@@ -100,7 +103,7 @@ struct Command {
 }
 
 #[rustfmt::skip]
-const COMMANDS: [Command; 32] = [
+const COMMANDS: [Command; 33] = [
     Command { name: "health", positional: 0, options: &[], run: health },
     Command { name: "workspaces", positional: 0, options: &[], run: workspaces },
     Command { name: "create-workspace", positional: 2, options: &[], run: create_workspace },
@@ -121,6 +124,7 @@ const COMMANDS: [Command; 32] = [
     Command { name: "stop", positional: 1, options: &[], run: stop },
     Command { name: "resume", positional: 1, options: &[], run: resume },
     Command { name: "archive", positional: 1, options: &["--files"], run: archive },
+    Command { name: "handoff", positional: 2, options: &["--model"], run: handoff },
     Command { name: "diff", positional: 1, options: &[], run: diff },
     Command { name: "commit", positional: 2, options: &[], run: commit },
     Command { name: "pull-request", positional: 2, options: &["--body"], run: pull_request },
@@ -384,6 +388,14 @@ fn archive(session: &mut Session, args: &Args) -> Result<(), Failure> {
     let files = args.option("--files").unwrap_or("keep");
     let body = json!({ "files": files });
     session.post(&routes::thread_archive(&thread_id(args)), &body)
+}
+
+fn handoff(session: &mut Session, args: &Args) -> Result<(), Failure> {
+    let mut body = json!({ "provider": args.positional[1] });
+    if let Some(model) = args.option("--model") {
+        body["model"] = json!(model);
+    }
+    session.post(&routes::thread_handoff(&thread_id(args)), &body)
 }
 
 fn diff(session: &mut Session, args: &Args) -> Result<(), Failure> {
