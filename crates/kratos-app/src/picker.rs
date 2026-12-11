@@ -5,9 +5,9 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase,
-    Div, ElementId, Entity, EventEmitter, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
+    Div, ElementId, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, Keystroke,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
 };
 use gpui_base::{
     Textarea,
@@ -19,22 +19,18 @@ use crate::{
     effort::{self, Colors, Effort, METER_HEIGHT, Meter, Thumb},
     menu, motion,
     provider::{Model, Provider},
-    theme, ui,
-    usage::{self, Subscription},
+    theme, ui, usage,
 };
 use roll::NameRoll;
 
-const WIDTH: f32 = 348.;
-const RAIL_TILE_SIZE: f32 = 30.;
-const RAIL_INSET: f32 = 7.;
-const ROW_HEIGHT: f32 = 32.;
-const MAX_VISIBLE_ROWS: f32 = 6.;
+const WIDTH: f32 = 372.;
+const TAB_SIZE: f32 = 30.;
+const TAB_GAP: f32 = 4.;
+const RAIL_INSET: f32 = 10.;
+const ROW_HEIGHT: f32 = 34.;
+const MAX_VISIBLE_ROWS: f32 = 5.;
 const SWITCH: Duration = Duration::from_millis(220);
 const SWITCH_RISE: f32 = 8.;
-const RAIL_PADDING: f32 = 4.;
-const RAIL_GAP: f32 = 4.;
-const RAIL_SEPARATOR: f32 = 5.;
-const MARKER_HEIGHT: f32 = 14.;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Choice {
@@ -325,26 +321,26 @@ impl ModelPicker {
             ModelTab::Subscription(provider) if !searching => provider,
             _ => self.current.0.subscription,
         };
-        let contents = div().flex().child(self.rail(searching, cx)).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(self.search_box())
-                .child(
-                    self.switched_in(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(self.model_list(searching, cx))
-                            .children(
-                                usage::subscription(active_provider).map(subscription_limits),
-                            ),
-                    ),
-                )
-                .child(self.effort_section(cx)),
-        );
+        let headline = (!searching)
+            .then(|| usage::subscription(active_provider).and_then(usage::headline))
+            .flatten();
+        let contents = div()
+            .m(px(-4.))
+            .flex()
+            .flex_col()
+            .child(self.search_box())
+            .child(self.rail(searching, cx))
+            .child(
+                self.switched_in(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children(headline.map(|line| div().px(px(14.)).pb(px(8.)).child(line)))
+                        .child(self.model_list(searching, cx)),
+                ),
+            )
+            .child(self.effort_section(cx))
+            .child(key_hints());
         menu::popover(
             "model-menu",
             Anchor::BottomRight,
@@ -378,31 +374,30 @@ impl ModelPicker {
             .into_any_element()
     }
 
-    fn rail_marker(&self, searching: bool) -> Option<AnyElement> {
+    fn tab_highlight(&self, searching: bool) -> Option<AnyElement> {
         let at = rail_slot(self.tab).filter(|_| !searching)?;
-        let marker = |top: f32| {
+        let highlight = |left: f32| {
             div()
                 .absolute()
-                .right(px(-1.))
-                .top(px(top))
-                .w(px(2.))
-                .h(px(MARKER_HEIGHT))
-                .rounded_full()
-                .bg(theme::text_soft())
+                .top(px(8.))
+                .left(px(left))
+                .size(px(TAB_SIZE))
+                .rounded(px(7.))
+                .bg(theme::hover())
         };
         Some(match self.switch.filter(|switch| switch.to == at) {
             Some(switch) => {
-                let (from, to) = (marker_top(switch.from), marker_top(switch.to));
-                marker(to)
+                let (from, to) = (tab_left(switch.from), tab_left(switch.to));
+                highlight(to)
                     .with_animation(
-                        ("rail-marker", switch.serial),
+                        ("tab-highlight", switch.serial),
                         motion::appear(SWITCH),
-                        move |marker, shown| marker.top(px(from + (to - from) * shown)),
+                        move |highlight, shown| highlight.left(px(from + (to - from) * shown)),
                     )
                     .into_any_element()
             }
-            None => marker(marker_top(at))
-                .debug_selector(|| "rail-marker".to_owned())
+            None => highlight(tab_left(at))
+                .debug_selector(|| "tab-highlight".to_owned())
                 .into_any_element(),
         })
     }
@@ -410,63 +405,54 @@ impl ModelPicker {
     fn rail(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let favorites_active = !searching && self.tab == ModelTab::Favorites;
         let star = if favorites_active {
-            Icon::STAR_FILLED.render(14., theme::text())
+            Icon::STAR_FILLED.render(15., theme::text())
         } else {
-            Icon::STAR.render(14., theme::text_soft())
+            Icon::STAR.render(15., theme::text_soft())
         };
         div()
             .relative()
-            .flex_none()
-            .w(px(RAIL_TILE_SIZE + RAIL_INSET * 2.))
             .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(RAIL_GAP))
-            .py(px(RAIL_PADDING))
-            .border_r_1()
-            .border_color(theme::divider())
+            .gap(px(TAB_GAP))
+            .px(px(RAIL_INSET))
+            .pt(px(8.))
+            .pb(px(6.))
+            .when(searching, |rail| rail.opacity(0.5))
+            .children(self.tab_highlight(searching))
             .child(
-                rail_button("favorites", favorites_active)
-                    .debug_selector(|| "rail-tile-0".to_owned())
+                tab_button("favorites", favorites_active)
+                    .debug_selector(|| "tab-0".to_owned())
                     .on_click(cx.listener(|picker, _, window, cx| {
                         picker.show_tab(ModelTab::Favorites, window, cx);
                     }))
                     .child(star),
             )
-            .child(
-                div()
-                    .w(px(16.))
-                    .h(px(1.))
-                    .my(px((RAIL_SEPARATOR - 1.) / 2.))
-                    .bg(theme::divider()),
-            )
             .children(rail_providers().map(|provider| {
                 let active = !searching && self.tab == ModelTab::Subscription(provider);
-                rail_button(("subscription", provider as usize), active)
+                tab_button(("subscription", provider as usize), active)
                     .debug_selector(move || {
                         let slot = rail_slot(ModelTab::Subscription(provider)).unwrap_or_default();
-                        format!("rail-tile-{slot}")
+                        format!("tab-{slot}")
                     })
                     .on_click(cx.listener(move |picker, _, window, cx| {
                         picker.show_tab(ModelTab::Subscription(provider), window, cx);
                     }))
                     .child(provider.mark().render(15., provider.tint()))
             }))
-            .children(self.rail_marker(searching))
     }
 
     fn search_box(&self) -> impl IntoElement + use<> {
         div()
-            .h(px(34.))
-            .mx(px(4.))
-            .px(px(6.))
+            .h(px(42.))
+            .px(px(12.))
             .flex()
             .items_center()
             .gap(px(8.))
             .border_b_1()
             .border_color(theme::divider())
-            .child(Icon::SEARCH.render(13., theme::text_faint()))
+            .text_size(px(13.5))
+            .child(Icon::SEARCH.render(14., theme::text_muted()))
             .child(div().flex_1().min_w_0().child(Textarea::new(&self.search)))
+            .child(key_chip("Esc"))
     }
 
     fn model_list(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -479,9 +465,10 @@ impl ModelPicker {
         };
         div()
             .id("models")
-            .max_h(px(ROW_HEIGHT * MAX_VISIBLE_ROWS + 8.))
+            .max_h(px(ROW_HEIGHT * MAX_VISIBLE_ROWS + 6.))
             .overflow_y_scroll()
-            .p(px(4.))
+            .px(px(6.))
+            .pb(px(6.))
             .flex()
             .flex_col()
             .when(models.is_empty(), |list| {
@@ -530,8 +517,18 @@ impl ModelPicker {
             .on_click(cx.listener(move |picker, _, _, cx| {
                 picker.select(Choice::Model(model), cx);
             }))
+            .text_size(px(13.))
             .child(model.maker.mark().render(14., model.maker.tint()))
-            .child(div().min_w_0().truncate().child(model.name))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
+                    .child(model.name),
+            )
+            .when(selected, |row| {
+                row.child(Icon::CHECK.render(13., theme::text()))
+            })
             .when(show_subscription, |row| {
                 row.child(
                     div()
@@ -567,9 +564,6 @@ impl ModelPicker {
                         Icon::STAR.render(12., theme::text_muted())
                     }),
             )
-            .child(div().size(px(13.)).flex_none().when(selected, |slot| {
-                slot.child(Icon::CHECK.render(13., theme::text_soft()))
-            }))
             .into_any_element()
     }
 
@@ -617,11 +611,11 @@ impl ModelPicker {
             },
         )
         .size_full();
+        let model = self.current.0;
         div()
-            .mx(px(4.))
-            .px(px(6.))
-            .pt(px(10.))
-            .pb(px(6.))
+            .px(px(14.))
+            .pt(px(12.))
+            .pb(px(10.))
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -630,8 +624,17 @@ impl ModelPicker {
             .child(
                 div()
                     .flex()
-                    .justify_between()
-                    .text_size(px(11.5))
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(12.5))
+                    .child(model.maker.mark().render(13., model.maker.tint()))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::text())
+                            .child(model.name),
+                    )
+                    .child(div().flex_1())
                     .child(div().text_color(theme::text_muted()).child("Effort"))
                     .child(div().text_color(theme::text()).child(self.name.render())),
             )
@@ -651,26 +654,64 @@ impl ModelPicker {
     }
 }
 
-fn rail_button(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+fn tab_button(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
     div()
         .id(id)
         .relative()
-        .size(px(RAIL_TILE_SIZE))
+        .size(px(TAB_SIZE))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(7.))
         .cursor_pointer()
-        .map(|button| {
-            if active {
-                button.bg(theme::hover())
-            } else {
-                button
-                    .opacity(0.55)
-                    .hover(|style| style.opacity(1.).bg(theme::on_glass()))
-            }
+        .when(!active, |button| {
+            button
+                .opacity(0.55)
+                .hover(|style| style.opacity(1.).bg(theme::on_glass()))
         })
+}
+
+fn key_chip(keys: &'static str) -> Div {
+    div()
+        .px(px(5.))
+        .h(px(18.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(theme::ink(0.08))
+        .bg(theme::ink(0.03))
+        .font_family(theme::MONO_FONT)
+        .text_size(px(10.))
+        .text_color(theme::text_muted())
+        .child(keys)
+}
+
+fn key_hints() -> impl IntoElement {
+    let hint = |keys, label| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .mr(px(6.))
+            .child(key_chip(keys))
+            .child(label)
+    };
+    div()
+        .flex()
+        .items_center()
+        .px(px(14.))
+        .py(px(8.))
+        .border_t_1()
+        .border_color(theme::divider())
+        .text_size(px(11.))
+        .text_color(theme::text_faint())
+        .child(hint("↑↓", "model"))
+        .child(hint("←→", "effort"))
+        .child(hint("Tab", "subscription"))
+        .child(hint("↵", "pick"))
 }
 
 fn rail_providers() -> impl Iterator<Item = Provider> {
@@ -688,44 +729,8 @@ fn rail_slot(tab: ModelTab) -> Option<usize> {
     }
 }
 
-fn marker_top(slot: usize) -> f32 {
-    let tile_top = match slot {
-        0 => RAIL_PADDING,
-        _ => {
-            RAIL_PADDING
-                + RAIL_TILE_SIZE
-                + RAIL_SEPARATOR
-                + RAIL_GAP * 2.
-                + (slot - 1) as f32 * (RAIL_TILE_SIZE + RAIL_GAP)
-        }
-    };
-    tile_top + (RAIL_TILE_SIZE - MARKER_HEIGHT) / 2.
-}
-
-fn subscription_limits(subscription: &Subscription) -> impl IntoElement {
-    div()
-        .mx(px(4.))
-        .px(px(6.))
-        .pt(px(9.))
-        .pb(px(8.))
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .border_t_1()
-        .border_color(theme::divider())
-        .child(
-            div()
-                .flex()
-                .gap(px(6.))
-                .text_color(theme::text())
-                .child(subscription.provider.name())
-                .child(
-                    div()
-                        .text_color(theme::text_muted())
-                        .child(subscription.plan),
-                ),
-        )
-        .children(subscription.limits.iter().map(usage::limit_line))
+fn tab_left(slot: usize) -> f32 {
+    RAIL_INSET + slot as f32 * (TAB_SIZE + TAB_GAP)
 }
 
 fn matches_query(model: &Model, query: &str) -> bool {
@@ -743,7 +748,7 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn the_rail_marker_sits_beside_each_tile(cx: &mut TestAppContext) {
+    fn the_highlight_sits_behind_each_tab(cx: &mut TestAppContext) {
         cx.update(gpui_base::init);
         let (picker, cx) = cx.add_window_view(ModelPicker::new);
         picker.update_in(cx, |picker, window, cx| picker.toggle(window, cx));
@@ -756,37 +761,39 @@ mod tests {
             });
             cx.run_until_parked();
             let tile = cx
-                .debug_bounds(format!("rail-tile-{slot}").leak())
-                .expect("the tile is drawn");
-            let marker = cx.debug_bounds("rail-marker").expect("the marker is drawn");
+                .debug_bounds(format!("tab-{slot}").leak())
+                .expect("the tab is drawn");
+            let highlight = cx
+                .debug_bounds("tab-highlight")
+                .expect("the highlight is drawn");
             assert_eq!(
-                marker.center().y,
-                tile.center().y,
-                "the marker is level with tile {slot}"
+                highlight.center(),
+                tile.center(),
+                "the highlight is behind tab {slot}"
             );
         }
     }
 
     #[test]
-    fn tabs_take_their_place_on_the_rail_in_order() {
+    fn tabs_take_their_place_in_the_row_in_order() {
         assert_eq!(rail_slot(ModelTab::Favorites), Some(0));
-        let first = rail_providers().next().expect("a subscription has a tile");
+        let first = rail_providers().next().expect("a subscription has a tab");
         assert_eq!(rail_slot(ModelTab::Subscription(first)), Some(1));
-        assert!(marker_top(2) > marker_top(1) && marker_top(1) > marker_top(0));
+        assert!(tab_left(2) > tab_left(1) && tab_left(1) > tab_left(0));
     }
 
     #[gpui::test]
-    fn a_pick_slides_the_marker_and_opening_the_menu_does_not(cx: &mut TestAppContext) {
+    fn a_pick_slides_the_highlight_and_opening_the_menu_does_not(cx: &mut TestAppContext) {
         cx.update(gpui_base::init);
         let (picker, cx) = cx.add_window_view(ModelPicker::new);
-        let last = rail_providers().last().expect("a subscription has a tile");
+        let last = rail_providers().last().expect("a subscription has a tab");
         picker.update_in(cx, |picker, window, cx| {
             picker.toggle(window, cx);
             picker.show_tab(ModelTab::Subscription(last), window, cx);
         });
         let switch = picker
             .read_with(cx, |picker, _| picker.switch)
-            .expect("the pick slid the marker");
+            .expect("the pick slid the highlight");
         assert_eq!(Some(switch.to), rail_slot(ModelTab::Subscription(last)));
         picker.update_in(cx, |picker, window, cx| {
             picker.toggle(window, cx);

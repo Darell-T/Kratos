@@ -291,6 +291,50 @@ fn subscription_row(entry: &Subscription) -> impl IntoElement {
         )
 }
 
+pub(crate) fn headline(subscription: &Subscription) -> Option<impl IntoElement> {
+    let limit = subscription.limits.first()?;
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(11.5))
+            .text_color(theme::text_muted())
+            .child(format!(
+                "{} {}",
+                subscription.provider.name(),
+                subscription.plan
+            ))
+            .child(
+                div()
+                    .w(px(96.))
+                    .flex_none()
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(theme::on_glass())
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(limit.used))
+                            .rounded_full()
+                            .bg(usage_color(limit.used)),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(11.))
+                    .text_color(theme::text_soft())
+                    .child(format!("{:.0}%", limit.used * 100.)),
+            )
+            .child(div().min_w_0().truncate().child(format!(
+                "of {} · resets in {}",
+                limit.period.label().to_lowercase(),
+                limit.resets_in
+            ))),
+    )
+}
+
 pub(crate) fn limit_line(limit: &Limit) -> impl IntoElement {
     div()
         .flex()

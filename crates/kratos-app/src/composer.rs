@@ -24,19 +24,19 @@ use crate::{
     ui::{WindowAction, icon_button},
 };
 
-pub(crate) const ROWS: (usize, usize) = (2, 8);
+pub(crate) const ROWS: (usize, usize) = (1, 8);
 pub(crate) const REPLY_ROWS: (usize, usize) = (1, 6);
 pub(crate) const SAMPLE_CONTEXT_USED: f32 = 0.34;
 const REPLY_HEIGHT: f32 = 46.;
 const REPLY_BUTTON: f32 = 32.;
 const CORNER_RADIUS: f32 = 22.;
-const TRAY_HEIGHT: f32 = 44.;
-const CARD_PADDING: f32 = 16.;
+const TRAY_HEIGHT: f32 = 38.;
+const CARD_PADDING: f32 = 13.;
 const MESSAGE_FONT_SIZE: f32 = 15.;
 const LINE_HEIGHT: f32 = 22.;
 const BACKDROP_DIM_BLUR: f32 = 120.;
-const CONTROL_SIZE: f32 = 34.;
-const CONTROL_GAP: f32 = 12.;
+const CONTROL_SIZE: f32 = 32.;
+const CONTROL_GAP: f32 = 8.;
 const STOP_SQUARE_SIZE: f32 = 12.;
 const STOP_CORNER_RADIUS: f32 = 3.;
 
@@ -153,8 +153,8 @@ fn composer_body(message: &Entity<TextareaState>, controls: ComposerControls) ->
         .flex()
         .flex_col()
         .gap(px(CONTROL_GAP))
-        .pt(px(CARD_PADDING + 2.))
-        .pb(px(10.))
+        .pt(px(CARD_PADDING + 1.))
+        .pb(px(8.))
         .pl(px(CARD_PADDING + 4.))
         .pr(px(10.))
         .when(!controls.attachments.is_empty(), |body| {
@@ -168,7 +168,7 @@ fn composer_body(message: &Entity<TextareaState>, controls: ComposerControls) ->
         })
         .child(
             div()
-                .min_h(px(ROWS.0 as f32 * LINE_HEIGHT))
+                .min_h(px(LINE_HEIGHT))
                 .pr(px(10.))
                 .text_size(px(MESSAGE_FONT_SIZE))
                 .line_height(px(LINE_HEIGHT))
