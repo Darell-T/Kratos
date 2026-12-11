@@ -3,11 +3,11 @@ mod reasoning;
 use std::cell::RefCell;
 
 use gpui::{
-    Bounds, Hsla, IntoElement, Pixels, Rgba, Styled, Window, canvas, point, px, quad, size,
+    Bounds, Hsla, IntoElement, Pixels, Styled, Window, canvas, point, px, quad, size,
     transparent_black,
 };
 
-use crate::motion;
+use crate::{motion, theme};
 use reasoning::{Clock, Dot, Reasoning};
 
 const FAINTEST_DOT: f32 = 0.01;
@@ -22,10 +22,10 @@ thread_local! {
     static PAINTER: RefCell<Option<Painter>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn reasoning_orb(color: Rgba, side: f32) -> impl IntoElement {
+pub(crate) fn reasoning_orb(side: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |bounds, (), window, _| paint(color.into(), bounds, window),
+        move |bounds, (), window, _| paint(theme::text().into(), bounds, window),
     )
     .size(px(side))
     .flex_none()

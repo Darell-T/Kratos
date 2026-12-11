@@ -230,7 +230,7 @@ fn ease(x: f64) -> f64 {
 mod tests {
     use super::*;
 
-    const SIDE: f32 = 18.;
+    const SIDE: f32 = 20.;
 
     fn frame_at(orb: &mut Reasoning, time_ms: f64) -> Vec<Dot> {
         let mut dots = Vec::new();
@@ -243,7 +243,7 @@ mod tests {
         let mut orb = Reasoning::new(SIDE);
         let first = frame_at(&mut orb, 0.);
         let later = frame_at(&mut orb, 500.);
-        assert_eq!(first.len(), 72);
+        assert_eq!(first.len(), 80);
         assert_ne!(first, later);
         let inside = 0.0..=SIDE;
         assert!(
