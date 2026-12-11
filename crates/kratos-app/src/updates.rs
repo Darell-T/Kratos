@@ -1,6 +1,6 @@
 mod check;
 
-use std::{collections::VecDeque, f32::consts::PI};
+use std::{collections::VecDeque, f32::consts::PI, time::Duration};
 
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
@@ -18,8 +18,10 @@ use crate::{
     motion::Presence,
     theme,
     ui::icon_button,
+    working::shimmer,
 };
 
+const DONE_LINGER: Duration = Duration::from_millis(2400);
 const HEADER_HEIGHT: f32 = 38.;
 const ROW_HEIGHT: f32 = 60.;
 const CLOSED_WIDTH: f32 = 344.;
@@ -49,6 +51,12 @@ struct UpdateEntry {
     status: InstallStatus,
 }
 
+enum Dismissal {
+    Shown,
+    Leaving { _timer: Task<()> },
+    Dismissed,
+}
+
 #[derive(Clone, Copy)]
 enum ButtonEmphasis {
     Secondary,
@@ -58,7 +66,7 @@ enum ButtonEmphasis {
 pub(crate) struct UpdateBanner {
     entries: Vec<UpdateEntry>,
     expand_transition: Presence,
-    dismissed: bool,
+    dismissal: Dismissal,
     _check_task: Option<Task<()>>,
     pending_installs: VecDeque<AgentCli>,
     install_task: Option<Task<()>>,
@@ -86,7 +94,7 @@ impl UpdateBanner {
         Self {
             entries: Vec::new(),
             expand_transition: Presence::new(false),
-            dismissed: false,
+            dismissal: Dismissal::Shown,
             _check_task: Some(check_task),
             pending_installs: VecDeque::new(),
             install_task: None,
@@ -136,9 +144,7 @@ impl UpdateBanner {
                     .ok()
                     .flatten();
                 let Some(agent) = next else {
-                    banner
-                        .update(cx, |banner, _| banner.install_task = None)
-                        .ok();
+                    banner.update(cx, |banner, cx| banner.finish_queue(cx)).ok();
                     return;
                 };
                 let result = cx.background_spawn(async move { installer(agent) }).await;
@@ -146,7 +152,11 @@ impl UpdateBanner {
                     Ok(()) => InstallStatus::Installed,
                     Err(error) => InstallStatus::Failed(error.to_string().into()),
                 };
+                let failed = matches!(status, InstallStatus::Failed(_));
                 let updated = banner.update(cx, |banner, cx| {
+                    if failed {
+                        banner.expand_transition.set_visible(true);
+                    }
                     if let Some(entry) =
                         banner.entries.iter_mut().find(|entry| entry.agent == agent)
                     {
@@ -159,6 +169,46 @@ impl UpdateBanner {
                 }
             }
         }));
+    }
+
+    fn finish_queue(&mut self, cx: &mut Context<Self>) {
+        self.install_task = None;
+        if self.remaining_count() > 0 {
+            return;
+        }
+        self.dismissal = Dismissal::Leaving {
+            _timer: cx.spawn(async move |banner, cx| {
+                cx.background_executor().timer(DONE_LINGER).await;
+                banner
+                    .update(cx, |banner, cx| {
+                        banner.dismissal = Dismissal::Dismissed;
+                        cx.notify();
+                    })
+                    .ok();
+            }),
+        };
+    }
+
+    fn title(&self) -> String {
+        if let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.status == InstallStatus::Installing)
+        {
+            return format!("Updating {}…", entry.agent.name());
+        }
+        let failed = self
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry.status, InstallStatus::Failed(_)))
+            .count();
+        match (failed, self.remaining_count()) {
+            (0, 0) => "Agents up to date".to_owned(),
+            (0, 1) => "1 agent update".to_owned(),
+            (0, count) => format!("{count} agent updates"),
+            (1, _) => "1 update failed".to_owned(),
+            (failed, _) => format!("{failed} updates failed"),
+        }
     }
 
     fn ready_agents(&self) -> Vec<AgentCli> {
@@ -181,11 +231,7 @@ impl UpdateBanner {
 
     fn render_header(&self, expand_progress: f32, cx: &mut Context<Self>) -> Div {
         let count = self.remaining_count();
-        let title = if count == 1 {
-            "1 agent update".to_owned()
-        } else {
-            format!("{count} agent updates")
-        };
+        let title = self.title();
         let has_ready = self.entries.iter().any(|entry| entry.status.is_ready());
         let badges = self.remaining_entries().enumerate().map(|(index, entry)| {
             let provider = entry.agent.provider();
@@ -224,6 +270,9 @@ impl UpdateBanner {
                     .flex()
                     .children(badges),
             )
+            .when(count == 0, |header| {
+                header.child(Icon::CHECK.render(13., theme::green()))
+            })
             .child(
                 div()
                     .flex_1()
@@ -251,7 +300,7 @@ impl UpdateBanner {
             .child(
                 icon_button("updates-dismiss", 24., 6.)
                     .on_click(cx.listener(|banner, _, _, cx| {
-                        banner.dismissed = true;
+                        banner.dismissal = Dismissal::Dismissed;
                         cx.notify();
                     }))
                     .child(Icon::X.render(11., theme::text_muted())),
@@ -261,7 +310,7 @@ impl UpdateBanner {
 
 impl Render for UpdateBanner {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.dismissed || self.remaining_count() == 0 {
+        if matches!(self.dismissal, Dismissal::Dismissed) || self.entries.is_empty() {
             return div();
         }
         let expand_progress = self.expand_transition.progress(window);
@@ -349,7 +398,10 @@ fn render_row(index: usize, entry: &UpdateEntry, cx: &mut Context<UpdateBanner>)
                         .text_size(px(11.5))
                         .text_color(detail_color)
                         .truncate()
-                        .child(detail),
+                        .map(|line| match entry.status {
+                            InstallStatus::Installing => line.child(shimmer(detail, detail_color)),
+                            _ => line.child(detail),
+                        }),
                 ),
         )
         .children(button_label.map(|label| {
@@ -411,7 +463,7 @@ mod tests {
         UpdateBanner {
             entries,
             expand_transition: Presence::new(false),
-            dismissed: false,
+            dismissal: Dismissal::Shown,
             _check_task: None,
             pending_installs: VecDeque::new(),
             install_task: None,
@@ -439,6 +491,77 @@ mod tests {
             sample_entry(AgentCli::Codex, InstallStatus::Available),
         ]);
         assert_eq!(banner.remaining_count(), 1);
+    }
+
+    #[test]
+    fn the_title_follows_install_progress() {
+        let title = |statuses: Vec<InstallStatus>| {
+            let agents = [AgentCli::ClaudeCode, AgentCli::Codex, AgentCli::Grok];
+            test_banner(
+                agents
+                    .into_iter()
+                    .zip(statuses)
+                    .map(|(agent, status)| sample_entry(agent, status))
+                    .collect(),
+            )
+            .title()
+        };
+        assert_eq!(
+            title(vec![InstallStatus::Available, InstallStatus::Available]),
+            "2 agent updates"
+        );
+        assert_eq!(
+            title(vec![InstallStatus::Installed, InstallStatus::Installing]),
+            format!("Updating {}…", AgentCli::Codex.name())
+        );
+        assert_eq!(
+            title(vec![
+                InstallStatus::Installed,
+                InstallStatus::Failed("network".into())
+            ]),
+            "1 update failed"
+        );
+        assert_eq!(
+            title(vec![InstallStatus::Installed, InstallStatus::Installed]),
+            "Agents up to date"
+        );
+    }
+
+    #[gpui::test]
+    fn a_failed_install_opens_the_list(cx: &mut TestAppContext) {
+        let banner = cx.new(|_| UpdateBanner {
+            installer: |_| Err(CommandError::Failed("network".to_owned())),
+            ..test_banner(vec![sample_entry(
+                AgentCli::ClaudeCode,
+                InstallStatus::Available,
+            )])
+        });
+        banner.update(cx, |banner, cx| banner.install_all(cx));
+        cx.run_until_parked();
+        banner.read_with(cx, |banner, _| {
+            assert!(matches!(banner.entries[0].status, InstallStatus::Failed(_)));
+            assert!(banner.expand_transition.is_visible());
+        });
+    }
+
+    #[gpui::test]
+    fn the_banner_leaves_once_every_agent_is_up_to_date(cx: &mut TestAppContext) {
+        let banner = cx.new(|_| {
+            test_banner(vec![sample_entry(
+                AgentCli::ClaudeCode,
+                InstallStatus::Available,
+            )])
+        });
+        banner.update(cx, |banner, cx| banner.install_all(cx));
+        cx.run_until_parked();
+        banner.read_with(cx, |banner, _| {
+            assert!(matches!(banner.dismissal, Dismissal::Leaving { .. }));
+        });
+        cx.executor().advance_clock(DONE_LINGER);
+        cx.run_until_parked();
+        banner.read_with(cx, |banner, _| {
+            assert!(matches!(banner.dismissal, Dismissal::Dismissed));
+        });
     }
 
     #[test]
