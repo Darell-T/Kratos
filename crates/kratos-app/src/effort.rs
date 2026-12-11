@@ -1,3 +1,5 @@
+mod math;
+
 use std::time::Instant;
 
 use gpui::{Bounds, Hsla, Pixels, Point, Rgba, Window, fill, point, px, rgb, size};
@@ -10,33 +12,14 @@ use crate::{
 pub(crate) const METER_HEIGHT: f32 = 28.;
 const DOT: f32 = 2.;
 const TRACK: f32 = 14.;
-const CELL: f32 = 1.4;
-const PAD: f32 = 16.;
+const EDGE: f32 = BLOCK_WIDTH / 2. + 1.5;
+const BLOCK_WIDTH: f32 = 9.;
+const BAR_WIDTH: f32 = 3.;
+const CARET_HEIGHT: f32 = 20.;
+const GRIP_CHANGE: f32 = 0.14;
 const ULTRA_GAP: f32 = 0.4;
 const GLIDE: f32 = 0.22;
 const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-const BACKING: u32 = 0x161614;
-
-const BRAIN: [&str; 16] = [
-    "......XXXXX.XXX.....",
-    "....XX....XX...XX...",
-    "...X..XXX..X.X...X..",
-    "..X..X.....X..XX..X.",
-    ".X...X..XXX.X....X.X",
-    ".X.XX..X.....X.XX..X",
-    "X.....X..XXX.X.....X",
-    "X.XXX.X.X...X..XXX.X",
-    "X....X..X.X...X...XX",
-    ".X.X...X..X.XX..XX.X",
-    ".X..XXX..X...X.X...X",
-    "..XX....X..XX..X..X.",
-    "....XXXXXXX..XX.XX..",
-    "............X.X.....",
-    "............X..X....",
-    "............XXXX....",
-];
-const BRAIN_COLUMNS: usize = 20;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Effort {
     Low,
@@ -111,58 +94,14 @@ fn span(levels: &[Effort]) -> f32 {
 }
 
 pub(crate) fn at_x(meter: Bounds<Pixels>, x: Pixels, levels: &[Effort]) -> f32 {
-    let run = f32::from(meter.size.width) - PAD * 2.;
+    let run = f32::from(meter.size.width) - EDGE * 2.;
     let span = span(levels);
-    ((f32::from(x - meter.origin.x) - PAD) / run * span).clamp(1., span)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Lobe {
-    Frontal,
-    Parietal,
-    Temporal,
-    Occipital,
-    Cerebellum,
-    Stem,
-}
-
-impl Lobe {
-    pub(crate) const ALL: [Self; 6] = [
-        Self::Frontal,
-        Self::Parietal,
-        Self::Temporal,
-        Self::Occipital,
-        Self::Cerebellum,
-        Self::Stem,
-    ];
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Frontal => "Frontal",
-            Self::Parietal => "Parietal",
-            Self::Temporal => "Temporal",
-            Self::Occipital => "Occipital",
-            Self::Cerebellum => "Cerebellum",
-            Self::Stem => "Stem",
-        }
-    }
-
-    fn of(column: usize, row: usize) -> Self {
-        match (column, row) {
-            (_, 13..) => Self::Stem,
-            (13.., 9..) => Self::Cerebellum,
-            (..=7, ..=9) => Self::Frontal,
-            (15.., _) => Self::Occipital,
-            (_, ..=4) => Self::Parietal,
-            _ => Self::Temporal,
-        }
-    }
+    ((f32::from(x - meter.origin.x) - EDGE) / run * (span - 1.) + 1.).clamp(1., span)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Colors {
     pub(crate) levels: [u32; 4],
-    pub(crate) lobes: [u32; 6],
     pub(crate) spark: u32,
 }
 
@@ -175,29 +114,21 @@ impl Default for Colors {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Slot {
     Level(usize),
-    Lobe(Lobe),
     Spark,
 }
 
 impl Slot {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::Level(0),
         Self::Level(1),
         Self::Level(2),
         Self::Level(3),
-        Self::Lobe(Lobe::Frontal),
-        Self::Lobe(Lobe::Parietal),
-        Self::Lobe(Lobe::Temporal),
-        Self::Lobe(Lobe::Occipital),
-        Self::Lobe(Lobe::Cerebellum),
-        Self::Lobe(Lobe::Stem),
         Self::Spark,
     ];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Level(level) => Effort::ALL[level].name(),
-            Self::Lobe(lobe) => lobe.name(),
             Self::Spark => "Sparks",
         }
     }
@@ -207,7 +138,6 @@ impl Colors {
     pub(crate) fn get(&self, slot: Slot) -> u32 {
         match slot {
             Slot::Level(level) => self.levels[level],
-            Slot::Lobe(lobe) => self.lobes[lobe as usize],
             Slot::Spark => self.spark,
         }
     }
@@ -215,7 +145,6 @@ impl Colors {
     pub(crate) fn set(&mut self, slot: Slot, color: u32) {
         match slot {
             Slot::Level(level) => self.levels[level] = color,
-            Slot::Lobe(lobe) => self.lobes[lobe as usize] = color,
             Slot::Spark => self.spark = color,
         }
     }
@@ -227,12 +156,9 @@ impl Colors {
             .map(|preset| preset.name)
     }
 
-    fn tone(&self, level: f32, lobe: Lobe) -> Rgba {
-        let level = level.clamp(0., 4.);
-        if level >= 3. {
-            return mix(self.levels[3], self.lobes[lobe as usize], level - 3.);
-        }
-        let low = level.floor() as usize;
+    fn tone(&self, level: f32) -> Rgba {
+        let level = level.clamp(0., 3.);
+        let low = (level.floor() as usize).min(2);
         mix(self.levels[low], self.levels[low + 1], level - low as f32)
     }
 }
@@ -242,14 +168,10 @@ pub(crate) struct Preset {
     pub(crate) colors: Colors,
 }
 
-const fn preset(name: &'static str, levels: [u32; 4], lobes: [u32; 6], spark: u32) -> Preset {
+const fn preset(name: &'static str, levels: [u32; 4], spark: u32) -> Preset {
     Preset {
         name,
-        colors: Colors {
-            levels,
-            lobes,
-            spark,
-        },
+        colors: Colors { levels, spark },
     }
 }
 
@@ -257,55 +179,42 @@ pub(crate) const PRESETS: [Preset; 9] = [
     preset(
         "Editor accents",
         [0x5C7A99, 0x56B6C2, 0x61AFEF, 0xC678DD],
-        [0xE06C75, 0x98C379, 0x56B6C2, 0x61AFEF, 0xC678DD, 0x5C6370],
         0xFFFFFF,
     ),
     preset(
         "Survey favorites",
         [0x6E87B0, 0x5FA8A8, 0x7FA4E8, 0xA68CE0],
-        [0x7FA4E8, 0x5FA8A8, 0x8FC79A, 0xA68CE0, 0xE08A9A, 0x8A93A6],
         0xFFFFFF,
     ),
     preset(
         "Pastel editor",
         [0x7F849C, 0x89B4FA, 0xB4BEFE, 0xCBA6F7],
-        [0xF38BA8, 0xA6E3A1, 0x94E2D5, 0x89B4FA, 0xCBA6F7, 0x7F849C],
         0xFFFFFF,
     ),
     preset(
         "Anatomy chart",
         [0x8A9DC0, 0x8FB09A, 0xC98B8B, 0xA88FBF],
-        [0xC98B8B, 0xBDB58C, 0x8FB09A, 0x8A9DC0, 0xA88FBF, 0x8F8B82],
         0xF4F1EA,
     ),
     preset(
         "Deep water",
         [0x7F8FA6, 0x6FA3A0, 0x8CC7C0, 0xB9D9E6],
-        [0x6C8CC0, 0xB7C9D6, 0x6FA3A0, 0x9AB7D9, 0x8E86C4, 0x7D8590],
         0xF2F7FA,
     ),
-    preset(
-        "Aurora",
-        [0x6F86A8, 0x6FA8A0, 0x8F9EDB, 0xB08FD8],
-        [0xD88FB8, 0x8FC0D8, 0x6FA8A0, 0x8F9EDB, 0xB08FD8, 0x8A8798],
-        0xFFFFFF,
-    ),
+    preset("Aurora", [0x6F86A8, 0x6FA8A0, 0x8F9EDB, 0xB08FD8], 0xFFFFFF),
     preset(
         "Phosphor green",
         [0x5E7D66, 0x6E9F78, 0x86C08F, 0xA8DDB0],
-        [0x7FD18B, 0xC2E3B0, 0x5BA48A, 0x6FBFAE, 0xA3D9A5, 0x6A7A6D],
         0xE9FFE9,
     ),
     preset(
         "Wine and blush",
         [0xA08F8C, 0xB89497, 0xD08A8E, 0xC66A78],
-        [0xC8605F, 0xE0B0A8, 0xD98C8C, 0xA0607A, 0x8C4F5E, 0x8E7E7C],
         0xFFEDEA,
     ),
     preset(
         "Ink and bone",
         [0x6E6A62, 0x8F8A80, 0xB5AFA3, 0xD3CDBF],
-        [0xE8E3D6, 0xA8A296, 0xC9C3B4, 0x8A8478, 0xD9D3C5, 0x6E6A62],
         0xFFFFFF,
     ),
 ];
@@ -342,12 +251,19 @@ fn inked(column: usize, row: usize, density: f32) -> bool {
     (f32::from(BAYER[row % 4][column % 4]) + 0.5) / 16. < density
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grip {
+    Resting,
+    Held(f32),
+    Landing,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Thumb {
     from: f32,
     to: f32,
     since: Instant,
-    pub(crate) held: Option<f32>,
+    grip: Grip,
 }
 
 impl Thumb {
@@ -356,21 +272,44 @@ impl Thumb {
             from: effort.stop(),
             to: effort.stop(),
             since: Instant::now(),
-            held: None,
+            grip: Grip::Resting,
         }
+    }
+
+    pub(crate) fn held(self) -> Option<f32> {
+        match self.grip {
+            Grip::Held(at) => Some(at),
+            Grip::Resting | Grip::Landing => None,
+        }
+    }
+
+    pub(crate) fn hold(&mut self, at: f32) {
+        if self.held().is_none() {
+            self.since = Instant::now();
+        }
+        self.grip = Grip::Held(at);
     }
 
     fn at(self, now: Instant) -> f32 {
-        if let Some(at) = self.held {
+        if let Some(at) = self.held() {
             return at;
         }
         let done = (now.duration_since(self.since).as_secs_f32() / GLIDE).min(1.);
-        let eased = 1. - (1. - done).powi(3);
-        self.from + (self.to - self.from) * eased
+        self.from + (self.to - self.from) * ease_out(done)
+    }
+
+    fn width(self, now: Instant) -> f32 {
+        let done = ease_out((now.duration_since(self.since).as_secs_f32() / GRIP_CHANGE).min(1.));
+        match self.grip {
+            Grip::Resting => BLOCK_WIDTH,
+            Grip::Held(_) => BLOCK_WIDTH + (BAR_WIDTH - BLOCK_WIDTH) * done,
+            Grip::Landing => BAR_WIDTH + (BLOCK_WIDTH - BAR_WIDTH) * done,
+        }
     }
 
     pub(crate) fn glide_to(&mut self, effort: Effort) {
-        if self.held.is_none() && self.to == effort.stop() {
+        let held = self.held().is_some();
+        if !held && self.to == effort.stop() {
             return;
         }
         let now = Instant::now();
@@ -378,9 +317,13 @@ impl Thumb {
             from: self.at(now),
             to: effort.stop(),
             since: now,
-            held: None,
+            grip: if held { Grip::Landing } else { Grip::Resting },
         };
     }
+}
+
+fn ease_out(done: f32) -> f32 {
+    1. - (1. - done).powi(3)
 }
 
 #[derive(Clone, Copy)]
@@ -410,11 +353,13 @@ impl Stage {
 }
 
 pub(crate) fn paint_meter(bounds: Bounds<Pixels>, meter: &Meter, time: f32, window: &mut Window) {
-    let at = meter.thumb.at(Instant::now());
+    let now = Instant::now();
+    let at = meter.thumb.at(now);
     let stage = Stage::at(at);
     let left = f32::from(bounds.origin.x);
     let width = f32::from(bounds.size.width);
-    let x_of = |stop: f32| left + PAD + (width - PAD * 2.) * stop / span(meter.levels);
+    let span = span(meter.levels);
+    let x_of = |stop: f32| left + EDGE + (width - EDGE * 2.) * (stop - 1.) / (span - 1.);
     let track = Bounds::new(
         point(bounds.origin.x, bounds.center().y - px(TRACK / 2.)),
         size(bounds.size.width, px(TRACK)),
@@ -426,19 +371,20 @@ pub(crate) fn paint_meter(bounds: Bounds<Pixels>, meter: &Meter, time: f32, wind
             point(px(from), track.origin.y),
             size(track.right() - px(from), px(TRACK)),
         );
-        let tint = faded(rgb(meter.colors.levels[3]), 0.1);
+        let tint = faded(rgb(meter.colors.levels[3]), 0.05);
         window.paint_quad(fill(stretch, tint).corner_radii(px(5.)));
     }
     let thumb = x_of(at);
     let ink = Ink {
         colors: meter.colors,
         stage,
+        effort: nearest(meter.levels, at),
         time,
         full: x_of(Effort::Max.stop()) - left,
     };
     paint_fill(track, thumb, &ink, window);
     for stop in meter.levels.iter().map(|level| x_of(level.stop())) {
-        if stop > thumb + 18. {
+        if stop > thumb + BLOCK_WIDTH + 4. {
             let tick = Bounds::new(
                 point(px(stop), bounds.center().y - px(3.)),
                 size(px(1.), px(6.)),
@@ -446,12 +392,30 @@ pub(crate) fn paint_meter(bounds: Bounds<Pixels>, meter: &Meter, time: f32, wind
             window.paint_quad(fill(tick, theme::text_faint()));
         }
     }
-    paint_thumb(point(px(thumb), bounds.center().y), &ink, window);
+    paint_caret(
+        point(px(thumb), bounds.center().y),
+        meter.thumb.width(now),
+        window,
+    );
+}
+
+fn paint_caret(center: Point<Pixels>, width: f32, window: &mut Window) {
+    let caret = Bounds::new(
+        center - point(px(width / 2.), px(CARET_HEIGHT / 2.)),
+        size(px(width), px(CARET_HEIGHT)),
+    );
+    let outline = Bounds::new(
+        caret.origin - point(px(1.), px(1.)),
+        caret.size + size(px(2.), px(2.)),
+    );
+    window.paint_quad(fill(outline, gpui::black().opacity(0.4)).corner_radii(px(3.5)));
+    window.paint_quad(fill(caret, theme::text()).corner_radii(px(2.5)));
 }
 
 struct Ink {
     colors: Colors,
     stage: Stage,
+    effort: Effort,
     time: f32,
     full: f32,
 }
@@ -459,9 +423,7 @@ struct Ink {
 impl Ink {
     fn fill_dot(&self, x: f32, column: usize, row: usize, filled: f32) -> Rgba {
         let Stage { level, ultra, code } = self.stage;
-        let drift = self.time * (12. + 30. * ultra);
-        let band = ((x + drift) / 10.).floor().rem_euclid(6.) as usize;
-        let mut color = self.colors.tone(level, Lobe::ALL[band]);
+        let mut color = self.colors.tone(level);
         if noise(column, row, (self.time * 12.) as usize) < 0.06 * ultra {
             color = rgb(self.colors.spark);
         }
@@ -499,7 +461,10 @@ fn paint_fill(track: Bounds<Pixels>, thumb: f32, ink: &Ink, window: &mut Window)
     for column in 0..(filled.max(0.) / DOT) as usize {
         let x = column as f32 * DOT;
         let density = ink.density(x);
-        for row in (0..rows).filter(|&row| inked(column, row, density)) {
+        let kept = |&row: &usize| {
+            inked(column, row, density) && !math::etched(ink.effort, column, row, ink.time)
+        };
+        for row in (0..rows).filter(kept) {
             let at = origin + point(px(x), px(row as f32 * DOT));
             let color = ink.fill_dot(x, column, row, filled);
             window.paint_quad(fill(Bounds::new(at, size(px(DOT), px(DOT))), color));
@@ -507,86 +472,34 @@ fn paint_fill(track: Bounds<Pixels>, thumb: f32, ink: &Ink, window: &mut Window)
     }
 }
 
-fn paint_thumb(center: Point<Pixels>, ink: &Ink, window: &mut Window) {
-    let fan = if ink.stage.code > 0. { 3 } else { 1 };
-    let turn = (ink.time * 2.6) as usize % fan;
-    let spread = 6. * CELL * ink.stage.code;
-    let order = (0..fan).filter(|&each| each != turn).chain([turn]);
-    for each in order {
-        let at = center - point(px(spread * each as f32), px(0.));
-        let dim = if each == turn { 1. } else { 0.4 };
-        paint_brain(at, &ink.colors, ink.stage, ink.time, dim, window);
-    }
-}
-
-fn brain_dots(
-    colors: &Colors,
-    stage: Stage,
-    time: f32,
-) -> impl Iterator<Item = (usize, usize, Hsla)> + '_ {
-    let firing = (time * 9.) as usize;
-    let bright = 0.8 + 0.2 * stage.level / 4.;
-    BRAIN.iter().enumerate().flat_map(move |(row, line)| {
-        line.bytes()
-            .enumerate()
-            .filter(|&(_, cell)| cell == b'X')
-            .map(move |(column, _)| {
-                let shimmer =
-                    0.92 + 0.08 * (column as f32 * 0.6 + row as f32 * 0.4 - time * 3.).sin();
-                let color = if noise(column, row, firing) < 0.09 * stage.ultra {
-                    faded(rgb(colors.spark), 1.)
-                } else {
-                    faded(
-                        colors.tone(stage.level, Lobe::of(column, row)),
-                        bright * shimmer,
-                    )
-                };
-                (column, row, color)
-            })
-    })
-}
-
-fn paint_brain(
-    center: Point<Pixels>,
-    colors: &Colors,
-    stage: Stage,
-    time: f32,
-    dim: f32,
-    window: &mut Window,
-) {
-    let brain = size(
-        px(BRAIN_COLUMNS as f32 * CELL),
-        px(BRAIN.len() as f32 * CELL),
-    );
-    let origin = center - point(brain.width / 2., brain.height / 2.);
-    let tile = Bounds::new(origin - point(px(2.), px(2.)), brain + size(px(4.), px(4.)));
-    window.paint_quad(
-        fill(tile, rgb(BACKING))
-            .corner_radii(px(5.))
-            .border_widths(px(1.))
-            .border_color(theme::ink(0.18)),
-    );
-    for (column, row, color) in brain_dots(colors, stage, time) {
-        let at = origin + point(px(column as f32 * CELL), px(row as f32 * CELL));
-        let dot = Bounds::new(at, size(px(CELL), px(CELL)));
-        window.paint_quad(fill(dot, color.opacity(dim)));
-    }
-}
-
 pub(crate) fn paint_levels(bounds: Bounds<Pixels>, colors: &Colors, window: &mut Window) {
+    const GUTTER: f32 = 3.;
     let levels = &Effort::ALL[..5];
-    let step = bounds.size.width / levels.len() as f32;
-    for (index, level) in levels.iter().enumerate() {
-        let center = point(
-            bounds.origin.x + step * (index as f32 + 0.5),
-            bounds.center().y,
+    let step = f32::from(bounds.size.width) / levels.len() as f32;
+    for (index, &effort) in levels.iter().enumerate() {
+        let track = Bounds::new(
+            point(
+                bounds.origin.x + px(step * index as f32 + GUTTER),
+                bounds.center().y - px(TRACK / 2.),
+            ),
+            size(px(step - GUTTER * 2.), px(TRACK)),
         );
-        paint_brain(center, colors, Stage::at(level.stop()), 0., 1., window);
+        window.paint_quad(fill(track, theme::on_glass()).corner_radii(px(5.)));
+        let ink = Ink {
+            colors: *colors,
+            stage: Stage::at(effort.stop()),
+            effort,
+            time: 0.,
+            full: (step - GUTTER * 2.) * levels.len() as f32 / (index + 1) as f32,
+        };
+        paint_fill(track, f32::from(track.right()), &ink, window);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     fn dots_at(density: f32) -> usize {
@@ -649,27 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn the_brain_keeps_its_whole_outline_at_every_level() {
-        let colors = Colors::default();
-        let outline = |stop: f32| -> Vec<(usize, usize)> {
-            brain_dots(&colors, Stage::at(stop), 0.)
-                .map(|(column, row, _)| (column, row))
-                .collect()
-        };
-        let every: usize = BRAIN.iter().map(|line| line.matches('X').count()).sum();
-        assert_eq!(outline(Effort::Low.stop()).len(), every);
-        assert_eq!(outline(Effort::Low.stop()), outline(Effort::Max.stop()));
-        let faintest = brain_dots(&colors, Stage::at(1.), 0.)
-            .map(|(_, _, color)| color.a)
-            .fold(1., f32::min);
-        assert!(
-            faintest > 0.6,
-            "Low is dimmer but clearly drawn: {faintest}"
-        );
-    }
-
-    #[test]
-    fn the_colors_run_through_the_levels_into_the_lobes_at_max() {
+    fn the_colors_run_through_the_levels_and_hold_from_extra_high() {
         let colors = Colors::default();
         let same = |a: Rgba, b: u32| {
             let b = rgb(b);
@@ -677,35 +570,48 @@ mod tests {
                 .iter()
                 .all(|gap| gap.abs() < 1e-4)
         };
-        assert!(same(colors.tone(0., Lobe::Frontal), colors.levels[0]));
-        assert!(same(colors.tone(3., Lobe::Frontal), colors.levels[3]));
+        assert!(same(colors.tone(0.), colors.levels[0]));
+        assert!(same(colors.tone(3.), colors.levels[3]));
+        assert!(same(colors.tone(4.), colors.levels[3]));
         assert!(
-            !same(colors.tone(1.5, Lobe::Frontal), colors.levels[1]),
+            !same(colors.tone(1.5), colors.levels[1]),
             "between levels it blends"
         );
-        for lobe in Lobe::ALL {
-            assert!(
-                same(colors.tone(4., lobe), colors.lobes[lobe as usize]),
-                "{lobe:?}"
-            );
-        }
     }
 
     #[test]
-    fn every_lobe_has_dots_and_the_presets_have_distinct_names() {
-        for lobe in Lobe::ALL {
-            let dots = BRAIN.iter().enumerate().flat_map(|(row, line)| {
-                line.bytes()
-                    .enumerate()
-                    .filter(move |&(column, cell)| cell == b'X' && Lobe::of(column, row) == lobe)
-            });
-            assert!(dots.count() > 0, "{lobe:?}");
-        }
-        assert!(BRAIN.iter().all(|line| line.len() == BRAIN_COLUMNS));
+    fn the_presets_have_distinct_names_and_colors() {
         let mut names: Vec<&str> = PRESETS.iter().map(|preset| preset.name).collect();
         names.dedup();
         assert_eq!(names.len(), PRESETS.len());
+        for (index, preset) in PRESETS.iter().enumerate() {
+            assert_eq!(preset.colors.preset(), Some(PRESETS[index].name));
+        }
         assert_eq!(Colors::default().preset(), Some("Editor accents"));
+    }
+
+    #[test]
+    fn the_block_thins_to_a_bar_while_held_and_widens_back_when_it_lands() {
+        let later = |thumb: Thumb| thumb.width(Instant::now() + Duration::from_secs(1));
+        let mut thumb = Thumb::new(Effort::High);
+        assert_eq!(thumb.width(Instant::now()), BLOCK_WIDTH);
+        thumb.hold(2.6);
+        assert_eq!(thumb.held(), Some(2.6));
+        assert_eq!(later(thumb), BAR_WIDTH);
+        thumb.glide_to(Effort::High);
+        assert_eq!(thumb.held(), None);
+        assert!(thumb.width(Instant::now()) < BLOCK_WIDTH);
+        assert_eq!(later(thumb), BLOCK_WIDTH);
+    }
+
+    #[test]
+    fn the_last_level_reaches_the_end_of_the_track() {
+        let meter = Bounds::new(point(px(0.), px(0.)), size(px(300.), px(METER_HEIGHT)));
+        assert_eq!(
+            at_x(meter, px(300. - EDGE), &Effort::ALL),
+            Effort::Ultracode.stop()
+        );
+        assert_eq!(at_x(meter, px(EDGE), &Effort::ALL), Effort::Low.stop());
     }
 
     #[test]

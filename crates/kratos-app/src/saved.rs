@@ -173,7 +173,6 @@ struct ModelName {
 #[derive(Debug, Serialize, Deserialize)]
 struct FileColors {
     levels: Vec<String>,
-    lobes: Vec<String>,
     spark: String,
 }
 
@@ -187,7 +186,6 @@ impl SettingsFile {
             plan: saved.plan,
             effort_colors: Some(FileColors {
                 levels: saved.colors.levels.map(format_hex).to_vec(),
-                lobes: saved.colors.lobes.map(format_hex).to_vec(),
                 spark: format_hex(saved.colors.spark),
             }),
             agent_colors: Provider::ALL
@@ -322,7 +320,6 @@ impl FileColors {
         };
         Some(Colors {
             levels: parse_list(&self.levels)?.try_into().ok()?,
-            lobes: parse_list(&self.lobes)?.try_into().ok()?,
             spark: effort::parse_hex(&self.spark)?,
         })
     }
@@ -351,7 +348,7 @@ mod tests {
 
     fn sample_saved() -> Saved {
         let mut colors = Colors::default();
-        colors.lobes[2] = 0x123456;
+        colors.levels[2] = 0x123456;
         let mut agent_colors = AgentColors::default();
         agent_colors.set(Provider::Grok, 0x123ABC);
         Saved {

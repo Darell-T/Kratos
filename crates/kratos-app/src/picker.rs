@@ -1,3 +1,5 @@
+mod roll;
+
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::prelude::FluentBuilder as _;
@@ -20,6 +22,7 @@ use crate::{
     theme, ui,
     usage::{self, Subscription},
 };
+use roll::NameRoll;
 
 const WIDTH: f32 = 348.;
 const RAIL_TILE_SIZE: f32 = 30.;
@@ -77,6 +80,7 @@ pub(crate) struct ModelPicker {
     search: Entity<TextareaState>,
     highlighted: usize,
     thumb: Thumb,
+    name: NameRoll,
     meter_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) colors: Colors,
     pub(crate) place: ChipPlace,
@@ -110,6 +114,7 @@ impl ModelPicker {
             search,
             highlighted: 0,
             thumb: Thumb::new(Effort::default()),
+            name: NameRoll::new(Effort::default()),
             meter_bounds: Rc::default(),
             colors: Colors::default(),
             place: ChipPlace::Thread,
@@ -234,7 +239,7 @@ impl ModelPicker {
     }
 
     fn start_effort_drag(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        self.thumb.held = Some(effort::at_x(
+        self.thumb.hold(effort::at_x(
             self.meter_bounds.get(),
             x,
             self.effort_levels(),
@@ -243,13 +248,13 @@ impl ModelPicker {
     }
 
     fn update_effort_drag(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        if self.thumb.held.is_some() {
+        if self.thumb.held().is_some() {
             self.start_effort_drag(x, cx);
         }
     }
 
     fn finish_effort_drag(&mut self, cx: &mut Context<Self>) {
-        let Some(position) = self.thumb.held else {
+        let Some(position) = self.thumb.held() else {
             return;
         };
         let level = effort::nearest(self.effort_levels(), position);
@@ -576,13 +581,14 @@ impl ModelPicker {
     fn effort_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let levels = self.effort_levels();
         let effort = self.current.1.within(self.current.0);
-        if self.thumb.held.is_none() {
+        if self.thumb.held().is_none() {
             self.thumb.glide_to(effort);
         }
         let displayed = self
             .thumb
-            .held
+            .held()
             .map_or(effort, |position| effort::nearest(levels, position));
+        self.name.show(displayed);
         let meter = Meter {
             thumb: self.thumb,
             levels,
@@ -632,7 +638,7 @@ impl ModelPicker {
                     .justify_between()
                     .text_size(px(11.5))
                     .child(div().text_color(theme::text_muted()).child("Effort"))
-                    .child(div().text_color(theme::text()).child(displayed.name())),
+                    .child(div().text_color(theme::text()).child(self.name.render())),
             )
             .child(
                 div()
