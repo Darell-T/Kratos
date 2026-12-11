@@ -150,11 +150,12 @@ impl Team {
 
     pub(crate) fn initial(&self) -> SharedString {
         self.name
-            .trim()
             .chars()
-            .next()
-            .map_or('T', |first| first.to_ascii_uppercase())
-            .to_string()
+            .find(|letter| letter.is_alphanumeric())
+            .map_or_else(
+                || "T".into(),
+                |first| first.to_uppercase().collect::<String>(),
+            )
             .into()
     }
 }
@@ -732,6 +733,21 @@ mod tests {
             .debug_bounds("team-picture-change")
             .expect("the change-picture button is drawn");
         assert!(picture.size.width > px(0.));
+    }
+
+    #[test]
+    fn the_initial_is_the_first_letter_in_capitals() {
+        let initial = |name: &str| {
+            Team {
+                name: name.to_string().into(),
+                ..Team::default()
+            }
+            .initial()
+        };
+        assert_eq!(initial("night shift"), "N");
+        assert_eq!(initial("łódź crew"), "Ł");
+        assert_eq!(initial("👩‍💻 Pair"), "P");
+        assert_eq!(initial("   "), "T");
     }
 
     #[test]

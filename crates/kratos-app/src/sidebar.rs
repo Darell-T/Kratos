@@ -20,7 +20,7 @@ use crate::{
 };
 
 pub(crate) const WIDTH: f32 = 248.;
-const TILE: f32 = 54.;
+const TILE: f32 = 70.;
 const PICTURE: f32 = 40.;
 const ROLE_WIDTH: f32 = 76.;
 const SPINNER: f32 = 12.;
@@ -33,6 +33,16 @@ pub(crate) struct ThreadRow {
     pub(crate) question: Option<SharedString>,
     pub(crate) pinned: bool,
     pub(crate) active: bool,
+}
+
+impl TeamCard {
+    fn label(&self) -> SharedString {
+        if self.name.trim().is_empty() {
+            "Untitled team".into()
+        } else {
+            self.name.clone()
+        }
+    }
 }
 
 pub(crate) struct TeamCard {
@@ -58,6 +68,7 @@ pub(crate) enum SidebarAction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Section {
+    Teams,
     Pinned,
     Threads,
 }
@@ -108,11 +119,22 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
             .active(|style| style.bg(theme::ink(0.08)))
             .on_click(move |_, window, cx| on_action(action, window, cx))
     };
-    let section = |section: Section, icon: Option<Icon>, title: SharedString, rows| {
+    let section = |section: Section, icon: Option<Icon>, title: SharedString, rows: Vec<_>| {
         let folded = props.folded.contains(&section);
+        let empty = rows.is_empty();
         div()
             .child(section_heading(section, icon, title, folded, on_action))
             .when(!folded, |list| list.children(render_rows(rows)))
+            .when(!folded && empty, |list| {
+                list.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .text_size(px(12.5))
+                        .text_color(theme::text_faint())
+                        .child("No threads yet"),
+                )
+            })
     };
     let panel = div()
         .flex_1()
@@ -166,7 +188,12 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
-                                .child(teams_section(&props.teams, props.open_team, on_action))
+                                .child(teams_section(
+                                    &props.teams,
+                                    props.open_team,
+                                    props.folded.contains(&Section::Teams),
+                                    on_action,
+                                ))
                                 .when(!pinned.is_empty(), |threads| {
                                     threads.child(section(
                                         Section::Pinned,
@@ -188,26 +215,28 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
         )
 }
 
-fn teams_section(teams: &[TeamCard], open: Option<usize>, on_action: &OnSidebarAction) -> Div {
+fn teams_section(
+    teams: &[TeamCard],
+    open: Option<usize>,
+    folded: bool,
+    on_action: &OnSidebarAction,
+) -> Div {
     let add = on_action.clone();
-    let heading = div()
-        .flex()
-        .items_center()
-        .mt(px(12.))
-        .mb(px(2.))
-        .pl(px(8.))
-        .h(px(24.))
-        .text_size(px(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme::text_muted())
-        .child(div().flex_1().child("Teams"))
+    let heading = section_heading(Section::Teams, None, "Teams".into(), folded, on_action)
+        .pr(px(2.))
         .when(!teams.is_empty(), |heading| {
             heading.child(
                 icon_button("new-team", 22., 6.)
-                    .on_click(move |_, window, cx| add(SidebarAction::Team(None), window, cx))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        add(SidebarAction::Team(None), window, cx);
+                    })
                     .child(Icon::PLUS.render(13., theme::text_faint())),
             )
         });
+    if folded {
+        return div().child(heading);
+    }
     let tiles = div()
         .flex()
         .flex_wrap()
@@ -231,22 +260,30 @@ fn teams_section(teams: &[TeamCard], open: Option<usize>, on_action: &OnSidebarA
 
 fn team_face(team: &TeamCard) -> AnyElement {
     match &team.picture {
-        Some(path) => img(path.clone())
-            .size(px(PICTURE))
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-        None => div()
-            .size(px(PICTURE))
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme::ink(0.07))
-            .text_size(px(15.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme::text())
-            .child(team.initial.clone())
-            .into_any_element(),
+        Some(path) => {
+            let initial = team.initial.clone();
+            img(path.clone())
+                .size(px(PICTURE))
+                .object_fit(ObjectFit::Cover)
+                .with_fallback(move || initial_face(initial.clone()))
+                .into_any_element()
+        }
+        None => initial_face(team.initial.clone()),
     }
+}
+
+fn initial_face(initial: SharedString) -> AnyElement {
+    div()
+        .size(px(PICTURE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme::ink(0.07))
+        .text_size(px(15.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme::text())
+        .child(initial)
+        .into_any_element()
 }
 
 fn tile_frame(id: impl Into<ElementId>) -> Stateful<Div> {
@@ -304,7 +341,7 @@ fn team_tile(at: usize, team: &TeamCard, open: bool, on_action: &OnSidebarAction
                 } else {
                     theme::text_muted()
                 })
-                .child(team.name.clone()),
+                .child(team.label()),
         )
         .into_any_element()
 }
@@ -491,13 +528,23 @@ fn question_line(id: ThreadId, question: &SharedString) -> AnyElement {
         .truncate()
         .text_size(px(12.))
         .text_color(theme::accent())
-        .child(question.clone())
+        .child(one_line(question))
         .with_animation(
             SharedString::from(format!("question-{id}-{question}")),
             motion::appear(motion::QUICK_DURATION),
             |line, shown| line.opacity(shown).top(px(3. * (1. - shown))),
         )
         .into_any_element()
+}
+
+fn one_line(text: &str) -> SharedString {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let first = lines.next().unwrap_or_default();
+    if lines.next().is_some() {
+        format!("{first} …").into()
+    } else {
+        first.to_string().into()
+    }
 }
 
 fn thread_row(
@@ -734,6 +781,28 @@ mod tests {
                 &on_action,
             )
         }
+    }
+
+    #[test]
+    fn a_multi_line_question_shows_its_first_line_and_marks_the_rest() {
+        assert_eq!(one_line("git push origin main"), "git push origin main");
+        assert_eq!(
+            one_line("cat <<'EOF' > .env.local\nDATABASE_URL=x\nEOF"),
+            "cat <<'EOF' > .env.local …"
+        );
+        assert_eq!(one_line("\n  ls  \n"), "ls");
+    }
+
+    #[test]
+    fn a_blank_team_name_reads_as_untitled() {
+        let card = |name: &str| TeamCard {
+            name: name.to_string().into(),
+            initial: "T".into(),
+            picture: None,
+            members: Vec::new(),
+        };
+        assert_eq!(card("   ").label(), "Untitled team");
+        assert_eq!(card("Night shift").label(), "Night shift");
     }
 
     #[gpui::test]

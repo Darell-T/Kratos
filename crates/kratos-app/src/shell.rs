@@ -49,7 +49,7 @@ use crate::{
     team::{self as team_dialog, Team, TeamDialog},
     theme, themes,
     thread::thread,
-    threads::{self, Place, Tab, Thread, ThreadId},
+    threads::{Place, Tab, Thread, ThreadId},
     title_bar::{self, title_bar},
     tree::FileTree,
     ui::{self, WindowAction},
@@ -204,7 +204,7 @@ impl Shell {
             shell.open_pull(open.pull.clone(), open.opening, window, cx);
         })
         .detach();
-        let threads = threads::samples();
+        let threads = crate::sample_data::threads();
         let mut shell = Self {
             wallpaper: WallpaperState::new(wallpaper, saved.wallpaper_settings),
             next_id: threads.len() as ThreadId,
@@ -240,7 +240,7 @@ impl Shell {
             copied: None,
             copied_clear_task: None,
             palette: None,
-            teams: Vec::new(),
+            teams: crate::sample_data::teams(),
             team_dialog: None,
             open_team: None,
             project_files: None,

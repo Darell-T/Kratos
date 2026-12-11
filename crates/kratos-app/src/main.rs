@@ -42,6 +42,7 @@ mod pull_side;
 mod pulls;
 mod pulls_page;
 mod ring;
+mod sample_data;
 mod saved;
 mod search;
 mod session;
