@@ -505,6 +505,7 @@ fn member_row(dialog: &TeamDialog, seat: Seat, first: bool, on: &OnTeamAction) -
         .when(lead, |title| title.child(lead_badge(seat)));
     row(("team-seat", seat as usize), first)
         .group("team-seat")
+        .debug_selector(move || format!("team-seat-{}", seat.noun()))
         .child(tile(lead).child(format!("{:02}", team.step(seat))))
         .child(text_block(title, team.duty(seat)))
         .when(seat == Seat::Orchestrator, |row| {
@@ -524,6 +525,7 @@ fn member_row(dialog: &TeamDialog, seat: Seat, first: bool, on: &OnTeamAction) -
 
 fn lead_badge(seat: Seat) -> impl IntoElement {
     div()
+        .debug_selector(|| "team-lead-badge".to_owned())
         .h(px(20.))
         .px(px(8.))
         .flex()
@@ -655,7 +657,57 @@ fn footer(editing: bool, named: bool, on: &OnTeamAction) -> Div {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{AppContext as _, Context, Render, TestAppContext};
+
     use super::*;
+
+    struct Host {
+        dialog: TeamDialog,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(render(
+                &self.dialog,
+                Place {
+                    project: "kratos".into(),
+                    machine: "This machine",
+                    named: true,
+                },
+                Rc::new(|_, _, _| {}),
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn the_lead_badge_follows_the_lead_on_screen(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let (host, cx) = cx.add_window_view(|window, cx| Host {
+            dialog: TeamDialog {
+                name: cx.new(|cx| crate::ui::textarea((1, 1), "Team name", window, cx)),
+                draft: Team::default(),
+                editing: None,
+                menu: None,
+            },
+        });
+        let badge_in = |cx: &mut gpui::VisualTestContext, seat: &'static str| {
+            let row = cx.debug_bounds(seat).expect("the member row is drawn");
+            let badge = cx
+                .debug_bounds("team-lead-badge")
+                .expect("one badge is drawn");
+            row.contains(&badge.center())
+        };
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("team-seat-orchestrator").is_none());
+        assert!(badge_in(cx, "team-seat-builder"));
+        host.update(cx, |host, cx| {
+            host.dialog.draft.add_orchestrator();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(badge_in(cx, "team-seat-orchestrator"));
+        assert!(!badge_in(cx, "team-seat-builder"));
+    }
 
     #[test]
     fn the_builder_leads_until_an_orchestrator_joins() {
