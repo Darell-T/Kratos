@@ -82,7 +82,7 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
             .min_w_0()
             .flex()
             .flex_col()
-            .p(px(6.))
+            .p(px(8.))
             .child(nav_button(
                 Icon::PEN,
                 "New thread",
@@ -129,12 +129,12 @@ fn section_heading(text: &'static str, trailing: Option<SharedString>) -> Div {
         .items_center()
         .justify_between()
         .gap(px(12.))
-        .pt(px(20.))
-        .pb(px(6.))
-        .px(px(10.))
+        .pt(px(16.))
+        .pb(px(4.))
+        .px(px(8.))
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme::text_muted())
                 .child(text),
@@ -152,18 +152,18 @@ fn section_heading(text: &'static str, trailing: Option<SharedString>) -> Div {
 
 fn list_row() -> Div {
     div()
-        .h(px(34.))
+        .h(px(30.))
         .flex()
         .items_center()
         .gap(px(10.))
-        .px(px(10.))
-        .rounded(px(7.))
+        .px(px(8.))
+        .rounded(px(6.))
         .text_color(theme::text_soft())
 }
 
 fn nav_item(icon: Icon, label: &'static str, trailing: Div) -> Div {
     list_row()
-        .child(icon.render(16., theme::text_soft()))
+        .child(icon.render(15., theme::text_soft()))
         .child(div().flex_1().child(label))
         .child(trailing)
 }
@@ -194,8 +194,12 @@ fn thread_row(
         working(Mark::Mori, thread.agent_color, 16.).into_any_element()
     } else if thread.needs_input {
         div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
             .text_size(px(11.))
-            .text_color(theme::text())
+            .text_color(theme::accent())
+            .child(div().size(px(6.)).rounded_full().bg(theme::accent()))
             .child("Needs you")
             .into_any_element()
     } else {
@@ -319,7 +323,7 @@ fn machine_footer(engine: EngineLink, on_action: OnSidebarAction) -> impl IntoEl
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(6.))
+                .rounded_full()
                 .border_1()
                 .border_color(theme::badge_border())
                 .bg(theme::badge())
