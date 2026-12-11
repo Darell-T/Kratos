@@ -626,13 +626,15 @@ impl Render for Shell {
                         content,
                     )),
             )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(title_bar::HEIGHT + 10.))
-                    .right(px(FRAME_MARGIN + 10.))
-                    .child(self.updates.clone()),
-            )
+            .when(self.place() == Place::Home, |shell| {
+                shell.child(
+                    div()
+                        .absolute()
+                        .top(px(title_bar::HEIGHT + 10.))
+                        .right(px(FRAME_MARGIN + 10.))
+                        .child(self.updates.clone()),
+                )
+            })
             .children(palette_overlay)
     }
 }
