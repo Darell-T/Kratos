@@ -23,9 +23,8 @@ pub enum Scope {
     AgentEdits,
 }
 
-const AGENT_EDITS_NOTE: &str = "\nChanges made through shell commands are not listed above, and \
-    neither are edits in files no agent touched. git status shows everything uncommitted in the \
-    folder.\n";
+const AGENT_EDITS_NOTE: &str = "\nThis message leaves out changes made through shell commands \
+    and edits in files no agent touched. git status shows everything uncommitted in the folder.\n";
 
 pub fn agent_pathspecs(folder: &str, events: &[ThreadEventBody]) -> Vec<String> {
     let edited: BTreeSet<String> = events
@@ -773,7 +772,7 @@ diff --git a/web/app.test.ts b/web/app.test.ts
         let limited = packet(&[from_user("Task.")], &patch, Provider::Codex);
 
         assert!(limited.contains("Files the agents changed with their edit tools"));
-        assert!(limited.contains("shell commands are not listed above"));
+        assert!(limited.contains("leaves out changes made through shell commands"));
         assert!(limited.contains("git status shows everything uncommitted"));
         let whole = Patch {
             scope: Scope::WholeFolder,

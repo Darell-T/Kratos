@@ -25,7 +25,12 @@ pub(super) async fn hand_off(
     let HandOffThread { provider, model } = read_json(body).await?;
     let stored = state.active_provider_thread(&thread_id).await?;
     let destination = state.agent_of(provider)?;
-    check_model(&destination, &stored, model.clone()).await?;
+    destination
+        .check_settings(ThreadSettings {
+            model: model.clone(),
+            ..stored.settings.clone()
+        })
+        .await?;
     let source = state.providers.agent(stored.thread.provider).ok();
     refuse_while_running(source.as_ref(), &thread_id).await?;
     let text = handoff_text(&state, &stored).await?;
@@ -42,21 +47,6 @@ pub(super) async fn hand_off(
         .send_as(thread_id.clone(), message.id, message.input, message.origin)
         .await?;
     details(&state, thread_id, None).await
-}
-
-async fn check_model(
-    destination: &Agent<'_>,
-    stored: &ProviderThread,
-    model: Option<RequiredText>,
-) -> Result<(), ApiError> {
-    if model.is_none() {
-        return Ok(());
-    }
-    let settings = ThreadSettings {
-        model,
-        ..stored.settings.clone()
-    };
-    Ok(destination.check_settings(settings).await?)
 }
 
 async fn refuse_while_running(

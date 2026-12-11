@@ -225,3 +225,48 @@ fn a_thread_handed_back_to_claude_starts_a_new_session_instead_of_resuming_the_o
     assert_ne!(first, second);
     assert_eq!(value_after(&sessions[1], "--resume"), None);
 }
+
+#[test]
+fn a_setting_the_new_provider_cannot_use_refuses_the_move_and_leaves_the_thread_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = RunningEngine::start(home.path());
+    let client = engine.client();
+    let thread = engine.create_thread_of(Provider::Codex);
+    post(&client, &thread, "Look around.");
+    engine.start_turn();
+    let usage = json!({ "cachedInputTokens": 0, "inputTokens": 10, "outputTokens": 1,
+                        "reasoningOutputTokens": 0, "totalTokens": 11 });
+    engine.fake_codex_request(codex_control::emit(
+        "thread/tokenUsage/updated",
+        json!({ "threadId": "thread-A", "turnId": "turn-1",
+                "tokenUsage": { "last": usage, "total": usage, "modelContextWindow": 200_000 } }),
+    ));
+    engine.fake_codex_request(codex_control::complete("thread-A", "turn-1", "completed"));
+    wait_until("ended the turn", || turns_completed(&client, &thread) == 1);
+    let limited = client
+        .put(
+            &routes::thread_settings(&thread.id),
+            &json!({ "model": null, "permission": "askMe", "planMode": false,
+                     "contextLimitTokens": 100_000 }),
+        )
+        .unwrap();
+    assert_eq!(limited.status, 200, "{}", limited.body);
+
+    let refused = hand_off(&client, &thread, "claude");
+
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(
+        refused.body["error"]
+            .as_str()
+            .unwrap()
+            .contains("contextLimitTokens"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(details(&client, &thread).thread.provider, Provider::Codex);
+    assert!(
+        !events(&client, &thread)
+            .iter()
+            .any(|event| matches!(event, ThreadEventBody::HandedOff { .. }))
+    );
+}
