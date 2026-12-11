@@ -18,7 +18,7 @@ use crate::{
     environment::Environment,
     frost::{floating_shadow, frosted, frosted_with_corners},
     picker::ModelPicker,
-    ring::context_ring,
+    ring::ContextMeter,
     theme,
     ui::{WindowAction, icon_button},
 };
@@ -26,7 +26,8 @@ use crate::{
 pub(crate) const ROWS: (usize, usize) = (2, 8);
 pub(crate) const REPLY_ROWS: (usize, usize) = (1, 6);
 pub(crate) const SAMPLE_CONTEXT_USED: f32 = 0.34;
-const REPLY_HEIGHT: f32 = 60.;
+const REPLY_HEIGHT: f32 = 46.;
+const REPLY_BUTTON: f32 = 32.;
 const CORNER_RADIUS: f32 = 19.;
 const CARD_PADDING: f32 = 14.;
 const MESSAGE_FONT_SIZE: f32 = 14.;
@@ -58,6 +59,7 @@ pub(crate) struct ComposerControls {
     pub(crate) attach: WindowAction,
     pub(crate) picker: Entity<ModelPicker>,
     pub(crate) access: Entity<AccessPicker>,
+    pub(crate) context: Entity<ContextMeter>,
     pub(crate) attachments: Vec<AnyElement>,
     pub(crate) drop: OnDropFiles,
     pub(crate) paste: OnPasteFiles,
@@ -231,6 +233,7 @@ pub(crate) fn reply_composer(
         attach,
         picker,
         access,
+        context,
         attachments,
         drop,
         paste,
@@ -259,8 +262,10 @@ pub(crate) fn reply_composer(
                 .min_h(px(REPLY_HEIGHT))
                 .flex()
                 .items_center()
-                .gap(px(12.))
-                .p(px(10.))
+                .gap(px(6.))
+                .py(px(6.))
+                .pl(px(7.))
+                .pr(px(7.))
                 .rounded(px(REPLY_HEIGHT / 2.))
                 .border_1()
                 .border_color(border_color(state.focused))
@@ -270,18 +275,23 @@ pub(crate) fn reply_composer(
                     div()
                         .rounded_full()
                         .bg(theme::on_glass())
-                        .child(attach_button("attach-reply", 40., attach)),
+                        .child(attach_button("attach-reply", REPLY_BUTTON, attach)),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .pl(px(4.))
                         .text_size(px(MESSAGE_FONT_SIZE))
                         .line_height(px(22.))
                         .child(Textarea::new(reply)),
                 )
-                .children(dictation_button("dictate-reply", 40., reply.clone()))
-                .child(send_button(40., state, send, stop)),
+                .children(dictation_button(
+                    "dictate-reply",
+                    REPLY_BUTTON,
+                    reply.clone(),
+                ))
+                .child(send_button(REPLY_BUTTON, state, send, stop)),
         ))
         .child(
             div()
@@ -293,12 +303,7 @@ pub(crate) fn reply_composer(
                 .text_color(theme::text_soft())
                 .child(picker)
                 .child(access)
-                .child(
-                    div()
-                        .ml(px(4.))
-                        .flex()
-                        .child(context_ring(SAMPLE_CONTEXT_USED)),
-                ),
+                .child(div().ml(px(2.)).flex().child(context)),
         )
 }
 
