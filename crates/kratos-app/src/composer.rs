@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, BoxShadow, Div, Entity, ExternalPaths, InteractiveElement, IntoElement,
-    ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    point, px, rgba,
+    AnyElement, App, BoxShadow, Corners, Div, Entity, ExternalPaths, InteractiveElement,
+    IntoElement, ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, point, px, rgba,
 };
 use gpui_base::{
     Textarea,
@@ -16,7 +16,7 @@ use crate::{
     assets::Icon,
     attached, dictation,
     environment::Environment,
-    frost::{floating_shadow, frosted},
+    frost::{floating_shadow, frosted, frosted_with_corners},
     picker::ModelPicker,
     ring::context_ring,
     theme,
@@ -79,16 +79,23 @@ pub(crate) fn composer(
     environment: Entity<Environment>,
     backdrop_dim: f32,
 ) -> impl IntoElement {
+    let card_corners = Corners {
+        top_left: px(0.),
+        ..Corners::all(px(CORNER_RADIUS))
+    };
     div()
         .flex()
         .flex_col()
+        .items_start()
         .rounded(px(CORNER_RADIUS))
         .shadow(vec![backdrop_dim_shadow(backdrop_dim)])
         .child(environment)
-        .child(frosted(
-            CORNER_RADIUS,
+        .child(frosted_with_corners(
+            card_corners,
             div()
+                .w_full()
                 .rounded(px(CORNER_RADIUS))
+                .rounded_tl(px(0.))
                 .border_1()
                 .border_color(border_color(controls.state.focused))
                 .bg(theme::composer_surface())

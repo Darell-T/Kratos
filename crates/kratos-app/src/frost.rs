@@ -8,8 +8,12 @@ use crate::theme;
 const BLUR_RADIUS: f32 = 16.;
 
 pub(crate) fn frosted(corner_radius: f32, child: impl IntoElement) -> Frosted {
+    frosted_with_corners(Corners::all(px(corner_radius)), child)
+}
+
+pub(crate) fn frosted_with_corners(corners: Corners<Pixels>, child: impl IntoElement) -> Frosted {
     Frosted {
-        corner_radius,
+        corners,
         child: child.into_any_element(),
     }
 }
@@ -41,7 +45,7 @@ pub(crate) fn floating_card(corner_radius: f32, shadow: BoxShadow, content: Div)
 }
 
 pub(crate) struct Frosted {
-    corner_radius: f32,
+    corners: Corners<Pixels>,
     child: AnyElement,
 }
 
@@ -91,11 +95,7 @@ impl Element for Frosted {
     ) {
         window.paint_layer(bounds, |window| {
             if theme::uses_backdrop_blur() {
-                window.paint_backdrop_blur(
-                    bounds,
-                    Corners::all(px(self.corner_radius)),
-                    px(BLUR_RADIUS),
-                );
+                window.paint_backdrop_blur(bounds, self.corners, px(BLUR_RADIUS));
             }
             self.child.paint(window, cx);
         });
