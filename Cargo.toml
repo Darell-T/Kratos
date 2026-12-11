@@ -21,7 +21,6 @@ kratos-command-safety = { path = "crates/kratos-command-safety" }
 kratos-process = { path = "crates/kratos-process" }
 kratos-protocol = { path = "crates/kratos-protocol" }
 kratos-store = { path = "crates/kratos-store" }
-thinking-orbs = { path = "third_party/thinking-orbs" }
 
 # The client token's 256 random bits. The version uuid already uses.
 getrandom = "0.4.3"

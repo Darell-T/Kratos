@@ -13,7 +13,7 @@ use crate::{
     diff::{self, Diff},
     live::{End, Live, Part},
     markdown::{self, Scope},
-    orb::solving_orb,
+    orb::reasoning_orb,
     theme,
     working::{Mark, shimmer, working},
 };

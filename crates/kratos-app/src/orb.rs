@@ -1,22 +1,28 @@
+mod reasoning;
+
 use std::cell::RefCell;
 
 use gpui::{
     Bounds, Hsla, IntoElement, Pixels, Rgba, Styled, Window, canvas, point, px, quad, size,
     transparent_black,
 };
-use thinking_orbs::{Frame, OrbSize, OrbState, draw_mode_into, resolve_preset};
 
 use crate::motion;
+use reasoning::{Clock, Dot, Reasoning};
 
-const DESIGN_SIDE: f32 = 20.;
-const SMALLEST_DOT: f32 = 0.3;
-const FAINTEST_DOT: f32 = 0.02;
+const FAINTEST_DOT: f32 = 0.01;
 
-thread_local! {
-    static DOTS: RefCell<Frame> = RefCell::new(Frame::new());
+struct Painter {
+    clock: Clock,
+    orb: Reasoning,
+    dots: Vec<Dot>,
 }
 
-pub(crate) fn solving_orb(color: Rgba, side: f32) -> impl IntoElement {
+thread_local! {
+    static PAINTER: RefCell<Option<Painter>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn reasoning_orb(color: Rgba, side: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _| paint(color.into(), bounds, window),
@@ -26,21 +32,34 @@ pub(crate) fn solving_orb(color: Rgba, side: f32) -> impl IntoElement {
 }
 
 fn paint(color: Hsla, bounds: Bounds<Pixels>, window: &mut Window) {
-    let preset = resolve_preset(OrbState::Solving, OrbSize::Inline);
-    let time = motion::frame(window) * preset.speed;
-    let scale = f32::from(bounds.size.width) / DESIGN_SIDE;
-    let smallest = preset.opts.r_min.unwrap_or(SMALLEST_DOT);
-    DOTS.with_borrow_mut(|frame| {
-        draw_mode_into(preset.mode, DESIGN_SIDE, time, &preset.opts, frame);
+    let now_ms = f64::from(motion::frame(window)) * 1000.;
+    let side = f32::from(bounds.size.width);
+    PAINTER.with_borrow_mut(|slot| {
+        if !slot
+            .as_ref()
+            .is_some_and(|painter| painter.orb.is_sized(side))
+        {
+            *slot = Some(Painter {
+                clock: Clock::starting_at(now_ms),
+                orb: Reasoning::new(side),
+                dots: Vec::new(),
+            });
+        }
+        let Some(painter) = slot.as_mut() else {
+            return;
+        };
+        let time_ms = painter.clock.tick(now_ms);
+        painter.orb.frame(time_ms, &mut painter.dots);
         window.paint_layer(bounds, |window| {
-            for dot in frame.dots.iter().filter(|dot| dot.a >= FAINTEST_DOT) {
-                let radius = dot.r.max(smallest) * scale.max(1.);
-                let at =
-                    bounds.origin + point(px(dot.x * scale - radius), px(dot.y * scale - radius));
+            for dot in painter.dots.iter().filter(|dot| dot.alpha >= FAINTEST_DOT) {
+                let at = bounds.origin + point(px(dot.x - dot.radius), px(dot.y - dot.radius));
                 window.paint_quad(quad(
-                    Bounds::new(at, size(px(radius * 2.), px(radius * 2.))),
-                    px(radius),
-                    lit(color, dot.white, dot.a),
+                    Bounds::new(at, size(px(dot.radius * 2.), px(dot.radius * 2.))),
+                    px(dot.radius),
+                    Hsla {
+                        a: color.a * dot.alpha,
+                        ..color
+                    },
                     px(0.),
                     transparent_black(),
                     Default::default(),
@@ -48,52 +67,4 @@ fn paint(color: Hsla, bounds: Bounds<Pixels>, window: &mut Window) {
             }
         });
     });
-}
-
-fn lit(color: Hsla, faded: f32, alpha: f32) -> Hsla {
-    const DARKEST: f32 = 0.08;
-    const LIFT_TOWARD_WHITE: f32 = 0.3;
-    let brightest = color.l + (1. - color.l) * LIFT_TOWARD_WHITE;
-    let light = 1. - faded.clamp(0., 1.);
-    Hsla {
-        l: DARKEST + (brightest - DARKEST) * light,
-        a: alpha.clamp(0., 1.) * color.a,
-        ..color
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_solving_orb_moves_and_stays_inside_its_square() {
-        let preset = resolve_preset(OrbState::Solving, OrbSize::Inline);
-        let mut early = Frame::new();
-        let mut later = Frame::new();
-        draw_mode_into(preset.mode, DESIGN_SIDE, 1., &preset.opts, &mut early);
-        draw_mode_into(preset.mode, DESIGN_SIDE, 1.5, &preset.opts, &mut later);
-        assert!(!early.dots.is_empty());
-        let places = |frame: &Frame| -> Vec<(f32, f32)> {
-            frame.dots.iter().map(|dot| (dot.x, dot.y)).collect()
-        };
-        assert_ne!(places(&early), places(&later));
-        let inside = -1.0..=DESIGN_SIDE + 1.;
-        assert!(
-            early
-                .dots
-                .iter()
-                .all(|dot| inside.contains(&dot.x) && inside.contains(&dot.y))
-        );
-    }
-
-    #[test]
-    fn a_lit_dot_is_a_lighter_shade_of_the_color_and_a_faded_one_darkens() {
-        let claude: Hsla = crate::theme::claude_brand().into();
-        let bright = lit(claude, 0., 1.);
-        assert!(bright.l > claude.l && bright.l < 0.85);
-        assert_eq!((bright.h, bright.s), (claude.h, claude.s));
-        assert!(lit(claude, 1., 1.).l < 0.1);
-        assert_eq!(lit(claude, 0., 0.5).a, 0.5);
-    }
 }
