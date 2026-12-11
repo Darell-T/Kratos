@@ -303,6 +303,7 @@ fn header(dialog: &TeamDialog, on: &OnTeamAction) -> Div {
 
 fn picture(team: &Team, on: &OnTeamAction) -> AnyElement {
     let choose = on.clone();
+    let change = on.clone();
     let clear = on.clone();
     let face = match &team.picture {
         Some(path) => img(path.clone())
@@ -336,6 +337,26 @@ fn picture(team: &Team, on: &OnTeamAction) -> AnyElement {
                 .cursor_pointer()
                 .on_click(move |_, window, cx| choose(TeamAction::ChoosePicture, window, cx))
                 .child(face),
+        )
+        .child(
+            div()
+                .id("team-picture-change")
+                .absolute()
+                .bottom(px(-4.))
+                .right(px(-4.))
+                .size(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(theme::glass_rim())
+                .bg(theme::surface(1.))
+                .debug_selector(|| "team-picture-change".to_owned())
+                .cursor_pointer()
+                .hover(|style| style.bg(theme::hover()))
+                .on_click(move |_, window, cx| change(TeamAction::ChoosePicture, window, cx))
+                .child(Icon::IMAGE.render(11., theme::text_soft())),
         )
         .when(team.picture.is_some(), |frame| {
             frame.child(
@@ -707,6 +728,10 @@ mod tests {
         cx.run_until_parked();
         assert!(badge_in(cx, "team-seat-orchestrator"));
         assert!(!badge_in(cx, "team-seat-builder"));
+        let picture = cx
+            .debug_bounds("team-picture-change")
+            .expect("the change-picture button is drawn");
+        assert!(picture.size.width > px(0.));
     }
 
     #[test]
