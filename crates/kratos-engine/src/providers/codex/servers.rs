@@ -100,6 +100,7 @@ pub(super) enum ServerState {
     },
     ClosingArchived {
         codex: Codex,
+        waiters: Vec<Reply<()>>,
     },
 }
 

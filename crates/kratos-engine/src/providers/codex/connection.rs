@@ -485,7 +485,7 @@ impl Actor {
         let place = self.servers.next_waiting_place();
         let slot = self.servers.slot(&key);
         let ended = std::mem::replace(&mut slot.server, ServerState::Down);
-        let archived = matches!(ended, ServerState::ClosingArchived { .. });
+        let mut archive_waiters = Vec::new();
         let deferred = match ended {
             ServerState::Closing {
                 reason: CloseReason::Idle | CloseReason::StopTimeout,
@@ -495,8 +495,9 @@ impl Actor {
                 slot.restarts.reset();
                 deferred
             }
-            ServerState::ClosingArchived { .. } => {
+            ServerState::ClosingArchived { waiters, .. } => {
                 slot.restarts.reset();
+                archive_waiters = waiters;
                 Vec::new()
             }
             ServerState::Closing {
@@ -526,12 +527,15 @@ impl Actor {
         }
         if let ServerKey::Thread(thread_id) = &key {
             self.detach(thread_id, &exit.to_string()).await;
-            if !archived {
+            if archive_waiters.is_empty() {
                 self.dispatch(thread_id).await;
             }
         }
         self.servers.forget_if_unused(&key);
         self.admit_waiting();
+        for reply in archive_waiters {
+            let _ = reply.send(Ok(()));
+        }
     }
 
     pub(super) async fn stop_server(&mut self, key: &ServerKey, reason: &str) {
@@ -559,9 +563,15 @@ impl Actor {
             };
             let generation = slot.generation;
             let deferred = match std::mem::replace(&mut slot.server, ServerState::Down) {
-                ServerState::Up(RunningServer { codex, .. })
-                | ServerState::ClosingArchived { codex } => {
+                ServerState::Up(RunningServer { codex, .. }) => {
                     closes.push(codex);
+                    Vec::new()
+                }
+                ServerState::ClosingArchived { codex, waiters } => {
+                    closes.push(codex);
+                    for reply in waiters {
+                        let _ = reply.send(Ok(()));
+                    }
                     Vec::new()
                 }
                 ServerState::Closing {
