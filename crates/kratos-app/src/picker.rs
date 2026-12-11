@@ -262,18 +262,22 @@ impl Render for ModelPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (model, effort) = self.current;
         let subscription = model.subscription;
+        let (height, radius) = match self.place {
+            ChipPlace::NewThread => (28., 8.),
+            ChipPlace::Thread => (24., 6.),
+        };
         div()
             .relative()
             .flex_none()
             .child(
                 div()
                     .id("model-picker")
-                    .h(px(28.))
+                    .h(px(height))
                     .px(px(8.))
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .rounded(px(8.))
+                    .rounded(px(radius))
                     .cursor_pointer()
                     .when(self.open, |button| button.bg(theme::hover()))
                     .hover(|style| style.bg(theme::hover()))

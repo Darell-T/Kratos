@@ -89,7 +89,7 @@ impl AccessPicker {
 impl Render for AccessPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.current;
-        let (height, radius) = if self.compact { (26., 6.) } else { (32., 16.) };
+        let (height, radius) = if self.compact { (24., 6.) } else { (28., 8.) };
         let items = Access::ALL.into_iter().map(|access| {
             menu::described(
                 access.name(),
