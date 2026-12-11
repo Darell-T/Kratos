@@ -201,11 +201,13 @@ fn teams_section(teams: &[TeamCard], open: Option<usize>, on_action: &OnSidebarA
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme::text_muted())
         .child(div().flex_1().child("Teams"))
-        .child(
-            icon_button("new-team", 22., 6.)
-                .on_click(move |_, window, cx| add(SidebarAction::Team(None), window, cx))
-                .child(Icon::PLUS.render(13., theme::text_faint())),
-        );
+        .when(!teams.is_empty(), |heading| {
+            heading.child(
+                icon_button("new-team", 22., 6.)
+                    .on_click(move |_, window, cx| add(SidebarAction::Team(None), window, cx))
+                    .child(Icon::PLUS.render(13., theme::text_faint())),
+            )
+        });
     let tiles = div()
         .flex()
         .flex_wrap()
@@ -217,13 +219,13 @@ fn teams_section(teams: &[TeamCard], open: Option<usize>, on_action: &OnSidebarA
                 .iter()
                 .enumerate()
                 .map(|(at, team)| team_tile(at, team, open == Some(at), on_action)),
-        )
-        .when(teams.is_empty(), |tiles| {
-            tiles.child(new_team_tile(on_action))
-        });
+        );
     div()
         .child(heading)
-        .child(tiles)
+        .when(teams.is_empty(), |section| {
+            section.child(new_team_row(on_action))
+        })
+        .when(!teams.is_empty(), |section| section.child(tiles))
         .children(open.and_then(|at| teams.get(at).map(|team| crew(at, team, on_action))))
 }
 
@@ -307,29 +309,31 @@ fn team_tile(at: usize, team: &TeamCard, open: bool, on_action: &OnSidebarAction
         .into_any_element()
 }
 
-fn new_team_tile(on_action: &OnSidebarAction) -> AnyElement {
+fn new_team_row(on_action: &OnSidebarAction) -> AnyElement {
     let add = on_action.clone();
-    tile_frame("team-tile-new")
+    list_row()
+        .id("team-new")
+        .h(px(34.))
+        .gap(px(9.))
+        .text_size(px(13.))
+        .text_color(theme::text_muted())
+        .cursor_pointer()
+        .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
+        .active(|style| style.bg(theme::ink(0.08)))
         .on_click(move |_, window, cx| add(SidebarAction::Team(None), window, cx))
         .child(
             div()
-                .m(px(3.))
-                .size(px(PICTURE))
+                .size(px(22.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(11.))
+                .rounded(px(7.))
                 .border_1()
                 .border_dashed()
-                .border_color(theme::ink(0.16))
-                .child(Icon::PLUS.render(15., theme::text_muted())),
+                .border_color(theme::ink(0.18))
+                .child(Icon::PLUS.render(12., theme::text_muted())),
         )
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(theme::text_muted())
-                .child("New team"),
-        )
+        .child("New team")
         .into_any_element()
 }
 
@@ -409,16 +413,24 @@ fn section_heading(
         .children(icon.map(|icon| icon.render(14., theme::text_faint())))
         .child(div().flex_1().min_w_0().truncate().child(title))
         .child(
-            Icon::CHEVRON_DOWN
-                .render(11., theme::text_faint())
-                .with_animation(
-                    SharedString::from(format!("section-{section:?}-{folded}")),
-                    motion::appear(motion::QUICK_DURATION),
-                    move |chevron, turned| {
-                        chevron.with_transformation(Transformation::rotate(percentage(
-                            from + (to - from) * turned,
-                        )))
-                    },
+            div()
+                .when(!folded, |chevron| {
+                    chevron
+                        .invisible()
+                        .group_hover("section-heading", |style| style.visible())
+                })
+                .child(
+                    Icon::CHEVRON_DOWN
+                        .render(11., theme::text_faint())
+                        .with_animation(
+                            SharedString::from(format!("section-{section:?}-{folded}")),
+                            motion::appear(motion::QUICK_DURATION),
+                            move |chevron, turned| {
+                                chevron.with_transformation(Transformation::rotate(percentage(
+                                    from + (to - from) * turned,
+                                )))
+                            },
+                        ),
                 ),
         )
 }
