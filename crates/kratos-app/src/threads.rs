@@ -79,6 +79,10 @@ impl Thread {
         self.status() == Status::Waiting
     }
 
+    pub(crate) fn question(&self) -> Option<SharedString> {
+        self.turns().last().and_then(Turn::question)
+    }
+
     pub(crate) fn is_busy(&self) -> bool {
         matches!(self.status(), Status::Working | Status::Waiting)
     }

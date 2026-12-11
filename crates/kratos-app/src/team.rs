@@ -148,7 +148,7 @@ impl Team {
         .into()
     }
 
-    fn initial(&self) -> SharedString {
+    pub(crate) fn initial(&self) -> SharedString {
         self.name
             .trim()
             .chars()

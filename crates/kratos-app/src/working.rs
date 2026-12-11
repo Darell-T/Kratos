@@ -145,6 +145,64 @@ pub(crate) fn working(mark: Mark, color: Rgba, side: f32) -> impl IntoElement {
     .flex_none()
 }
 
+const GRID_LAP: f32 = 0.8;
+const GRID_TRAIL: f32 = 4.8;
+const GRID_FLOOR: f32 = 0.2;
+const GRID_DOT: f32 = 0.42;
+const GRID_RING: [(usize, usize); 8] = [
+    (0, 0),
+    (1, 0),
+    (2, 0),
+    (2, 1),
+    (2, 2),
+    (1, 2),
+    (0, 2),
+    (0, 1),
+];
+
+pub(crate) fn grid(color: Rgba, side: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| paint_grid(color, bounds, window),
+    )
+    .size(px(side))
+    .flex_none()
+}
+
+fn grid_glow(time: f32, index: usize) -> f32 {
+    let laps = GRID_RING.len() as f32;
+    let head = (time / GRID_LAP).rem_euclid(1.) * laps;
+    let behind = (head - index as f32).rem_euclid(laps);
+    GRID_FLOOR + (1. - GRID_FLOOR) * (1. - behind / GRID_TRAIL).max(0.)
+}
+
+fn paint_grid(color: Rgba, bounds: Bounds<Pixels>, window: &mut Window) {
+    let time = motion::frame(window);
+    let cell = f32::from(bounds.size.width) / 3.;
+    let dot = cell * GRID_DOT;
+    let mut paint = |(column, row): (usize, usize), glow: f32| {
+        let corner = point(
+            px(cell * (column as f32 + 0.5) - dot / 2.),
+            px(cell * (row as f32 + 0.5) - dot / 2.),
+        );
+        let tint = Rgba {
+            a: color.a * glow,
+            ..color
+        };
+        window.paint_quad(
+            fill(
+                Bounds::new(bounds.origin + corner, size(px(dot), px(dot))),
+                tint,
+            )
+            .corner_radii(px(dot * 0.25)),
+        );
+    };
+    paint((1, 1), GRID_FLOOR);
+    for (index, &at) in GRID_RING.iter().enumerate() {
+        paint(at, grid_glow(time, index));
+    }
+}
+
 fn surge(share: f32) -> f32 {
     share + 0.07 * (TAU * share).sin()
 }
@@ -479,6 +537,24 @@ fn blend(from: Rgba, to: Rgba, share: f32) -> Rgba {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_grid_lights_one_dot_fully_and_fades_the_trail_behind_it() {
+        let time = GRID_LAP * 3. / 8.;
+        let glows: Vec<f32> = (0..GRID_RING.len()).map(|at| grid_glow(time, at)).collect();
+        assert!(
+            (glows[3] - 1.).abs() < 1e-4,
+            "the head dot is fully lit: {glows:?}"
+        );
+        assert!(
+            glows[2] < glows[3] && glows[1] < glows[2],
+            "the trail fades: {glows:?}"
+        );
+        assert!(
+            (glows[4] - GRID_FLOOR).abs() < 1e-4,
+            "the dot ahead rests: {glows:?}"
+        );
+    }
+
     use super::*;
 
     fn far((x, y): (f32, f32)) -> f32 {

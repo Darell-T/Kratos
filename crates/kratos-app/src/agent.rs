@@ -401,6 +401,21 @@ impl Turn {
         self.status() == Status::Working
     }
 
+    pub(crate) fn question(&self) -> Option<SharedString> {
+        let (shown, status) = self.progress();
+        if status != Status::Waiting {
+            return None;
+        }
+        shown.into_iter().rev().find_map(|shown| match shown {
+            Shown::Ask {
+                command,
+                answer: None,
+                ..
+            } => Some(command),
+            _ => None,
+        })
+    }
+
     pub(crate) fn advance(&mut self) -> bool {
         if self.live.is_some() {
             return self.is_working();
@@ -744,6 +759,14 @@ mod tests {
         while turn.advance() {}
         assert_eq!(turn.status(), Status::Done);
         assert_eq!(turn.text(), "Cleared.");
+    }
+
+    #[test]
+    fn a_waiting_turn_names_the_command_it_asks_about_until_answered() {
+        let mut turn = Turn::new(ASKS);
+        assert_eq!(turn.question().as_deref(), Some("rm -rf target"));
+        turn.answer(Answer::Allow);
+        assert_eq!(turn.question(), None, "an answered turn asks nothing");
     }
 
     #[test]

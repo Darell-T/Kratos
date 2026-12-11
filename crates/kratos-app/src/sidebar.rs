@@ -1,10 +1,11 @@
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnimationExt as _, AnyElement, App, Div, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Transformation, Window, div, percentage, point, px,
+    Anchor, AnimationExt as _, AnyElement, App, Div, ElementId, Entity, FontWeight,
+    InteractiveElement, IntoElement, ObjectFit, ParentElement, Rgba, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledImage as _, Transformation, Window, div, img,
+    percentage, point, px, transparent_black,
 };
 use gpui_base::{Textarea, input::TextareaState};
 
@@ -15,26 +16,37 @@ use crate::{
     theme,
     threads::{Place, ThreadId},
     ui::icon_button,
-    working::{Mark, working},
+    working::grid,
 };
 
 pub(crate) const WIDTH: f32 = 248.;
+const TILE: f32 = 54.;
+const PICTURE: f32 = 40.;
+const ROLE_WIDTH: f32 = 76.;
+const SPINNER: f32 = 12.;
 
 pub(crate) struct ThreadRow {
     pub(crate) id: ThreadId,
     pub(crate) title: SharedString,
-    pub(crate) timestamp: &'static str,
     pub(crate) working: bool,
     pub(crate) agent_color: Rgba,
-    pub(crate) needs_input: bool,
+    pub(crate) question: Option<SharedString>,
     pub(crate) pinned: bool,
     pub(crate) active: bool,
+}
+
+pub(crate) struct TeamCard {
+    pub(crate) name: SharedString,
+    pub(crate) initial: SharedString,
+    pub(crate) picture: Option<PathBuf>,
+    pub(crate) members: Vec<(&'static str, &'static str)>,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SidebarAction {
     Search,
     Team(Option<usize>),
+    ToggleTeam(usize),
     Go(Place),
     OpenMenu(ThreadId),
     CloseMenu,
@@ -60,7 +72,8 @@ pub(crate) struct SidebarProps<'a> {
     pub(crate) scroll: &'a Glide,
     pub(crate) engine: EngineLink,
     pub(crate) folded: &'a [Section],
-    pub(crate) teams: Vec<SharedString>,
+    pub(crate) teams: Vec<TeamCard>,
+    pub(crate) open_team: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,12 +105,13 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
             .id(label)
             .cursor_pointer()
             .hover(|style| style.bg(theme::hover()))
+            .active(|style| style.bg(theme::ink(0.08)))
             .on_click(move |_, window, cx| on_action(action, window, cx))
     };
-    let section = |section: Section, title: SharedString, rows: Vec<&ThreadRow>| {
+    let section = |section: Section, icon: Option<Icon>, title: SharedString, rows| {
         let folded = props.folded.contains(&section);
         div()
-            .child(section_heading(section, title, folded, on_action))
+            .child(section_heading(section, icon, title, folded, on_action))
             .when(!folded, |list| list.children(render_rows(rows)))
     };
     let panel = div()
@@ -144,13 +158,6 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
                         "",
                         SidebarAction::Go(Place::PullRequests),
                     ))
-                    .child(nav_button(
-                        Icon::USERS,
-                        "Teams",
-                        "",
-                        SidebarAction::Team(None),
-                    ))
-                    .children(team_rows(&props.teams, on_action))
                     .child(
                         props.scroll.over(
                             div()
@@ -159,10 +166,21 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
+                                .child(teams_section(&props.teams, props.open_team, on_action))
                                 .when(!pinned.is_empty(), |threads| {
-                                    threads.child(section(Section::Pinned, "Pinned".into(), pinned))
+                                    threads.child(section(
+                                        Section::Pinned,
+                                        None,
+                                        "Pinned".into(),
+                                        pinned,
+                                    ))
                                 })
-                                .child(section(Section::Threads, props.project.clone(), unpinned)),
+                                .child(section(
+                                    Section::Threads,
+                                    Some(Icon::FOLDER),
+                                    props.project.clone(),
+                                    unpinned,
+                                )),
                         ),
                     )
                     .child(machine_footer(props.engine, on_action.clone())),
@@ -170,26 +188,201 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
         )
 }
 
-fn team_rows(teams: &[SharedString], on_action: &OnSidebarAction) -> Vec<AnyElement> {
-    teams
+fn teams_section(teams: &[TeamCard], open: Option<usize>, on_action: &OnSidebarAction) -> Div {
+    let add = on_action.clone();
+    let heading = div()
+        .flex()
+        .items_center()
+        .mt(px(12.))
+        .mb(px(2.))
+        .pl(px(8.))
+        .h(px(24.))
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme::text_muted())
+        .child(div().flex_1().child("Teams"))
+        .child(
+            icon_button("new-team", 22., 6.)
+                .on_click(move |_, window, cx| add(SidebarAction::Team(None), window, cx))
+                .child(Icon::PLUS.render(13., theme::text_faint())),
+        );
+    let tiles = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(2.))
+        .px(px(2.))
+        .pb(px(4.))
+        .children(
+            teams
+                .iter()
+                .enumerate()
+                .map(|(at, team)| team_tile(at, team, open == Some(at), on_action)),
+        )
+        .when(teams.is_empty(), |tiles| {
+            tiles.child(new_team_tile(on_action))
+        });
+    div()
+        .child(heading)
+        .child(tiles)
+        .children(open.and_then(|at| teams.get(at).map(|team| crew(at, team, on_action))))
+}
+
+fn team_face(team: &TeamCard) -> AnyElement {
+    match &team.picture {
+        Some(path) => img(path.clone())
+            .size(px(PICTURE))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        None => div()
+            .size(px(PICTURE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme::ink(0.07))
+            .text_size(px(15.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme::text())
+            .child(team.initial.clone())
+            .into_any_element(),
+    }
+}
+
+fn tile_frame(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(TILE))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.))
+        .pt(px(7.))
+        .pb(px(5.))
+        .rounded(px(10.))
+        .cursor_pointer()
+        .hover(|style| style.bg(theme::ink(0.035)))
+        .active(|style| style.bg(theme::ink(0.06)))
+}
+
+fn team_tile(at: usize, team: &TeamCard, open: bool, on_action: &OnSidebarAction) -> AnyElement {
+    let toggle = on_action.clone();
+    let ring = div()
+        .p(px(2.))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(transparent_black())
+        .child(
+            div()
+                .size(px(PICTURE))
+                .rounded(px(11.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(theme::ink(0.08))
+                .child(team_face(team)),
+        );
+    let ring = if open {
+        ring.with_animation(
+            ("team-ring", at),
+            motion::appear(motion::QUICK_DURATION),
+            |ring, shown| ring.border_color(theme::ink(0.45 * shown)),
+        )
+        .into_any_element()
+    } else {
+        ring.into_any_element()
+    };
+    tile_frame(("team-tile", at))
+        .on_click(move |_, window, cx| toggle(SidebarAction::ToggleTeam(at), window, cx))
+        .child(ring)
+        .child(
+            div()
+                .max_w(px(TILE - 4.))
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(if open {
+                    theme::text()
+                } else {
+                    theme::text_muted()
+                })
+                .child(team.name.clone()),
+        )
+        .into_any_element()
+}
+
+fn new_team_tile(on_action: &OnSidebarAction) -> AnyElement {
+    let add = on_action.clone();
+    tile_frame("team-tile-new")
+        .on_click(move |_, window, cx| add(SidebarAction::Team(None), window, cx))
+        .child(
+            div()
+                .m(px(3.))
+                .size(px(PICTURE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(11.))
+                .border_1()
+                .border_dashed()
+                .border_color(theme::ink(0.16))
+                .child(Icon::PLUS.render(15., theme::text_muted())),
+        )
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(theme::text_muted())
+                .child("New team"),
+        )
+        .into_any_element()
+}
+
+fn crew(at: usize, team: &TeamCard, on_action: &OnSidebarAction) -> AnyElement {
+    let rows = team
+        .members
         .iter()
         .enumerate()
-        .map(|(at, name)| {
-            let open = on_action.clone();
-            list_row()
-                .id(("team", at))
-                .pl(px(33.))
-                .cursor_pointer()
-                .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
-                .on_click(move |_, window, cx| open(SidebarAction::Team(Some(at)), window, cx))
-                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                .into_any_element()
-        })
-        .collect()
+        .map(|(order, &(role, model))| {
+            let edit = on_action.clone();
+            motion::rise_in(
+                list_row()
+                    .id(("crew", at * 8 + order))
+                    .debug_selector(move || format!("crew-{role}"))
+                    .h(px(28.))
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
+                    .active(|style| style.bg(theme::ink(0.08)))
+                    .on_click(move |_, window, cx| edit(SidebarAction::Team(Some(at)), window, cx))
+                    .child(
+                        div()
+                            .w(px(ROLE_WIDTH))
+                            .flex_none()
+                            .text_size(px(11.5))
+                            .text_color(theme::text_faint())
+                            .child(role),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.))
+                            .child(model),
+                    ),
+                ("crew-in", at * 8 + order),
+                order,
+            )
+        });
+    div()
+        .ml(px(16.))
+        .mb(px(4.))
+        .pl(px(4.))
+        .border_l_1()
+        .border_color(theme::ink(0.1))
+        .children(rows)
+        .into_any_element()
 }
 
 fn section_heading(
     section: Section,
+    icon: Option<Icon>,
     title: SharedString,
     folded: bool,
     on_action: &OnSidebarAction,
@@ -201,19 +394,20 @@ fn section_heading(
         .group("section-heading")
         .flex()
         .items_center()
-        .gap(px(4.))
+        .gap(px(7.))
         .mt(px(12.))
         .mb(px(2.))
         .px(px(8.))
-        .h(px(24.))
+        .h(px(26.))
         .rounded(px(6.))
         .cursor_pointer()
-        .text_size(px(11.5))
+        .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme::text_muted())
-        .hover(|style| style.text_color(theme::text_soft()))
+        .hover(|style| style.text_color(theme::text_soft()).bg(theme::ink(0.03)))
         .on_click(move |_, window, cx| on_action(SidebarAction::ToggleSection(section), window, cx))
-        .child(div().min_w_0().truncate().child(title))
+        .children(icon.map(|icon| icon.render(14., theme::text_faint())))
+        .child(div().flex_1().min_w_0().truncate().child(title))
         .child(
             Icon::CHEVRON_DOWN
                 .render(11., theme::text_faint())
@@ -267,11 +461,31 @@ fn nav_item(icon: Icon, label: &'static str, trailing: Div) -> Div {
         .child(trailing)
 }
 
-fn hint(text: &'static str) -> Div {
+fn tone(thread: &ThreadRow) -> Rgba {
+    if thread.active || thread.question.is_some() {
+        theme::text()
+    } else if thread.working {
+        theme::text_soft()
+    } else {
+        theme::text_muted()
+    }
+}
+
+fn question_line(id: ThreadId, question: &SharedString) -> AnyElement {
     div()
-        .text_size(px(11.))
-        .text_color(theme::text_muted())
-        .child(text)
+        .debug_selector(move || format!("question-{id}"))
+        .relative()
+        .mt(px(2.))
+        .truncate()
+        .text_size(px(12.))
+        .text_color(theme::accent())
+        .child(question.clone())
+        .with_animation(
+            SharedString::from(format!("question-{id}-{question}")),
+            motion::appear(motion::QUICK_DURATION),
+            |line, shown| line.opacity(shown).top(px(3. * (1. - shown))),
+        )
+        .into_any_element()
 }
 
 fn thread_row(
@@ -289,51 +503,64 @@ fn thread_row(
     let group: SharedString = format!("thread-{id}").into();
     let menu_open = props.open_menu == Some(id);
     let select = on_action.clone();
-    let status = if thread.working {
-        working(Mark::Mori, thread.agent_color, 16.).into_any_element()
-    } else if thread.needs_input {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .text_size(px(11.))
-            .text_color(theme::accent())
-            .child(div().size(px(6.)).rounded_full().bg(theme::accent()))
-            .child("Needs you")
-            .into_any_element()
-    } else {
-        hint(thread.timestamp).into_any_element()
-    };
+    let line = div()
+        .h(px(18.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(thread.title.clone()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .when(!menu_open, |status| {
+                    status.group_hover(group.clone(), Styled::invisible)
+                })
+                .when(menu_open, Styled::invisible)
+                .when(thread.working, |status| {
+                    status.child(grid(thread.agent_color, SPINNER))
+                }),
+        );
     div()
         .relative()
         .child(
-            list_row()
+            div()
                 .id(("thread", id as usize))
+                .debug_selector(move || format!("thread-{id}"))
                 .group(group.clone())
+                .relative()
+                .flex()
+                .flex_col()
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .text_size(px(13.))
+                .text_color(tone(thread))
                 .cursor_pointer()
-                .hover(|style| style.bg(theme::hover()))
-                .when(thread.active || menu_open, |row| row.bg(theme::hover()))
-                .when(thread.active || thread.needs_input, |row| {
-                    row.text_color(theme::text())
+                .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
+                .active(|style| style.bg(theme::ink(0.08)))
+                .when(thread.active || menu_open, |row| {
+                    row.bg(theme::ink(0.07))
+                        .border_1()
+                        .border_color(theme::ink(0.04))
+                })
+                .when(!(thread.active || menu_open), |row| {
+                    row.border_1().border_color(transparent_black())
                 })
                 .on_click(move |_, window, cx| {
                     select(SidebarAction::Go(Place::Thread(id)), window, cx)
                 })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(thread.title.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .when(!menu_open, |status| {
-                            status.group_hover(group.clone(), Styled::invisible)
-                        })
-                        .when(menu_open, Styled::invisible)
-                        .child(status),
+                .child(line)
+                .children(
+                    thread
+                        .question
+                        .as_ref()
+                        .map(|asked| question_line(id, asked)),
                 )
                 .child(more_button(id, menu_open, group, on_action)),
         )
@@ -348,8 +575,9 @@ fn more_button(
     on_action: &OnSidebarAction,
 ) -> Stateful<Div> {
     let on_action = on_action.clone();
-    icon_button(("thread-more", id as usize), 26., 6.)
+    icon_button(("thread-more", id as usize), 24., 6.)
         .absolute()
+        .top(px(3.))
         .right(px(4.))
         .when(!menu_open, |button| {
             button
@@ -449,4 +677,95 @@ fn machine_footer(engine: EngineLink, on_action: OnSidebarAction) -> impl IntoEl
                 })
                 .child(Icon::SETTINGS.render(15., theme::text_muted())),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, Render, TestAppContext};
+
+    use super::*;
+
+    struct Host {
+        open_team: Option<usize>,
+        scroll: Glide,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let row = |id, question: Option<&'static str>| ThreadRow {
+                id,
+                title: "Port the team popup".into(),
+                working: false,
+                agent_color: theme::text(),
+                question: question.map(SharedString::from),
+                pinned: false,
+                active: false,
+            };
+            let on_action: OnSidebarAction = Rc::new(|_, _, _| {});
+            sidebar(
+                &SidebarProps {
+                    rows: vec![row(1, Some("git push origin main")), row(2, None)],
+                    open_menu: None,
+                    renaming: None,
+                    project: "kratos".into(),
+                    scroll: &self.scroll,
+                    engine: EngineLink::On,
+                    folded: &[],
+                    teams: vec![TeamCard {
+                        name: "Night shift".into(),
+                        initial: "N".into(),
+                        picture: None,
+                        members: vec![("Builder", "GPT-5.5"), ("Reviewer", "Opus 5.5")],
+                    }],
+                    open_team: self.open_team,
+                },
+                &on_action,
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_team_tile_opens_its_crew_and_a_waiting_thread_shows_its_question(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let (host, cx) = cx.add_window_view(|_, _| Host {
+            open_team: None,
+            scroll: Glide::new(),
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("crew-Builder").is_none(),
+            "a closed team hides its crew"
+        );
+        let thread = cx
+            .debug_bounds("thread-1")
+            .expect("the waiting thread is drawn");
+        let question = cx
+            .debug_bounds("question-1")
+            .expect("its question is drawn");
+        assert!(
+            thread.contains(&question.center()),
+            "the question sits inside its row"
+        );
+        assert!(
+            question.top() > thread.top() + px(12.),
+            "the question sits under the title"
+        );
+        assert!(
+            cx.debug_bounds("question-2").is_none(),
+            "a resting thread asks nothing"
+        );
+        host.update(cx, |host, cx| {
+            host.open_team = Some(0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let builder = cx
+            .debug_bounds("crew-Builder")
+            .expect("the open team shows its builder");
+        let reviewer = cx.debug_bounds("crew-Reviewer").expect("and its reviewer");
+        assert!(
+            reviewer.top() > builder.top(),
+            "members follow the order of work"
+        );
+    }
 }

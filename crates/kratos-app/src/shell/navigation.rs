@@ -9,7 +9,8 @@ use crate::{
     pulls::PullRequest,
     pulls_page::{DraggedPull, Opening, PullsPage},
     sheet::View,
-    sidebar::{self, OnSidebarAction, SidebarAction, SidebarProps, ThreadRow},
+    sidebar::{self, OnSidebarAction, SidebarAction, SidebarProps, TeamCard, ThreadRow},
+    team::Team,
     threads::{Place, Tab, Thread, ThreadId},
     title_bar::{OnDropPull, TabAction, TabIcon, TabItem, TitleBarProps},
     ui,
@@ -140,6 +141,9 @@ impl Shell {
         match action {
             SidebarAction::Search => self.open_palette(window, cx),
             SidebarAction::Team(editing) => self.open_team(editing, window, cx),
+            SidebarAction::ToggleTeam(at) => {
+                self.open_team = (self.open_team != Some(at)).then_some(at);
+            }
             SidebarAction::Go(place) => self.navigate_to(place, window, cx),
             SidebarAction::OpenMenu(id) => {
                 self.thread_menu = (self.thread_menu != Some(id)).then_some(id);
@@ -147,9 +151,9 @@ impl Shell {
             SidebarAction::CloseMenu => self.thread_menu = None,
             SidebarAction::Pin(id) => {
                 self.thread_menu = None;
-                if let Some(thread) = self.thread_mut(id) {
-                    thread.pinned = !thread.pinned;
-                }
+                self.thread_mut(id)
+                    .into_iter()
+                    .for_each(|thread| thread.pinned ^= true);
             }
             SidebarAction::Rename(id) => self.start_rename(id, window, cx),
             SidebarAction::Delete(id) => self.delete_thread(id, window, cx),
@@ -317,10 +321,9 @@ impl Shell {
             .map(|thread| ThreadRow {
                 id: thread.id,
                 title: thread.title.clone(),
-                timestamp: thread.when,
                 working: thread.is_working(),
                 agent_color: self.appearance.agent_colors.rgb(thread.model.maker),
-                needs_input: thread.needs_you(),
+                question: thread.question(),
                 pinned: thread.pinned,
                 active: active_id == Some(thread.id),
             })
@@ -335,10 +338,24 @@ impl Shell {
                 scroll: &self.sidebar_scroll,
                 engine: self.engine.link_status(),
                 folded: &self.folded_sections,
-                teams: self.teams.iter().map(|team| team.name.clone()).collect(),
+                teams: self.teams.iter().map(team_card).collect(),
+                open_team: self.open_team,
             },
             &on_action,
         )
+    }
+}
+
+fn team_card(team: &Team) -> TeamCard {
+    TeamCard {
+        name: team.name.clone(),
+        initial: team.initial(),
+        picture: team.picture.clone(),
+        members: team
+            .seats()
+            .into_iter()
+            .filter_map(|seat| team.model(seat).map(|model| (seat.label(), model.name)))
+            .collect(),
     }
 }
 
