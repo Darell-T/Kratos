@@ -561,15 +561,23 @@ impl Shell {
     }
 }
 
-pub(super) fn sidebar_width(sidebar_open: bool) -> f32 {
-    if sidebar_open { sidebar::WIDTH } else { 0. }
+pub(super) const FRAME_MARGIN: f32 = 8.;
+
+pub(super) fn panel_origin(sidebar_open: bool) -> Point<Pixels> {
+    let left = if sidebar_open {
+        sidebar::WIDTH
+    } else {
+        FRAME_MARGIN
+    };
+    gpui::point(px(left), px(title_bar::HEIGHT))
 }
 
 pub(super) fn panel_size(window: &Window, sidebar_open: bool) -> Size<Pixels> {
     let viewport = window.viewport_size();
+    let origin = panel_origin(sidebar_open);
     size(
-        viewport.width - px(sidebar_width(sidebar_open)),
-        viewport.height - px(title_bar::HEIGHT),
+        viewport.width - origin.x - px(FRAME_MARGIN),
+        viewport.height - origin.y - px(FRAME_MARGIN),
     )
 }
 

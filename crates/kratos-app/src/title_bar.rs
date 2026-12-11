@@ -3,8 +3,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Div, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea,
-    div, px,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px,
 };
 
 use crate::{
@@ -22,12 +21,6 @@ const TRAFFIC_LIGHTS_WIDTH: f32 = 72.;
 const LEFT_PADDING: f32 = 12.;
 const TAB_WIDTH: f32 = 220.;
 const TAB_ICON_SIZE: f32 = 15.;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Backdrop {
-    Glass,
-    Wallpaper,
-}
 
 #[derive(Clone, Copy)]
 pub(crate) enum TabIcon {
@@ -64,7 +57,6 @@ pub(crate) struct TitleBarProps {
     pub(crate) terminal: (bool, WindowAction),
     pub(crate) usage: Entity<UsageStack>,
     pub(crate) drop_pull: Option<OnDropPull>,
-    pub(crate) backdrop: Backdrop,
     pub(crate) is_fullscreen: bool,
 }
 
@@ -80,7 +72,6 @@ pub(crate) fn title_bar(props: TitleBarProps) -> impl IntoElement {
         terminal: (terminal_open, toggle_terminal),
         usage,
         drop_pull,
-        backdrop,
         is_fullscreen,
     } = props;
     let left_padding = if cfg!(target_os = "macos") {
@@ -121,10 +112,9 @@ pub(crate) fn title_bar(props: TitleBarProps) -> impl IntoElement {
         .id("title-bar")
         .h(px(HEIGHT))
         .flex_none()
-        .when(
-            !theme::uses_backdrop_blur() && backdrop == Backdrop::Glass,
-            |bar| bar.bg(theme::chrome_glass()),
-        )
+        .when(!theme::uses_backdrop_blur(), |bar| {
+            bar.bg(theme::chrome_glass())
+        })
         .flex()
         .items_center()
         .pl(px(left_padding))
@@ -147,7 +137,7 @@ pub(crate) fn title_bar(props: TitleBarProps) -> impl IntoElement {
                 .children(
                     tabs.into_iter()
                         .enumerate()
-                        .map(|(index, item)| tab_element(index, item, &on_tab, backdrop)),
+                        .map(|(index, item)| tab_element(index, item, &on_tab)),
                 )
                 .child(
                     bar_icon_button("new-tab")
@@ -224,12 +214,7 @@ fn pane_toggle_button(id: &'static str, icon: Icon, active: bool) -> Stateful<Di
         ))
 }
 
-fn tab_element(
-    index: usize,
-    item: TabItem,
-    on_tab: &OnTabAction,
-    backdrop: Backdrop,
-) -> impl IntoElement {
+fn tab_element(index: usize, item: TabItem, on_tab: &OnTabAction) -> impl IntoElement {
     let group: SharedString = format!("tab-{index}").into();
     let select = on_tab.clone();
     let close_middle = on_tab.clone();
@@ -256,7 +241,6 @@ fn tab_element(
             .render(TAB_ICON_SIZE, theme::text_muted())
             .into_any_element(),
     };
-    let over_wallpaper = backdrop == Backdrop::Wallpaper;
     div()
         .id(("tab", index))
         .group(group.clone())
@@ -276,19 +260,14 @@ fn tab_element(
         .map(|tab| {
             if item.active {
                 tab.border_color(theme::glass_rim())
-                    .bg(if over_wallpaper {
-                        theme::floating()
-                    } else {
-                        theme::on_glass()
-                    })
+                    .bg(theme::on_glass())
                     .text_color(theme::text())
                     .font_weight(FontWeight::MEDIUM)
             } else {
-                let (inactive_bg, hover_bg) = inactive_tab_backgrounds(backdrop);
                 tab.border_color(gpui::transparent_black())
-                    .when_some(inactive_bg, |tab, fill| tab.bg(fill))
+                    .when(!theme::uses_backdrop_blur(), |tab| tab.bg(theme::ink(0.04)))
                     .text_color(theme::text_muted())
-                    .hover(move |style| style.bg(hover_bg).text_color(theme::text_soft()))
+                    .hover(|style| style.bg(theme::hover()).text_color(theme::text_soft()))
             }
         })
         .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
@@ -319,14 +298,6 @@ fn tab_element(
                 })
                 .child(Icon::X.render(11., theme::text_muted()))
         })
-}
-
-fn inactive_tab_backgrounds(backdrop: Backdrop) -> (Option<Rgba>, Rgba) {
-    if backdrop == Backdrop::Wallpaper {
-        return (Some(theme::floating()), theme::floating_hover());
-    }
-    let rest = (!theme::uses_backdrop_blur()).then(|| theme::ink(0.04));
-    (rest, theme::hover())
 }
 
 #[derive(Clone, Copy)]
@@ -364,32 +335,6 @@ impl CaptionButton {
                 Self::Maximize => window.zoom_window(),
                 Self::Close => window.remove_window(),
             })
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::theme::{Glass, Palette};
-
-    #[test]
-    fn inactive_tab_hover_over_wallpaper_preserves_floating_backing() {
-        for palette in [Palette::KRATOS_DARK, Palette::KRATOS_LIGHT] {
-            for glass in Glass::ALL {
-                theme::set(palette, glass);
-                let floating = theme::floating();
-                let (rest, hover) = inactive_tab_backgrounds(Backdrop::Wallpaper);
-                assert_eq!(rest, Some(floating));
-                assert!(
-                    hover.a >= floating.a,
-                    "hover alpha {} dropped below floating alpha {} for {:?}",
-                    hover.a,
-                    floating.a,
-                    glass
-                );
-                assert_ne!(hover, floating);
-            }
         }
     }
 }

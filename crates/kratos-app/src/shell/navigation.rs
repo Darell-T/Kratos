@@ -11,7 +11,7 @@ use crate::{
     sheet::View,
     sidebar::{self, OnSidebarAction, SidebarAction, SidebarProps, ThreadRow},
     threads::{Place, Tab, Thread, ThreadId},
-    title_bar::{Backdrop, OnDropPull, TabAction, TabIcon, TabItem, TitleBarProps},
+    title_bar::{OnDropPull, TabAction, TabIcon, TabItem, TitleBarProps},
     ui,
 };
 
@@ -245,12 +245,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn title_bar_props(
-        &self,
-        backdrop: Backdrop,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> TitleBarProps {
+    pub(super) fn title_bar_props(&self, window: &Window, cx: &Context<Self>) -> TitleBarProps {
         let tabs = self
             .tabs
             .iter()
@@ -266,7 +261,6 @@ impl Shell {
             .collect();
         let active_tab = &self.tabs[self.active];
         TitleBarProps {
-            backdrop,
             is_fullscreen: window.is_fullscreen(),
             tabs,
             on_tab: Self::callback2(cx, Self::handle_tab_action),

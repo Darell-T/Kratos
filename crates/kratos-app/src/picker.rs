@@ -60,6 +60,12 @@ struct TabSwitch {
     serial: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChipPlace {
+    NewThread,
+    Thread,
+}
+
 pub(crate) struct ModelPicker {
     pub(crate) current: (Model, Effort),
     open: bool,
@@ -73,7 +79,7 @@ pub(crate) struct ModelPicker {
     thumb: Thumb,
     meter_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) colors: Colors,
-    pub(crate) opens_down: bool,
+    pub(crate) place: ChipPlace,
     _keys: gpui::Subscription,
 }
 
@@ -106,7 +112,7 @@ impl ModelPicker {
             thumb: Thumb::new(Effort::default()),
             meter_bounds: Rc::default(),
             colors: Colors::default(),
-            opens_down: false,
+            place: ChipPlace::Thread,
             _keys: keys,
         }
     }
@@ -293,7 +299,9 @@ impl Render for ModelPicker {
                             .text_color(theme::text_muted())
                             .child(effort.within(model).name()),
                     )
-                    .child(Icon::CHEVRON_DOWN.render(10., theme::text_muted())),
+                    .when(self.place == ChipPlace::NewThread, |button| {
+                        button.child(Icon::CHEVRON_DOWN.render(10., theme::text_muted()))
+                    }),
             )
             .when(self.open, |picker| {
                 picker.child(div().absolute().top_0().right_0().child(self.menu(cx)))
@@ -328,7 +336,7 @@ impl ModelPicker {
                 )
                 .child(self.effort_section(cx)),
         );
-        let (anchor, offset) = if self.opens_down {
+        let (anchor, offset) = if self.place == ChipPlace::NewThread {
             (Anchor::TopRight, point(px(0.), px(34.)))
         } else {
             (Anchor::BottomRight, point(px(0.), px(-6.)))

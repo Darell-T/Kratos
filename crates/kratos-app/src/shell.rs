@@ -13,14 +13,14 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnimationExt as _, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Render, SharedString, StyleRefinement, Styled, Subscription, Task, Window, div,
-    px,
+    ParentElement, Pixels, Render, SharedString, Size, StyleRefinement, Styled, Subscription, Task,
+    Window, div, px,
 };
 use gpui_base::input::TextareaState;
 
 use self::{
     conversation::composer_input,
-    panes::{PaneState, panel_size, sidebar_width},
+    panes::{FRAME_MARGIN, PaneState, panel_origin, panel_size},
     settings::{AppearanceState, map_window_appearance},
 };
 use crate::{
@@ -36,7 +36,7 @@ use crate::{
     markdown::{InlineCode, Scope},
     motion,
     palette::{self as command_palette, Palette},
-    picker::{ModelPicker, PickerEvent},
+    picker::{ChipPlace, ModelPicker, PickerEvent},
     provider::Model,
     pull_page::PullPage,
     pulls_page::{OpenPull, PullsPage},
@@ -47,7 +47,7 @@ use crate::{
     theme, themes,
     thread::thread,
     threads::{self, Place, Tab, Thread, ThreadId},
-    title_bar::{self, Backdrop, title_bar},
+    title_bar::{self, title_bar},
     tree::FileTree,
     ui::{self, WindowAction},
     updates::UpdateBanner,
@@ -56,7 +56,7 @@ use crate::{
     zed,
 };
 
-const SIDEBAR_RIGHT_ALPHA_FACTOR: f32 = 0.65;
+const PANEL_RADIUS: f32 = 12.;
 
 type Callback<A> = Rc<dyn Fn(A, &mut Window, &mut App)>;
 type Callback2<A, B> = Rc<dyn Fn(A, B, &mut Window, &mut App)>;
@@ -365,7 +365,11 @@ impl Shell {
         self.picker.update(cx, |picker, _| {
             picker.current = (model, effort);
             picker.colors = colors;
-            picker.opens_down = !in_thread;
+            picker.place = if in_thread {
+                ChipPlace::Thread
+            } else {
+                ChipPlace::NewThread
+            };
         });
         self.access_picker.update(cx, |picker, _| {
             picker.current = access;
@@ -380,7 +384,7 @@ impl Shell {
         let stir = Stir::of(&self.threads);
         let panel = panel_size(window, self.sidebar_open);
         self.wallpaper
-            .prepare_layer(window, panel, sidebar_width(self.sidebar_open), stir)
+            .prepare_layer(window, panel, panel_origin(self.sidebar_open), stir)
     }
 
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -503,11 +507,6 @@ impl Render for Shell {
         } else {
             None
         };
-        let backdrop = if wallpaper_layer.is_some() {
-            Backdrop::Wallpaper
-        } else {
-            Backdrop::Glass
-        };
         self.sidebar_motion.set_visible(self.sidebar_open);
         let sidebar_progress = self.sidebar_motion.progress(window);
         let content = div()
@@ -595,11 +594,10 @@ impl Render for Shell {
                 MouseButton::Left,
                 cx.listener(|shell, _: &MouseUpEvent, _, _| shell.panes.resize_drag = None),
             )
-            .children(wallpaper_layer.map(WallpaperLayer::render))
             .when(sidebar_progress > 0., |shell| {
-                shell.child(sidebar_backdrop(backdrop, sidebar_progress))
+                shell.child(sidebar_backdrop(sidebar_progress))
             })
-            .child(title_bar(self.title_bar_props(backdrop, window, cx)))
+            .child(title_bar(self.title_bar_props(window, cx)))
             .child(
                 div()
                     .flex()
@@ -621,60 +619,62 @@ impl Render for Shell {
                                 ),
                         )
                     })
-                    .child(main_panel(backdrop, content)),
+                    .child(main_panel(
+                        wallpaper_layer,
+                        window.viewport_size(),
+                        sidebar_progress,
+                        content,
+                    )),
             )
             .child(
                 div()
                     .absolute()
                     .top(px(title_bar::HEIGHT + 10.))
-                    .right(px(10.))
+                    .right(px(FRAME_MARGIN + 10.))
                     .child(self.updates.clone()),
             )
             .children(palette_overlay)
     }
 }
 
-fn sidebar_backdrop(backdrop: Backdrop, progress: f32) -> impl IntoElement {
-    let over_wallpaper = backdrop == Backdrop::Wallpaper;
-    let tint = if over_wallpaper && theme::uses_backdrop_blur() {
-        theme::chrome_glass()
-    } else {
-        theme::sidebar_tint()
-    };
-    let top = if over_wallpaper {
-        0.
-    } else {
-        title_bar::HEIGHT
-    };
+fn sidebar_backdrop(progress: f32) -> impl IntoElement {
     div()
         .absolute()
-        .top(px(top))
+        .top(px(title_bar::HEIGHT))
         .bottom_0()
         .left_0()
         .w(px(sidebar::WIDTH * progress))
-        .bg(gpui::linear_gradient(
-            90.,
-            gpui::linear_color_stop(tint, 0.),
-            gpui::linear_color_stop(
-                theme::with_alpha(tint, tint.a * SIDEBAR_RIGHT_ALPHA_FACTOR),
-                1.,
-            ),
-        ))
-        .when(over_wallpaper, |backdrop| {
-            backdrop
-                .border_r_1()
-                .border_color(theme::ink(0.06 * progress))
-        })
+        .bg(theme::sidebar_tint())
 }
 
-fn main_panel(backdrop: Backdrop, content: AnyElement) -> impl IntoElement {
+fn main_panel(
+    wallpaper: Option<WallpaperLayer>,
+    viewport: Size<Pixels>,
+    sidebar_progress: f32,
+    content: AnyElement,
+) -> impl IntoElement {
+    let has_wallpaper = wallpaper.is_some();
+    let left = sidebar::WIDTH * sidebar_progress + FRAME_MARGIN * (1. - sidebar_progress);
     div()
         .relative()
         .flex_1()
         .min_w_0()
-        .when(backdrop == Backdrop::Glass, |panel| {
-            panel.bg(theme::glass())
-        })
+        .ml(px(FRAME_MARGIN * (1. - sidebar_progress)))
+        .mr(px(FRAME_MARGIN))
+        .mb(px(FRAME_MARGIN))
+        .rounded(px(PANEL_RADIUS))
+        .border_1()
+        .border_color(theme::ink(0.07))
+        .when(!has_wallpaper, |panel| panel.bg(theme::glass()))
         .overflow_hidden()
+        .children(wallpaper.map(|layer| {
+            div()
+                .absolute()
+                .left(px(-left))
+                .top(px(-title_bar::HEIGHT))
+                .w(viewport.width)
+                .h(viewport.height)
+                .child(layer.render())
+        }))
         .child(div().absolute().size_full().child(content))
 }

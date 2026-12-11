@@ -10,7 +10,7 @@ use gpui::{
 use image::{Frame, ImageResult, RgbaImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 
-use crate::{home::wallpaper_focus, slider::SliderRange, stir::Stir, theme, title_bar};
+use crate::{home::wallpaper_focus, slider::SliderRange, stir::Stir, theme};
 
 const DITHER_CELL_SIZE: u32 = 2;
 const DITHER_LEVELS: u8 = 8;
@@ -163,11 +163,11 @@ impl WallpaperState {
         &mut self,
         window: &mut Window,
         panel: Size<Pixels>,
-        sidebar_width: f32,
+        panel_origin: Point<Pixels>,
         stir: Stir,
     ) -> Option<WallpaperLayer> {
         let loaded = self.active.as_mut()?;
-        let focus = wallpaper_focus(panel) + point(px(sidebar_width), px(title_bar::HEIGHT));
+        let focus = wallpaper_focus(panel) + panel_origin;
         let placed = loaded.image.placement(window.viewport_size(), focus);
         let scale = window.scale_factor();
         let snap = |length: Pixels| (f32::from(length) * scale).round();
