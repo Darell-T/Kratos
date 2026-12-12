@@ -1,6 +1,5 @@
 use std::{
     f32::consts::{PI, TAU},
-    hash::BuildHasher,
     sync::OnceLock,
     time::Duration,
 };
@@ -17,10 +16,6 @@ use crate::{motion, theme};
 pub(crate) enum Mark {
     Atom,
     Mori,
-    MoriDrawn,
-    Infinity,
-    Ring,
-    Trefoil,
 }
 
 const SHEEN: f32 = 1.8;
@@ -43,37 +38,13 @@ const SWEEP: f32 = 2.;
 const BAND: f32 = 3.;
 
 impl Mark {
-    const ALL: [Self; 6] = [
-        Self::Atom,
-        Self::Mori,
-        Self::MoriDrawn,
-        Self::Infinity,
-        Self::Ring,
-        Self::Trefoil,
-    ];
-
-    pub(crate) fn random(key: impl std::hash::Hash) -> Self {
-        static SALT: OnceLock<std::collections::hash_map::RandomState> = OnceLock::new();
-        let hash = SALT.get_or_init(Default::default).hash_one(key);
-        Self::ALL[(hash % Self::ALL.len() as u64) as usize]
-    }
+    #[cfg(test)]
+    const ALL: [Self; 2] = [Self::Atom, Self::Mori];
 
     fn comets(self) -> usize {
         match self {
             Self::Atom => 3,
-            Self::Mori | Self::Ring => 2,
-            Self::Infinity | Self::Trefoil => 1,
-            Self::MoriDrawn => 0,
-        }
-    }
-
-    fn tail(self) -> f32 {
-        match self {
-            Self::Atom | Self::Mori => 0.32,
-            Self::Ring => 0.38,
-            Self::Infinity => 0.55,
-            Self::Trefoil => 0.6,
-            Self::MoriDrawn => 0.,
+            Self::Mori => 2,
         }
     }
 
@@ -81,14 +52,6 @@ impl Mark {
         match self {
             Self::Atom => orbit(index, surge(time / 1.2 + index as f32 / 6.)),
             Self::Mori => mirrored(mori_half(there_and_back(time)), index == 1),
-            Self::Ring => {
-                let sway = 0.05 * (TAU * time / 1.2).sin();
-                let sway = if index == 0 { sway } else { 0.5 - sway };
-                ring(time / 1.2 + sway)
-            }
-            Self::Infinity => infinity(surge(time / CYCLE)),
-            Self::Trefoil => trefoil(surge(time / CYCLE)),
-            Self::MoriDrawn => (0., 0.),
         }
     }
 }
@@ -224,26 +187,6 @@ fn orbit(index: usize, share: f32) -> (f32, f32) {
         along * tilt.cos() - across * tilt.sin(),
         along * tilt.sin() + across * tilt.cos(),
     )
-}
-
-fn ring(share: f32) -> (f32, f32) {
-    let angle = share * TAU - PI / 2.;
-    (angle.cos() * 0.82, angle.sin() * 0.82)
-}
-
-fn infinity(share: f32) -> (f32, f32) {
-    let angle = share * TAU;
-    let squash = 1. + angle.sin().powi(2);
-    (
-        angle.cos() / squash,
-        angle.sin() * angle.cos() / squash * 1.25,
-    )
-}
-
-fn trefoil(share: f32) -> (f32, f32) {
-    let angle = share * TAU;
-    let reach = (3. * angle).cos();
-    (reach * angle.cos(), reach * angle.sin())
 }
 
 fn mirrored((x, y): (f32, f32), flip: bool) -> (f32, f32) {
@@ -394,25 +337,14 @@ fn paint_mark(mark: Mark, color: Rgba, bounds: Bounds<Pixels>, window: &mut Wind
             canvas.dot(canvas.middle, nucleus, canvas.faded(0.9), window);
         }
         Mark::Mori => paint_outline(&canvas, window),
-        Mark::MoriDrawn => paint_drawn(&canvas, time, window),
-        _ => {}
     }
     for index in 0..mark.comets() {
-        paint_comet(
-            &canvas,
-            |at| mark.head(index, at),
-            (time, mark.tail()),
-            window,
-        );
+        paint_comet(&canvas, |at| mark.head(index, at), time, window);
     }
 }
 
-fn paint_comet(
-    canvas: &Canvas,
-    head: impl Fn(f32) -> (f32, f32),
-    (time, tail): (f32, f32),
-    window: &mut Window,
-) {
+fn paint_comet(canvas: &Canvas, head: impl Fn(f32) -> (f32, f32), time: f32, window: &mut Window) {
+    let tail = 0.32;
     for piece in (0..TAIL_PIECES).rev() {
         let back = |piece: usize| time - tail * piece as f32 / TAIL_PIECES as f32;
         let fresh = 1. - piece as f32 / TAIL_PIECES as f32;
@@ -440,27 +372,6 @@ fn paint_outline(canvas: &Canvas, window: &mut Window) {
             canvas.faded(OUTLINE_ALPHA),
             window,
         );
-    }
-}
-
-fn paint_drawn(canvas: &Canvas, time: f32, window: &mut Window) {
-    let at = time.rem_euclid(CYCLE);
-    let written = ease(at / 1.4);
-    let rubbed = ease((at - 1.) / 1.4);
-    let pieces = 48;
-    for piece in 0..pieces {
-        let along = |piece: usize| rubbed + (written - rubbed) * piece as f32 / pieces as f32;
-        let fresh = 0.35 + 0.65 * (piece + 1) as f32 / pieces as f32;
-        canvas.line(
-            mori_whole(along(piece)),
-            mori_whole(along(piece + 1)),
-            canvas.span(TAIL_WIDTH, TAIL_FLOOR),
-            canvas.faded(fresh),
-            window,
-        );
-    }
-    if written > rubbed {
-        canvas.head(mori_whole(written), window);
     }
 }
 
@@ -628,15 +539,6 @@ mod tests {
             (lo.min(step), hi.max(step))
         });
         assert!(long / short < 1.2, "steps range from {short} to {long}");
-    }
-
-    #[test]
-    fn a_key_keeps_its_mark_and_keys_spread_over_every_mark() {
-        assert_eq!(Mark::random((3, 1)), Mark::random((3, 1)));
-        let seen: std::collections::HashSet<_> = (0..200)
-            .map(|key| format!("{:?}", Mark::random(key)))
-            .collect();
-        assert_eq!(seen.len(), Mark::ALL.len());
     }
 
     #[test]

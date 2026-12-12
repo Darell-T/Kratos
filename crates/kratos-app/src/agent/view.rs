@@ -267,8 +267,7 @@ fn status_row(icon: impl IntoElement) -> Div {
 
 const ROW_HEIGHT: f32 = 26.;
 const ICON_COLUMN: f32 = 24.;
-const MARK_SIDE: f32 = 30.;
-const ORB_SIDE: f32 = 20.;
+const ORB_SIDE: f32 = 32.;
 const ICON_SIDE: f32 = 13.;
 
 fn thinking(seconds: u32, done: bool, color: Rgba) -> impl IntoElement {
@@ -277,7 +276,7 @@ fn thinking(seconds: u32, done: bool, color: Rgba) -> impl IntoElement {
             .text_color(theme::text_muted())
             .child(format!("Thought for {seconds}s"))
     } else {
-        status_row(reasoning_orb(ORB_SIDE)).child(shimmer("Thinking", color))
+        status_row(orb(Look::Reasoning, ORB_SIDE)).child(shimmer("Thinking", color))
     }
 }
 
@@ -305,8 +304,13 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
     let icon = tool.icon().render(ICON_SIDE, theme::text_muted());
     let row = match (done, moving) {
         (true, _) => status_row(icon).child(finished),
-        (false, true) => status_row(working(Mark::random((entry, step)), color, MARK_SIDE))
-            .child(shimmer(running, color)),
+        (false, true) => {
+            let look = match tool {
+                Tool::Search | Tool::Read => Look::Searching,
+                Tool::Edit(_) | Tool::Changed | Tool::Run => Look::Working,
+            };
+            status_row(orb(look, ORB_SIDE)).child(shimmer(running, color))
+        }
         (false, false) => status_row(icon).child(running),
     };
     let is_file = matches!(tool, Tool::Read | Tool::Edit(_));

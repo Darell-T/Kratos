@@ -14,9 +14,9 @@ use crate::{
     live::{End, Live, Part},
     markdown::{self, Scope},
     motion,
-    orb::reasoning_orb,
+    orb::{Look, orb},
     theme,
-    working::{Mark, shimmer, working},
+    working::shimmer,
 };
 
 mod view;

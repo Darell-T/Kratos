@@ -4,7 +4,8 @@ const TURN_MS: f64 = 6500.;
 const TILT_DEGREES: f64 = 20.;
 const DOTS_PER_PX: f64 = 4.;
 const FEWEST_DOTS: usize = 8;
-const SMALLEST_RADIUS: f64 = 0.45;
+const DOT_SIZE: f64 = 1.5;
+pub(super) const SMALLEST_RADIUS: f64 = 0.45;
 const HOP_MS: f64 = 220.;
 const TAIL: usize = 5;
 const REACH: usize = 24;
@@ -43,9 +44,9 @@ impl Clock {
     }
 }
 
-type Point = [f64; 3];
+pub(super) type Point = [f64; 3];
 
-struct View {
+pub(super) struct View {
     sin_yaw: f64,
     cos_yaw: f64,
     sin_tilt: f64,
@@ -53,8 +54,8 @@ struct View {
 }
 
 impl View {
-    fn at(time_ms: f64) -> Self {
-        let yaw = time_ms / TURN_MS * TAU;
+    pub(super) fn at(time_ms: f64, turn_ms: f64) -> Self {
+        let yaw = time_ms / turn_ms * TAU;
         let tilt = TILT_DEGREES.to_radians();
         Self {
             sin_yaw: yaw.sin(),
@@ -64,7 +65,7 @@ impl View {
         }
     }
 
-    fn project(&self, [x, y, z]: Point) -> Point {
+    pub(super) fn project(&self, [x, y, z]: Point) -> Point {
         let turned_z = -x * self.sin_yaw + z * self.cos_yaw;
         [
             x * self.cos_yaw + z * self.sin_yaw,
@@ -89,12 +90,11 @@ pub(super) struct Reasoning {
 
 impl Reasoning {
     pub(super) fn new(side: f32) -> Self {
-        let count = ((f64::from(side) * DOTS_PER_PX).round() as usize).max(FEWEST_DOTS);
-        let points = fibonacci_sphere(count);
-        let neighbors = (0..count).map(|i| nearest(&points, i)).collect();
+        let points = sphere(side);
+        let neighbors = (0..points.len()).map(|i| nearest(&points, i)).collect();
         Self {
             side,
-            dot_scale: (f64::from(side) / 64.).powf(0.6) * 0.72,
+            dot_scale: dot_scale(side),
             points,
             neighbors,
             walk: Vec::with_capacity(REMEMBERED + 1),
@@ -102,12 +102,8 @@ impl Reasoning {
         }
     }
 
-    pub(super) fn is_sized(&self, side: f32) -> bool {
-        self.side.to_bits() == side.to_bits()
-    }
-
     pub(super) fn frame(&mut self, time_ms: f64, dots: &mut Vec<Dot>) {
-        let view = View::at(time_ms);
+        let view = View::at(time_ms, TURN_MS);
         let step = time_ms / HOP_MS;
         self.advance(step.floor() as i64, &view);
         let sparks = self.sparks(step.fract());
@@ -191,7 +187,12 @@ impl Reasoning {
     }
 }
 
-fn fibonacci_sphere(count: usize) -> Vec<Point> {
+pub(super) fn dot_scale(side: f32) -> f64 {
+    (f64::from(side) / 64.).powf(0.6) * 0.72 * DOT_SIZE
+}
+
+pub(super) fn sphere(side: f32) -> Vec<Point> {
+    let count = ((f64::from(side) * DOTS_PER_PX).round() as usize).max(FEWEST_DOTS);
     let golden = PI * (3. - 5_f64.sqrt());
     (0..count)
         .map(|i| {
@@ -217,12 +218,12 @@ fn nearest(points: &[Point], of: usize) -> Vec<usize> {
     others
 }
 
-fn hash(n: f64) -> f64 {
+pub(super) fn hash(n: f64) -> f64 {
     let s = (n * 127.1).sin() * 43758.5453;
     s - s.floor()
 }
 
-fn ease(x: f64) -> f64 {
+pub(super) fn ease(x: f64) -> f64 {
     (1. - (PI * x).cos()) / 2.
 }
 
