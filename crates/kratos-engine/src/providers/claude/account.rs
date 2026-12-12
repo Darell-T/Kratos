@@ -1,10 +1,13 @@
-use kratos_claude_client::{RateLimitEvent, RateLimitStatus, RequestError, UsageRead};
+use kratos_claude_client::{
+    Initialize, Launch, RateLimitEvent, RateLimitStatus, RequestError, SessionId, SessionStart,
+    UsageRead, connect,
+};
 use kratos_protocol::{Provider, ThreadId, Timestamp};
+use uuid::Uuid;
 
-use super::ProviderError;
 use super::actor::{Actor, Done, Reply};
-use super::limits;
 use super::threads::Rejection;
+use super::{ClaudeSettings, ProviderError, limits, permissions, release, wire};
 use crate::usage::timestamp_of_unix;
 
 impl Actor {
@@ -20,20 +23,71 @@ impl Actor {
         self.signed_in.as_deref() == plan
     }
 
-    pub(super) fn refresh_open_usage(&self, reply: Reply<()>) {
+    pub(super) fn refresh_account_usage(&mut self, reply: Reply<()>) {
         let used_last = self
             .threads
             .iter()
             .filter_map(|(thread_id, thread)| Some((thread.open()?.last_active, thread_id)))
             .max_by_key(|(last_active, _)| *last_active)
             .map(|(_, thread_id)| thread_id.clone());
-        match used_last {
-            Some(thread_id) => self.read_usage(&thread_id, Some(reply)),
-            None => {
-                let _ = reply.send(Err(ProviderError::Unavailable(
-                    "no Claude session is open to ask".into(),
-                )));
+        if let Some(thread_id) = used_last {
+            self.read_usage(&thread_id, Some(reply));
+            return;
+        }
+        if !self.lifecycle.may_start_messages() {
+            let _ = reply.send(Err(ProviderError::Unavailable(
+                "Claude is not available right now".into(),
+            )));
+            return;
+        }
+        self.usage_probe.push(reply);
+        if self.usage_probe.len() > 1 {
+            return;
+        }
+        let settings = self.settings.clone();
+        let generation = self.usage.generation(Provider::Claude);
+        self.spawn(async move {
+            let (plan, result) = match probe_usage(settings).await {
+                Ok((plan, read)) => (plan, Ok(read)),
+                Err(error) => (None, Err(error)),
+            };
+            Done::UsageProbed {
+                generation,
+                plan,
+                result,
             }
+        });
+    }
+
+    pub(super) fn on_usage_probed(
+        &mut self,
+        generation: u64,
+        plan: Option<String>,
+        result: Result<UsageRead, String>,
+    ) {
+        let waiters = std::mem::take(&mut self.usage_probe);
+        let outcome = if self.usage.generation(Provider::Claude) != generation {
+            Err("The Claude account changed while Kratos checked its usage".into())
+        } else {
+            match result {
+                Ok(read) => {
+                    self.note_plan(plan.as_deref());
+                    let current = self.usage.generation(Provider::Claude);
+                    self.record_read(current, plan, &read)
+                }
+                Err(reason) => Err(reason),
+            }
+        };
+        if let Err(reason) = &outcome {
+            self.usage
+                .record_unavailable(Provider::Claude, reason.clone());
+        }
+        for waiter in waiters {
+            let reply = outcome
+                .as_ref()
+                .copied()
+                .map_err(|reason| ProviderError::Unavailable(reason.clone()));
+            let _ = waiter.send(reply);
         }
     }
 
@@ -137,4 +191,28 @@ impl Actor {
                 .record_unavailable(Provider::Claude, error.to_string()),
         }
     }
+}
+
+async fn probe_usage(settings: ClaudeSettings) -> Result<(Option<String>, UsageRead), String> {
+    release::supported(&settings.program, &settings.env_set).await?;
+    let mut launch = Launch::new(
+        settings.program,
+        std::env::temp_dir(),
+        SessionStart::New(SessionId::from(Uuid::new_v4())),
+    );
+    launch.env_set = settings.env_set;
+    launch.control_timeout = settings.control_timeout;
+    launch.max_line_bytes = settings.max_line_bytes;
+    let (claude, _incoming, initialized) =
+        connect(launch, Initialize::default(), permissions::startup)
+            .await
+            .map_err(|error| error.to_string())?;
+    let plan = wire::plan(&initialized);
+    let usage = claude
+        .usage()
+        .await
+        .map_err(|error| format!("Claude did not report the account's usage: {error}"));
+    claude.close().await;
+    let read = usage?;
+    Ok((plan.or_else(|| read.subscription_type.clone()), read))
 }

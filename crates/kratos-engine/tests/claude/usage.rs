@@ -935,21 +935,29 @@ async fn a_retry_frame_the_crate_cannot_read_leaves_no_error_on_the_running_turn
 }
 
 #[tokio::test]
-async fn a_report_reads_claude_through_an_open_session_and_never_starts_one() {
+async fn a_report_reuses_an_open_session_and_probes_when_none_is_open() {
     let harness = Harness::start(Options {
         idle_close: Duration::from_millis(300),
         ..Options::default()
     })
     .await;
-    let launch = harness.begin(A, 1).await;
+    harness.set_plan("Claude Max");
+    harness.provider.refresh_account_usage().await.unwrap();
+    let probe = harness.launch(1).await;
+    harness.wait_ended(&probe).await;
+    let usage = harness.usage.account(Provider::Claude).unwrap();
+    assert_eq!(usage.plan.as_deref(), Some("Claude Max"));
+    assert_eq!(unified_percents(&usage), (Some(19), Some(7)));
+
+    let launch = harness.begin(A, 2).await;
     harness.finish(&launch, &[A], json!({})).await;
     read_says(&harness, &launch, 42, RESET).await;
-    harness.provider.refresh_open_usage().await.unwrap();
+    harness.provider.refresh_account_usage().await.unwrap();
     let usage = harness.usage.account(Provider::Claude).unwrap();
     assert_eq!(unified_percents(&usage).0, Some(42));
-
-    harness.wait_ended(&launch).await;
-    assert!(harness.provider.refresh_open_usage().await.is_err());
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(harness.launches().len(), 1, "a report started a CLI");
+    assert_eq!(
+        harness.launches().len(),
+        2,
+        "an open session handled the refresh without starting another CLI"
+    );
 }

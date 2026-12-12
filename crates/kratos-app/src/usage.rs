@@ -7,7 +7,7 @@ use gpui::{
 
 use std::time::SystemTime;
 
-use kratos_protocol::{Provider as EngineProvider, UsageBucket, UsageReport};
+use kratos_protocol::{Allowance, Provider as EngineProvider, UsageBucket, UsageReport};
 
 use crate::{
     frost::{drop_shadow, floating_card},
@@ -34,6 +34,7 @@ pub(crate) struct Limit {
 pub(crate) struct Subscription {
     pub(crate) provider: Provider,
     pub(crate) plan: String,
+    pub(crate) blocked: bool,
     pub(crate) limits: Vec<Limit>,
 }
 
@@ -46,37 +47,81 @@ pub(crate) fn subscriptions(report: &UsageReport) -> Vec<Subscription> {
     report
         .accounts
         .iter()
-        .map(|account| Subscription {
-            provider: match account.provider {
+        .map(|account| {
+            let provider = match account.provider {
                 EngineProvider::Claude => Provider::Claude,
                 EngineProvider::Codex => Provider::OpenAi,
-            },
-            plan: account.plan.as_deref().map(plan_name).unwrap_or_default(),
-            limits: account.buckets.iter().flat_map(limits).collect(),
+            };
+            Subscription {
+                provider,
+                plan: account
+                    .plan
+                    .as_deref()
+                    .map(|plan| plan_name(provider, plan))
+                    .unwrap_or_default(),
+                blocked: matches!(account.allowance, Allowance::Blocked),
+                limits: account.buckets.iter().flat_map(limits).collect(),
+            }
         })
-        .filter(|subscription| !subscription.plan.is_empty() || !subscription.limits.is_empty())
+        .filter(|subscription| {
+            !subscription.plan.is_empty() || !subscription.limits.is_empty() || subscription.blocked
+        })
         .collect()
 }
 
-fn plan_name(plan: &str) -> String {
-    let mut letters = plan.chars();
+fn plan_name(provider: Provider, plan: &str) -> String {
+    let trimmed = plan.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let prefixes: &[&str] = match provider {
+        Provider::Claude => &["claude "],
+        Provider::OpenAi => &["openai ", "chatgpt "],
+        Provider::GrokBuild => &["grok build ", "grok "],
+    };
+    let bare = prefixes
+        .iter()
+        .find_map(|prefix| {
+            lower
+                .starts_with(prefix)
+                .then(|| trimmed[prefix.len()..].trim())
+        })
+        .unwrap_or(trimmed);
+    let mut letters = bare.chars();
     letters
         .next()
         .map(|first| first.to_uppercase().chain(letters).collect())
         .unwrap_or_default()
 }
 
+fn left_percent(limit: &Limit) -> u32 {
+    (100. - (limit.used.clamp(0., 1.) * 100.).round()).max(0.) as u32
+}
+
+fn most_constrained(subscription: &Subscription) -> Option<&Limit> {
+    subscription
+        .limits
+        .iter()
+        .max_by(|a, b| a.used.total_cmp(&b.used))
+}
+
 fn limits(bucket: &UsageBucket) -> impl Iterator<Item = Limit> + '_ {
+    let reached = bucket.reached.is_some();
     [&bucket.primary, &bucket.secondary]
         .into_iter()
         .flatten()
-        .map(move |window| Limit {
-            period: match &bucket.name {
-                Some(name) => format!("{} {name}", period_name(window.window_minutes)),
-                None => period_name(window.window_minutes),
-            },
-            used: window.used_percent.clamp(0, 100) as f32 / 100.,
-            resets_at: window.resets_at.as_ref().map(|at| at.instant()),
+        .map(move |window| {
+            let used = if reached && window.used_percent >= 100 {
+                1.
+            } else {
+                window.used_percent.clamp(0, 100) as f32 / 100.
+            };
+            Limit {
+                period: match &bucket.name {
+                    Some(name) => format!("{} {name}", period_name(window.window_minutes)),
+                    None => period_name(window.window_minutes),
+                },
+                used,
+                resets_at: window.resets_at.as_ref().map(|at| at.instant()),
+            }
         })
 }
 
@@ -304,51 +349,83 @@ fn subscription_row(entry: &Subscription) -> impl IntoElement {
         )
 }
 
-pub(crate) fn headline(subscription: Subscription) -> Option<impl IntoElement> {
-    let limit = subscription.limits.first()?.clone();
-    Some(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_size(px(11.5))
-            .text_color(theme::text_muted())
-            .child(
-                format!("{} {}", subscription.provider.name(), subscription.plan)
-                    .trim_end()
-                    .to_owned(),
-            )
-            .child(
-                div()
-                    .w(px(96.))
-                    .flex_none()
-                    .h(px(3.))
-                    .rounded_full()
-                    .bg(theme::on_glass())
-                    .child(
-                        div()
-                            .h_full()
-                            .w(gpui::relative(limit.used))
-                            .rounded_full()
-                            .bg(usage_color(limit.used)),
-                    ),
-            )
-            .child(
-                div()
-                    .font_family(theme::MONO_FONT)
-                    .text_size(px(11.))
-                    .text_color(theme::text_soft())
-                    .child(format!("{:.0}%", limit.used * 100.)),
-            )
-            .child(div().min_w_0().truncate().child(format!(
-                "of {} · resets in {}",
-                limit.period.to_lowercase(),
-                resets_in(&limit, SystemTime::now())
-            ))),
-    )
+pub(crate) fn headline(subscription: Subscription) -> Option<gpui::Div> {
+    let title = format!("{} {}", subscription.provider.name(), subscription.plan)
+        .trim_end()
+        .to_owned();
+    let Some(limit) = most_constrained(&subscription).cloned() else {
+        return (!subscription.plan.is_empty() || subscription.blocked)
+            .then(|| headline_without_limits(title, subscription.blocked));
+    };
+    Some(headline_with_limit(title, &limit, subscription.blocked))
+}
+
+fn headline_without_limits(title: String, blocked: bool) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(11.5))
+        .text_color(theme::text_muted())
+        .child(title)
+        .when(blocked, |row| {
+            row.child(div().text_color(usage_color(1.)).child("Limit reached"))
+        })
+}
+
+fn headline_with_limit(title: String, limit: &Limit, blocked: bool) -> gpui::Div {
+    let left = left_percent(limit);
+    let (bar_used, status, color, prefix) = if left == 0 || blocked {
+        (1., "Limit reached".to_owned(), usage_color(1.), "")
+    } else {
+        (
+            limit.used,
+            format!("{left}% left"),
+            Hsla::from(theme::text_soft()),
+            "of ",
+        )
+    };
+    let detail = format!(
+        "{prefix}{} · resets in {}",
+        limit.period.to_lowercase(),
+        resets_in(limit, SystemTime::now())
+    );
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(11.5))
+        .text_color(theme::text_muted())
+        .child(title)
+        .child(
+            div()
+                .w(px(80.))
+                .flex_none()
+                .h(px(3.))
+                .rounded_full()
+                .bg(theme::on_glass())
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(bar_used))
+                        .rounded_full()
+                        .bg(usage_color(bar_used)),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .font_family(theme::MONO_FONT)
+                .text_size(px(11.))
+                .text_color(color)
+                .child(status),
+        )
+        .child(div().min_w_0().truncate().child(detail))
 }
 
 pub(crate) fn limit_line(limit: &Limit) -> impl IntoElement {
+    let left = left_percent(limit);
+    let done = left == 0;
     div()
         .flex()
         .items_center()
@@ -372,13 +449,21 @@ pub(crate) fn limit_line(limit: &Limit) -> impl IntoElement {
         )
         .child(
             div()
-                .w(px(32.))
+                .w(px(56.))
                 .flex_none()
                 .flex()
                 .justify_end()
                 .font_family(theme::MONO_FONT)
-                .text_color(theme::text_soft())
-                .child(format!("{:.0}%", limit.used * 100.)),
+                .text_color(if done {
+                    usage_color(1.)
+                } else {
+                    Hsla::from(theme::text_soft())
+                })
+                .child(if done {
+                    "Done".to_owned()
+                } else {
+                    format!("{left}% left")
+                }),
         )
         .child(
             div()
@@ -401,10 +486,10 @@ mod tests {
               "buckets": [{ "limitId": "codex", "name": null, "reached": null, "secondary": null,
                 "primary": { "usedPercent": 13, "windowMinutes": 43200, "resetsAt": "2026-12-28T04:37:36.000Z" } }],
               "readAt": "2026-12-12T20:50:11.831Z" },
-            { "provider": "claude", "account": null, "plan": "pro", "allowance": { "state": "allowed" },
+            { "provider": "claude", "account": null, "plan": "Claude Pro", "allowance": { "state": "allowed" },
               "buckets": [{ "limitId": "unified", "name": null, "reached": null,
-                "primary": { "usedPercent": 38, "windowMinutes": 300, "resetsAt": null },
-                "secondary": { "usedPercent": 97, "windowMinutes": 10080, "resetsAt": null } }],
+                "primary": { "usedPercent": 9, "windowMinutes": 300, "resetsAt": null },
+                "secondary": { "usedPercent": 99, "windowMinutes": 10080, "resetsAt": null } }],
               "readAt": "2026-12-12T20:50:11.831Z" },
             { "provider": "claude", "account": null, "plan": null,
               "allowance": { "state": "unavailable", "reason": "not signed in" },
@@ -427,13 +512,12 @@ mod tests {
             summary,
             [
                 (Provider::OpenAi, "Free", vec![("Monthly", 13)]),
-                (
-                    Provider::Claude,
-                    "Pro",
-                    vec![("5-hour", 38), ("Weekly", 97)]
-                ),
+                (Provider::Claude, "Pro", vec![("5-hour", 9), ("Weekly", 99)]),
             ]
         );
+        let tightest = most_constrained(&shown[1]).unwrap();
+        assert_eq!(tightest.period, "Weekly");
+        assert_eq!(left_percent(tightest), 1);
         let resets = shown[0].limits[0].resets_at.unwrap();
         let day = std::time::Duration::from_secs(86_400);
         assert_eq!(resets_in(&shown[0].limits[0], resets - day * 3), "3d");

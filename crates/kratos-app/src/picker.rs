@@ -319,11 +319,13 @@ impl ModelPicker {
         let searching = !self.query(cx).is_empty();
         let active_provider = match self.tab {
             ModelTab::Subscription(provider) if !searching => provider,
-            _ => self.current.0.subscription,
+            _ => self
+                .visible_models(cx)
+                .get(self.highlighted)
+                .map(|model| model.subscription)
+                .unwrap_or(self.current.0.subscription),
         };
-        let headline = (!searching)
-            .then(|| usage::subscription(active_provider, cx).and_then(usage::headline))
-            .flatten();
+        let headline = usage::subscription(active_provider, cx).and_then(usage::headline);
         let contents = div()
             .m(px(-4.))
             .flex()

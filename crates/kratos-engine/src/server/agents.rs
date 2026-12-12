@@ -221,7 +221,7 @@ pub(super) async fn usage(State(state): State<ServerState>) -> Response {
     };
     let claude = async {
         if let Ok(claude) = &state.providers.claude {
-            let _ = tokio::time::timeout(USAGE_REFRESH_WAIT, claude.refresh_open_usage()).await;
+            let _ = tokio::time::timeout(USAGE_REFRESH_WAIT, claude.refresh_account_usage()).await;
         }
     };
     tokio::join!(codex, claude);
