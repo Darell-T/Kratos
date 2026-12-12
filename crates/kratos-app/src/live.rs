@@ -44,6 +44,22 @@ pub(crate) enum End {
     Failed,
 }
 
+pub(crate) fn context_used(followed: &Followed) -> Option<f32> {
+    let usage = match followed {
+        Followed::Live(LiveUpdate::Context { usage, .. }) => usage,
+        Followed::Event(event) => match &event.event {
+            ThreadEventBody::TurnCompleted {
+                context: Some(usage),
+                ..
+            } => usage,
+            _ => return None,
+        },
+        Followed::Live(_) => return None,
+    };
+    let window = usage.context_window.filter(|window| *window > 0)?;
+    Some(usage.total_tokens as f32 / window as f32)
+}
+
 pub(crate) struct Live {
     pub(crate) started: Instant,
     pub(crate) parts: Vec<Part>,
@@ -292,6 +308,43 @@ mod tests {
             at: kratos_protocol::Timestamp::now().expect("the clock reads"),
             event: body,
         })
+    }
+
+    fn usage(total_tokens: i64, context_window: Option<i64>) -> kratos_protocol::ContextUsage {
+        kratos_protocol::ContextUsage {
+            input_tokens: total_tokens,
+            cached_input_tokens: 0,
+            output_tokens: 0,
+            reasoning_output_tokens: 0,
+            total_tokens,
+            context_window,
+        }
+    }
+
+    #[test]
+    fn context_use_is_read_from_live_updates_and_finished_turns() {
+        let during = Followed::Live(LiveUpdate::Context {
+            turn_id: turn(),
+            usage: usage(50_000, Some(200_000)),
+        });
+        let after = event(ThreadEventBody::TurnCompleted {
+            turn_id: turn(),
+            outcome: TurnOutcome::Completed,
+            changes: kratos_protocol::TurnChanges {
+                files: Vec::new(),
+                edited_since_command: false,
+                ran_command: false,
+            },
+            context: Some(usage(150_000, Some(200_000))),
+        });
+        let no_window = Followed::Live(LiveUpdate::Context {
+            turn_id: turn(),
+            usage: usage(50_000, None),
+        });
+        assert_eq!(
+            [during, after, no_window, delta("a", "hi")].map(|followed| context_used(&followed)),
+            [Some(0.25), Some(0.75), None, None]
+        );
     }
 
     fn delta(item: &str, delta: &str) -> Followed {

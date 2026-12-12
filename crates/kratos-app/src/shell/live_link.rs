@@ -7,7 +7,7 @@ use crate::{
     agent::{Answer, Turn},
     attached,
     engine::{self, Engine},
-    live::Live,
+    live::{self, Live},
     threads::{Entry, Thread, ThreadId},
 };
 
@@ -112,6 +112,9 @@ impl Shell {
         };
         let mut changed = false;
         for event in batch {
+            if let Some(used) = live::context_used(&event) {
+                thread.context = Some(used);
+            }
             if let Some(live) = active_live_turn(thread) {
                 changed |= live.apply(event);
             }

@@ -6,7 +6,7 @@ pub(crate) type OpenFile = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 pub(crate) enum Act {
     Open(SharedString),
     Toggle(usize),
-    Fold(usize),
+    Fold(usize, bool),
     Answer(Answer),
     Copy,
     CopyText {
@@ -27,11 +27,19 @@ pub(crate) fn turn(turn: &Turn, entry: usize, last: bool, scope: &Scope) -> impl
     let (shown, status) = turn.progress();
     let moving = status == Status::Working;
     let group: SharedString = format!("turn-{entry}").into();
-    let parts: Vec<AnyElement> = runs(shown)
+    let runs = runs(shown);
+    let last_run = runs.len().saturating_sub(1);
+    let parts: Vec<AnyElement> = runs
         .into_iter()
-        .flat_map(|(start, run)| {
+        .enumerate()
+        .flat_map(|(index, (start, run))| {
             if run.iter().any(|step| matches!(step, Shown::Call { .. })) {
-                vec![steps(start, run, turn, entry, moving, scope)]
+                let pace = match (moving, index == last_run) {
+                    (false, _) => Pace::Resting,
+                    (true, false) => Pace::Moving,
+                    (true, true) => Pace::Live,
+                };
+                vec![steps(start, run, turn, entry, pace, scope)]
             } else {
                 run.into_iter()
                     .enumerate()
@@ -76,7 +84,7 @@ fn part(
 ) -> AnyElement {
     match shown {
         Shown::Thinking { seconds, done } => {
-            thinking(seconds, done || !moving, scope.agent_color, (entry, index)).into_any_element()
+            thinking(seconds, done || !moving, scope.agent_color).into_any_element()
         }
         Shown::Call {
             step,
@@ -110,75 +118,123 @@ fn part(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    Resting,
+    Moving,
+    Live,
+}
+
 fn steps(
     start: usize,
     run: Vec<Shown>,
     turn: &Turn,
     entry: usize,
-    moving: bool,
+    pace: Pace,
     scope: &Scope,
 ) -> AnyElement {
-    let open = !turn.folded.contains(&start);
+    let moving = pace != Pace::Resting;
+    let live = pace == Pace::Live;
+    let open = turn.run_is_open(start, live);
     let count = run.len();
+    let (title, detail) = run_summary(&run);
+    let heading = if live {
+        shimmer(title, scope.agent_color).into_any_element()
+    } else {
+        div()
+            .text_color(theme::text_soft())
+            .child(title)
+            .into_any_element()
+    };
     let act = scope.act.clone();
+    let to = if open { 0.25 } else { 0. };
     let summary = status_row(
-        if open {
-            Icon::CHEVRON_DOWN
-        } else {
-            Icon::CHEVRON_RIGHT
-        }
-        .render(12., theme::text_muted()),
+        Icon::CHEVRON_RIGHT
+            .render(12., theme::text_muted())
+            .with_animation(
+                SharedString::from(format!("steps-turn-{entry}-{start}-{open}")),
+                motion::appear(motion::QUICK_DURATION),
+                move |chevron, turned| {
+                    chevron.with_transformation(Transformation::rotate(percentage(to * turned)))
+                },
+            ),
     )
     .id((SharedString::from(format!("steps-{entry}")), start))
     .text_color(theme::text_muted())
     .cursor_pointer()
     .hover(|style| style.text_color(theme::text_soft()))
-    .on_click(move |_, window, cx| act(entry, Act::Fold(start), window, cx))
-    .child(steps_summary(count));
+    .on_click(move |_, window, cx| act(entry, Act::Fold(start, !open), window, cx))
+    .child(heading)
+    .when(!detail.is_empty(), |row| {
+        row.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme::text_faint())
+                .child(format!("· {detail}")),
+        )
+    });
     let rows: Vec<AnyElement> = run
         .into_iter()
         .enumerate()
         .map(|(offset, step)| {
             let row = part(step, start + offset, turn, entry, moving, scope);
-            bead(row, (false, offset + 1 == count)).into_any_element()
+            motion::rise_in(
+                branch(row, offset + 1 == count),
+                (SharedString::from(format!("step-{entry}-{start}")), offset),
+                offset,
+            )
+            .into_any_element()
         })
         .collect();
     div()
         .flex()
         .flex_col()
-        .child(bead(summary.into_any_element(), (true, !open)))
-        .when(open, |run| run.children(rows))
+        .child(summary)
+        .when(open, |run| {
+            run.child(
+                div()
+                    .ml(px(TREE_INSET))
+                    .pl(px(BRANCH_REACH))
+                    .pb(px(6.))
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            )
+        })
         .into_any_element()
 }
 
-fn steps_summary(count: usize) -> String {
-    match count {
-        1 => "1 step".to_owned(),
-        _ => format!("{count} steps"),
-    }
-}
+const TREE_INSET: f32 = ICON_COLUMN / 2. - 0.5;
+const BRANCH_REACH: f32 = 22.;
+const ELBOW_TOP: f32 = 4.;
 
-fn bead_line() -> Rgba {
-    theme::rule()
-}
-
-const BEAD_REACH: f32 = (ROW_HEIGHT - ICON_SIDE) / 2. - 3.;
-
-fn bead(row: AnyElement, (first, last): (bool, bool)) -> Div {
-    let line = || {
-        div()
-            .absolute()
-            .left(px(ICON_COLUMN / 2. - 0.5))
-            .w(px(1.))
-            .bg(bead_line())
-    };
-    div()
-        .relative()
-        .when(!first, |bead| bead.child(line().top_0().h(px(BEAD_REACH))))
-        .when(!last, |bead| {
-            bead.child(line().top(px(ROW_HEIGHT - BEAD_REACH)).bottom_0())
-        })
-        .child(row)
+fn branch(row: AnyElement, last: bool) -> Div {
+    let line = theme::rule();
+    let stem = div()
+        .absolute()
+        .left(px(-BRANCH_REACH))
+        .top_0()
+        .w(px(1.))
+        .bg(line)
+        .map(|stem| {
+            if last {
+                stem.h(px(ELBOW_TOP))
+            } else {
+                stem.bottom_0()
+            }
+        });
+    let elbow = div()
+        .absolute()
+        .left(px(-BRANCH_REACH))
+        .top(px(ELBOW_TOP))
+        .w(px(BRANCH_REACH - 7.))
+        .h(px(ROW_HEIGHT / 2. - ELBOW_TOP))
+        .border_l_1()
+        .border_b_1()
+        .border_color(line)
+        .rounded_bl(px(7.));
+    div().relative().child(stem).child(elbow).child(row)
 }
 
 pub(crate) fn actions(
@@ -241,16 +297,16 @@ fn status_row(icon: impl IntoElement) -> Div {
 
 const ROW_HEIGHT: f32 = 26.;
 const ICON_COLUMN: f32 = 24.;
-const MARK_SIDE: f32 = 30.;
+const ORB_SIDE: f32 = 32.;
 const ICON_SIDE: f32 = 13.;
 
-fn thinking(seconds: u32, done: bool, color: Rgba, key: (usize, usize)) -> impl IntoElement {
+fn thinking(seconds: u32, done: bool, color: Rgba) -> impl IntoElement {
     if done {
         status_row(Icon::THOUGHT.render(ICON_SIDE, theme::text_muted()))
             .text_color(theme::text_muted())
             .child(format!("Thought for {seconds}s"))
     } else {
-        status_row(working(Mark::random(key), color, MARK_SIDE)).child(shimmer("Thinking", color))
+        status_row(orb(Look::Reasoning, ORB_SIDE)).child(shimmer("Thinking", color))
     }
 }
 
@@ -278,8 +334,13 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
     let icon = tool.icon().render(ICON_SIDE, theme::text_muted());
     let row = match (done, moving) {
         (true, _) => status_row(icon).child(finished),
-        (false, true) => status_row(working(Mark::random((entry, step)), color, MARK_SIDE))
-            .child(shimmer(running, color)),
+        (false, true) => {
+            let look = match tool {
+                Tool::Search | Tool::Read => Look::Searching,
+                Tool::Edit(_) | Tool::Changed | Tool::Run => Look::Working,
+            };
+            status_row(orb(look, ORB_SIDE)).child(shimmer(running, color))
+        }
         (false, false) => status_row(icon).child(running),
     };
     let is_file = matches!(tool, Tool::Read | Tool::Edit(_));
@@ -340,7 +401,10 @@ fn output_block(output: SharedString, (entry, step): (usize, usize)) -> impl Int
         div()
             .id((SharedString::from(format!("output-{entry}")), step))
             .max_h(px(OUTPUT_HEIGHT))
-            .overflow_y_scroll()
+            .overflow_scroll()
+            .flex()
+            .flex_col()
+            .items_start()
             .px(px(12.))
             .py(px(10.))
             .rounded(px(8.))
@@ -466,12 +530,6 @@ mod tests {
     use gpui::{Context, Render, TestAppContext};
 
     use super::*;
-
-    #[test]
-    fn counts_steps_in_words() {
-        assert_eq!(steps_summary(1), "1 step");
-        assert_eq!(steps_summary(4), "4 steps");
-    }
 
     struct NarrowCall;
 

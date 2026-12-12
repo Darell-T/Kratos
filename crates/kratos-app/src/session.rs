@@ -2,18 +2,20 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px, rgba,
 };
 
 use crate::{
+    access::Access,
     agent::OpenFile,
     assets::Icon,
     diff::{self, Diff},
-    environment::Environment,
+    effort::Effort,
     file_icon::FileIcon,
     frost::{drop_shadow, floating_card},
-    ring::context_ring,
+    provider::Model,
+    ring::{NOT_MEASURED, context_ring},
     theme,
     ui::WindowAction,
 };
@@ -51,9 +53,17 @@ pub(crate) struct Actions {
 
 pub(crate) struct Contents<'a> {
     pub(crate) changes: &'a [&'static Diff],
-    pub(crate) context_used: f32,
+    pub(crate) context_used: Option<f32>,
     pub(crate) hidden: &'a [Section],
-    pub(crate) environment: Entity<Environment>,
+    pub(crate) facts: Facts,
+}
+
+pub(crate) struct Facts {
+    pub(crate) project: SharedString,
+    pub(crate) worktree: &'static str,
+    pub(crate) model: Model,
+    pub(crate) effort: Effort,
+    pub(crate) access: Access,
 }
 
 pub(crate) fn card(contents: &Contents, actions: &Actions) -> impl IntoElement {
@@ -83,8 +93,11 @@ pub(crate) fn card(contents: &Contents, actions: &Actions) -> impl IntoElement {
             .when(is_expanded(Section::Context), |card| {
                 card.child(
                     list_row()
-                        .child(context_ring(contents.context_used))
-                        .child(format!("{:.0}% used", contents.context_used * 100.)),
+                        .child(context_ring(contents.context_used.unwrap_or(0.)))
+                        .child(contents.context_used.map_or_else(
+                            || NOT_MEASURED.to_owned(),
+                            |used| format!("{:.0}% used", used * 100.),
+                        )),
                 )
             })
             .child(section_header(
@@ -93,9 +106,84 @@ pub(crate) fn card(contents: &Contents, actions: &Actions) -> impl IntoElement {
                 actions,
             ))
             .when(is_expanded(Section::Environment), |card| {
-                card.child(contents.environment.clone())
+                card.child(facts(&contents.facts))
             }),
     )
+}
+
+fn facts(facts: &Facts) -> impl IntoElement {
+    let subscription = facts.model.subscription;
+    let access = facts.access;
+    div()
+        .flex()
+        .flex_col()
+        .child(fact(
+            "Machine",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().size(px(6.)).rounded_full().bg(theme::green()))
+                .child("This machine")
+                .into_any_element(),
+        ))
+        .child(fact(
+            "Project",
+            div()
+                .font_family(theme::MONO_FONT)
+                .text_size(px(11.5))
+                .truncate()
+                .child(facts.project.clone())
+                .into_any_element(),
+        ))
+        .child(fact(
+            "Worktree",
+            div().child(facts.worktree).into_any_element(),
+        ))
+        .child(fact(
+            "Model",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(subscription.mark().render(12., subscription.tint()))
+                .child(facts.model.name)
+                .child(
+                    div()
+                        .text_color(theme::text_muted())
+                        .child(facts.effort.within(facts.model).name()),
+                )
+                .into_any_element(),
+        ))
+        .child(fact(
+            "Access",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_color(access.color())
+                .child(access.icon().render(12., access.color()))
+                .child(access.name())
+                .into_any_element(),
+        ))
+}
+
+fn fact(label: &'static str, value: AnyElement) -> Div {
+    list_row()
+        .child(
+            div()
+                .w(px(68.))
+                .flex_none()
+                .text_color(theme::text_faint())
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(theme::text_soft())
+                .child(value),
+        )
 }
 
 fn section_header(section: Section, expanded: bool, actions: &Actions) -> Stateful<Div> {

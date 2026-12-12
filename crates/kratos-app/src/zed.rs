@@ -253,7 +253,13 @@ fn strip_jsonc(text: &str) -> String {
                     }
                 }
             }
-            (',', _) if closes_next(chars.clone()) => {}
+            ('}' | ']', _) => {
+                let kept = out.trim_end().len();
+                if out[..kept].ends_with(',') {
+                    out.truncate(kept - 1);
+                }
+                out.push(char);
+            }
             _ => out.push(char),
         }
     }
@@ -267,25 +273,6 @@ fn copy_string(chars: &mut impl Iterator<Item = char>, out: &mut String) {
             '\\' => out.extend(chars.next()),
             '"' => break,
             _ => {}
-        }
-    }
-}
-
-fn closes_next(rest: impl Iterator<Item = char>) -> bool {
-    let rest: String = rest.collect();
-    let after = strip_leading_comments(&rest);
-    after.starts_with('}') || after.starts_with(']')
-}
-
-fn strip_leading_comments(mut text: &str) -> &str {
-    loop {
-        text = text.trim_start();
-        if let Some(rest) = text.strip_prefix("//") {
-            text = rest.split_once('\n').map_or("", |(_, rest)| rest);
-        } else if let Some(rest) = text.strip_prefix("/*") {
-            text = rest.split_once("*/").map_or("", |(_, rest)| rest);
-        } else {
-            return text;
         }
     }
 }
@@ -306,6 +293,15 @@ mod tests {
         assert_eq!(value["theme"], "Prism");
         assert_eq!(value["url"], "http://example.com");
         assert_eq!(value["list"], serde_json::json!([1, 2]));
+    }
+
+    #[test]
+    fn a_trailing_comma_before_a_comment_is_taken_out() {
+        let text = "{ \"a\": [1, 2, // last\n], \"b\": [3, /* end */ ], \"c\": \"x/y\", }";
+        let value = parse_jsonc(text).expect("parses");
+        assert_eq!(value["a"], serde_json::json!([1, 2]));
+        assert_eq!(value["b"], serde_json::json!([3]));
+        assert_eq!(value["c"], "x/y");
     }
 
     #[test]

@@ -25,6 +25,9 @@ pub(crate) struct Thread {
     pub(crate) model: Model,
     pub(crate) effort: Effort,
     pub(crate) access: Access,
+    pub(crate) project: SharedString,
+    pub(crate) worktree: bool,
+    pub(crate) context: Option<f32>,
     pub(crate) plan: bool,
     pub(crate) pinned: bool,
     pub(crate) when: &'static str,
@@ -43,6 +46,9 @@ impl Thread {
             model,
             effort: Effort::default(),
             access: Access::default(),
+            project: SharedString::default(),
+            worktree: false,
+            context: None,
             plan: false,
             pinned: false,
             when: "now",
@@ -77,6 +83,10 @@ impl Thread {
 
     pub(crate) fn needs_you(&self) -> bool {
         self.status() == Status::Waiting
+    }
+
+    pub(crate) fn question(&self) -> Option<SharedString> {
+        self.turns().last().and_then(Turn::question)
     }
 
     pub(crate) fn is_busy(&self) -> bool {

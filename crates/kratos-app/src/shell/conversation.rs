@@ -10,7 +10,7 @@ use gpui_base::input::{InputEvent, TextareaState};
 use super::Shell;
 use crate::{
     access::Access,
-    agent::{self, Act, Status, Turn},
+    agent::{self, Act, Answer, Status, Turn},
     assets::Icon,
     attached,
     composer::{ComposerControls, ComposerState, attachment},
@@ -50,6 +50,9 @@ impl Shell {
                 thread.effort = self.effort;
                 thread.access = self.access;
                 thread.plan = self.plan;
+                let environment = self.environment.read(cx);
+                thread.project = ui::file_name(&environment.folder);
+                thread.worktree = environment.worktree;
                 let is_live = self.runs_live(&thread);
                 let should_send = append_message(&mut thread, text, files, is_live);
                 self.threads.insert(0, thread);
@@ -57,7 +60,6 @@ impl Shell {
                     self.send_live(id, cx);
                 }
                 self.tabs[self.active].replace(Place::Thread(id));
-                self.panes.session_open = None;
                 self.reply.update(cx, |state, cx| state.focus(window, cx));
             }
         }
@@ -172,8 +174,10 @@ impl Shell {
             }
             Act::Edit => self.edit_message(entry_index, window, cx),
             Act::Retry => self.retry_turn(entry_index, cx),
-            Act::Toggle(_) | Act::Fold(_) | Act::Answer(_) => {
-                self.handle_turn_action(entry_index, action, cx);
+            Act::Toggle(_) | Act::Fold(..) | Act::Answer(_) => {
+                if let Place::Thread(id) = self.place() {
+                    self.handle_turn_action(id, entry_index, action, cx);
+                }
             }
         }
         cx.notify();
@@ -199,8 +203,26 @@ impl Shell {
         self.start_playback(cx);
     }
 
-    fn handle_turn_action(&mut self, entry_index: usize, action: Act, cx: &mut Context<Self>) {
-        let Some(thread) = self.current_mut() else {
+    pub(super) fn answer_waiting(&mut self, id: ThreadId, answer: Answer, cx: &mut Context<Self>) {
+        let Some(entry_index) = self.thread(id).and_then(|thread| {
+            thread
+                .entries
+                .iter()
+                .rposition(|entry| matches!(entry, Entry::Agent(_)))
+        }) else {
+            return;
+        };
+        self.handle_turn_action(id, entry_index, Act::Answer(answer), cx);
+    }
+
+    fn handle_turn_action(
+        &mut self,
+        id: ThreadId,
+        entry_index: usize,
+        action: Act,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread) = self.thread_mut(id) else {
             return;
         };
         let Some(Entry::Agent(turn)) = thread.entries.get_mut(entry_index) else {
@@ -208,7 +230,7 @@ impl Shell {
         };
         match action {
             Act::Toggle(step) => turn.toggle(step),
-            Act::Fold(run) => turn.fold(run),
+            Act::Fold(run, open) => turn.set_open(run, open),
             Act::Answer(answer) if turn.live.is_some() => {
                 let request = turn.live_request();
                 self.answer_live(request, answer, cx);
@@ -334,6 +356,7 @@ impl Shell {
             attach: Self::action(cx, |shell, _, cx| shell.attach(cx)),
             picker: self.picker.clone(),
             access: self.access_picker.clone(),
+            context: self.context_meter.clone(),
             attachments,
             drop: Rc::new(move |paths: &gpui::ExternalPaths, _, cx| {
                 drop_shell

@@ -385,7 +385,7 @@ fn effort_colors_section(settings: &Settings, on_change: &OnChange) -> Div {
     });
     section(
         "Effort colors",
-        "The colors of the effort meter's dots and its brain. Max lights each lobe in its own color.",
+        "The colors of the effort slider's dots, from Low to Max. Sparks light up the Ultra levels.",
         vec![
             field("Palette", segmented(presets.chain(custom_option))),
             field("Preview", preview),

@@ -8,19 +8,20 @@ mod navigation;
 mod palette;
 mod panes;
 mod settings;
+mod teams;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnimationExt as _, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Render, SharedString, StyleRefinement, Styled, Subscription, Task, Window, div,
-    px,
+    ParentElement, Pixels, Render, ScrollHandle, SharedString, Size, StyleRefinement, Styled,
+    Subscription, Task, Window, div, px,
 };
 use gpui_base::input::TextareaState;
 
 use self::{
     conversation::composer_input,
-    panes::{PaneState, panel_size, sidebar_width},
+    panes::{FRAME_MARGIN, PaneState, panel_origin, panel_size},
     settings::{AppearanceState, map_window_appearance},
 };
 use crate::{
@@ -36,27 +37,28 @@ use crate::{
     markdown::{InlineCode, Scope},
     motion,
     palette::{self as command_palette, Palette},
-    picker::{ModelPicker, PickerEvent},
+    picker::{ChipPlace, ModelPicker, PickerEvent},
     provider::Model,
     pull_page::PullPage,
     pulls_page::{OpenPull, PullsPage},
+    ring::ContextMeter,
     saved::{Saved, WindowPlace},
     settings_page::{Settings, settings_page},
     sidebar::{self, EngineLink},
-    stir::Stir,
+    team::{self as team_dialog, Team, TeamDialog},
     theme, themes,
     thread::thread,
-    threads::{self, Place, Tab, Thread, ThreadId},
-    title_bar::{self, Backdrop, title_bar},
+    threads::{Place, Tab, Thread, ThreadId},
+    title_bar::{self, title_bar},
     tree::FileTree,
     ui::{self, WindowAction},
     updates::UpdateBanner,
     usage::UsageStack,
-    wallpaper::{Wallpaper, WallpaperLayer, WallpaperState},
+    wallpaper::{Chosen, WallpaperLayer, WallpaperState},
     zed,
 };
 
-const SIDEBAR_RIGHT_ALPHA_FACTOR: f32 = 0.65;
+const PANEL_RADIUS: f32 = 12.;
 
 type Callback<A> = Rc<dyn Fn(A, &mut Window, &mut App)>;
 type Callback2<A, B> = Rc<dyn Fn(A, B, &mut Window, &mut App)>;
@@ -117,13 +119,19 @@ pub(crate) struct Shell {
     appearance: AppearanceState,
     picker: Entity<ModelPicker>,
     access_picker: Entity<AccessPicker>,
+    context_meter: Entity<ContextMeter>,
     environment: Entity<Environment>,
     attachments: Vec<SharedString>,
     copied: Option<SharedString>,
     copied_clear_task: Option<Task<()>>,
     palette: Option<Palette>,
+    teams: Vec<Team>,
+    team_dialog: Option<TeamDialog>,
+    open_team: Option<usize>,
+    tab_scroll: ScrollHandle,
     project_files: Option<Vec<SharedString>>,
     thread_menu: Option<ThreadId>,
+    folded_sections: Vec<sidebar::Section>,
     renaming: Option<(ThreadId, Entity<TextareaState>)>,
     focus: FocusHandle,
     sidebar_motion: motion::Presence,
@@ -137,18 +145,13 @@ pub(crate) struct Shell {
 
 impl Shell {
     pub(crate) fn new(
-        wallpaper: Option<(Wallpaper, PathBuf)>,
+        wallpaper: Chosen,
         project: PathBuf,
         (saved, settings_path): (Saved, Option<PathBuf>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let message = composer_input(
-            composer::ROWS,
-            "Ask anything, @ to mention a file or agent",
-            window,
-            cx,
-        );
+        let message = composer_input(composer::ROWS, "Ask anything", window, cx);
         let reply = composer_input(
             composer::REPLY_ROWS,
             "Reply, or steer the agent while it works",
@@ -201,7 +204,10 @@ impl Shell {
             shell.open_pull(open.pull.clone(), open.opening, window, cx);
         })
         .detach();
-        let threads = threads::samples();
+        let mut threads = crate::sample_data::threads();
+        for thread in &mut threads {
+            thread.project = ui::file_name(&project);
+        }
         let mut shell = Self {
             wallpaper: WallpaperState::new(wallpaper, saved.wallpaper_settings),
             next_id: threads.len() as ThreadId,
@@ -231,13 +237,19 @@ impl Shell {
             appearance,
             picker,
             access_picker,
+            context_meter: cx.new(|_| ContextMeter::new()),
             environment,
             attachments: Vec::new(),
             copied: None,
             copied_clear_task: None,
             palette: None,
+            teams: crate::sample_data::teams(),
+            team_dialog: None,
+            open_team: None,
+            tab_scroll: ScrollHandle::new(),
             project_files: None,
             thread_menu: None,
+            folded_sections: Vec::new(),
             renaming: None,
             focus: cx.focus_handle(),
             sidebar_motion: motion::Presence::new(saved.layout.sidebar_open),
@@ -361,26 +373,30 @@ impl Shell {
             None => (self.model, self.effort, self.access, self.plan),
         };
         let in_thread = self.current().is_some();
+        let context = self.current().and_then(|thread| thread.context);
+        self.context_meter
+            .update(cx, |meter, _| meter.used = context);
         let colors = self.appearance.effort_colors;
         self.picker.update(cx, |picker, _| {
             picker.current = (model, effort);
             picker.colors = colors;
-            picker.opens_down = !in_thread;
+            picker.place = if in_thread {
+                ChipPlace::Thread
+            } else {
+                ChipPlace::NewThread
+            };
         });
         self.access_picker.update(cx, |picker, _| {
             picker.current = access;
             picker.plan = plan;
             picker.compact = in_thread;
         });
-        self.environment
-            .update(cx, |environment, _| environment.in_session_card = in_thread);
     }
 
     fn wallpaper_layer(&mut self, window: &mut Window) -> Option<WallpaperLayer> {
-        let stir = Stir::of(&self.threads);
         let panel = panel_size(window, self.sidebar_open);
         self.wallpaper
-            .prepare_layer(window, panel, sidebar_width(self.sidebar_open), stir)
+            .prepare_layer(window, panel, panel_origin(self.sidebar_open))
     }
 
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -468,7 +484,11 @@ impl Shell {
         }
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.team_dialog.is_some() {
+            self.close_team(window, cx);
+            return;
+        }
         if event.keystroke.key != "escape" || !self.panes.sheet_open {
             return;
         }
@@ -503,11 +523,6 @@ impl Render for Shell {
         } else {
             None
         };
-        let backdrop = if wallpaper_layer.is_some() {
-            Backdrop::Wallpaper
-        } else {
-            Backdrop::Glass
-        };
         self.sidebar_motion.set_visible(self.sidebar_open);
         let sidebar_progress = self.sidebar_motion.progress(window);
         let content = div()
@@ -531,6 +546,17 @@ impl Render for Shell {
                 &self.filtered_commands(cx),
                 Self::callback(cx, Self::execute_command),
                 Self::action(cx, Self::close_palette),
+            )
+        });
+        let team_overlay = self.team_dialog.as_ref().map(|dialog| {
+            team_dialog::render(
+                dialog,
+                team_dialog::Place {
+                    project: ui::file_name(&self.project),
+                    machine: "This machine",
+                    named: self.team_named(cx),
+                },
+                Self::callback(cx, Self::handle_team_action),
             )
         });
         div()
@@ -584,7 +610,9 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &keys::OpenSettings, window, cx| {
                 shell.navigate_to(Place::Settings, window, cx);
             }))
-            .on_key_down(cx.listener(|shell, event: &KeyDownEvent, _, cx| shell.on_key(event, cx)))
+            .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
+                shell.on_key(event, window, cx)
+            }))
             .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, cx| {
                 if shell.panes.resize_drag.is_some() {
                     shell.resize_pane(event.position, window);
@@ -595,11 +623,7 @@ impl Render for Shell {
                 MouseButton::Left,
                 cx.listener(|shell, _: &MouseUpEvent, _, _| shell.panes.resize_drag = None),
             )
-            .children(wallpaper_layer.map(WallpaperLayer::render))
-            .when(sidebar_progress > 0., |shell| {
-                shell.child(sidebar_backdrop(backdrop, sidebar_progress))
-            })
-            .child(title_bar(self.title_bar_props(backdrop, window, cx)))
+            .child(title_bar(self.title_bar_props(window, cx)))
             .child(
                 div()
                     .flex()
@@ -621,60 +645,55 @@ impl Render for Shell {
                                 ),
                         )
                     })
-                    .child(main_panel(backdrop, content)),
+                    .child(main_panel(
+                        wallpaper_layer,
+                        window.viewport_size(),
+                        sidebar_progress,
+                        content,
+                    )),
             )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(title_bar::HEIGHT + 10.))
-                    .right(px(10.))
-                    .child(self.updates.clone()),
-            )
+            .when(self.place() == Place::Home, |shell| {
+                shell.child(
+                    div()
+                        .absolute()
+                        .top(px(title_bar::HEIGHT + 10.))
+                        .right(px(FRAME_MARGIN + 10.))
+                        .child(self.updates.clone()),
+                )
+            })
             .children(palette_overlay)
+            .children(team_overlay)
     }
 }
 
-fn sidebar_backdrop(backdrop: Backdrop, progress: f32) -> impl IntoElement {
-    let over_wallpaper = backdrop == Backdrop::Wallpaper;
-    let tint = if over_wallpaper && theme::uses_backdrop_blur() {
-        theme::chrome_glass()
-    } else {
-        theme::sidebar_tint()
-    };
-    let top = if over_wallpaper {
-        0.
-    } else {
-        title_bar::HEIGHT
-    };
-    div()
-        .absolute()
-        .top(px(top))
-        .bottom_0()
-        .left_0()
-        .w(px(sidebar::WIDTH * progress))
-        .bg(gpui::linear_gradient(
-            90.,
-            gpui::linear_color_stop(tint, 0.),
-            gpui::linear_color_stop(
-                theme::with_alpha(tint, tint.a * SIDEBAR_RIGHT_ALPHA_FACTOR),
-                1.,
-            ),
-        ))
-        .when(over_wallpaper, |backdrop| {
-            backdrop
-                .border_r_1()
-                .border_color(theme::ink(0.06 * progress))
-        })
-}
-
-fn main_panel(backdrop: Backdrop, content: AnyElement) -> impl IntoElement {
+fn main_panel(
+    wallpaper: Option<WallpaperLayer>,
+    viewport: Size<Pixels>,
+    sidebar_progress: f32,
+    content: AnyElement,
+) -> impl IntoElement {
+    let has_wallpaper = wallpaper.is_some();
+    let left = sidebar::WIDTH * sidebar_progress + FRAME_MARGIN * (1. - sidebar_progress);
     div()
         .relative()
         .flex_1()
         .min_w_0()
-        .when(backdrop == Backdrop::Glass, |panel| {
-            panel.bg(theme::glass())
-        })
+        .ml(px(FRAME_MARGIN * (1. - sidebar_progress)))
+        .mr(px(FRAME_MARGIN))
+        .mb(px(FRAME_MARGIN))
+        .rounded(px(PANEL_RADIUS))
+        .border_1()
+        .border_color(theme::ink(0.07))
+        .when(!has_wallpaper, |panel| panel.bg(theme::glass()))
         .overflow_hidden()
+        .children(wallpaper.map(|layer| {
+            div()
+                .absolute()
+                .left(px(-left))
+                .top(px(-title_bar::HEIGHT))
+                .w(viewport.width)
+                .h(viewport.height)
+                .child(layer.render())
+        }))
         .child(div().absolute().size_full().child(content))
 }
