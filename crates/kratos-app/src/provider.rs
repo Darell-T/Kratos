@@ -128,9 +128,8 @@ const CLAUDE_MODELS: &[Model] = &[
     own(Provider::Claude, "Haiku 5.5", "200K"),
 ];
 const OPENAI_MODELS: &[Model] = &[
-    own(Provider::OpenAi, "GPT-5.5", "400K"),
-    own(Provider::OpenAi, "GPT-5.5 Codex", "400K"),
-    own(Provider::OpenAi, "GPT-5.5 mini", "400K"),
+    own(Provider::OpenAi, "GPT-6-Luna", "272K"),
+    own(Provider::OpenAi, "GPT-5.6-Luna", "272K"),
 ];
 const GROK_MODELS: &[Model] = &[
     own(Provider::Grok, "Grok 5", "2M"),
