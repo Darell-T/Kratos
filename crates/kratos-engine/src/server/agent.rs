@@ -1,6 +1,6 @@
 use kratos_protocol::{
-    AccessLimit, ApprovalDecision, ApprovalOutcome, Message, MessageId, MessageInput, Provider,
-    QuestionOutcome, ThreadId, ThreadSettings,
+    AccessLimit, ApprovalDecision, ApprovalOutcome, Message, MessageId, MessageInput,
+    MessageOrigin, Provider, QuestionOutcome, ThreadId, ThreadSettings,
 };
 use kratos_store::{ProviderThread, StoreError};
 
@@ -82,6 +82,16 @@ impl Agent<'_> {
         input: Vec<MessageInput>,
     ) -> Result<Sent, ProviderError> {
         let (thread_id, origin) = target.into_message_target();
+        self.send_as(thread_id, message_id, input, origin).await
+    }
+
+    pub(super) async fn send_as(
+        &self,
+        thread_id: ThreadId,
+        message_id: MessageId,
+        input: Vec<MessageInput>,
+        origin: MessageOrigin,
+    ) -> Result<Sent, ProviderError> {
         match self {
             Agent::Codex(codex) => codex.send(thread_id, message_id, input, origin).await,
             Agent::Claude(claude) => claude.send(thread_id, message_id, input, origin).await,

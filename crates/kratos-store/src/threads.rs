@@ -1,7 +1,8 @@
 use kratos_protocol::{
-    ContextLimit, ContextUsage, ContinuationState, CreateThread, PauseReason, Permission, Place,
-    Provider, RequiredText, Thread, ThreadDetails, ThreadEventBody, ThreadId, ThreadSettings,
-    Timestamp, TurnChanges, TurnId, TurnOrigin, TurnOutcome, WorkspaceId, WorktreeId,
+    ContextLimit, ContextUsage, ContinuationState, CreateThread, Message, MessageId, MessageInput,
+    MessageOrigin, PauseReason, Permission, Place, Provider, RequiredText, Thread, ThreadDetails,
+    ThreadEventBody, ThreadId, ThreadSettings, Timestamp, TurnChanges, TurnId, TurnOrigin,
+    TurnOutcome, WorkspaceId, WorktreeId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use uuid::Uuid;
@@ -11,7 +12,7 @@ use crate::columns::{
     timestamp_column, to_column, unreadable,
 };
 use crate::worktrees::{NewPlace, attach, place_from_row};
-use crate::{Store, StoreError, ThreadWrite};
+use crate::{Enqueued, QueuePlace, Store, StoreError, ThreadWrite};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderThread {
@@ -21,6 +22,7 @@ pub struct ProviderThread {
     pub lifecycle: ThreadLifecycle,
     pub settings: ThreadSettings,
     pub native_id: Option<String>,
+    pub ended_sessions: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,6 +256,75 @@ impl ThreadWrite<'_> {
         let ThreadLifecycle::Active(active) = &thread.lifecycle else {
             return Ok(thread);
         };
+        if let Some(why) = self.busy(active)? {
+            return Err(StoreError::ArchiveRefused {
+                thread_id: self.thread_id().clone(),
+                why,
+            });
+        }
+        self.cancel_open_continuation("The thread was archived")?;
+        self.transaction.execute(
+            "UPDATE threads SET archived_at = ?1, paused = NULL WHERE id = ?2",
+            params![self.at().as_str(), self.thread_id().as_str()],
+        )?;
+        self.append(ThreadEventBody::ThreadArchived)?;
+        self.provider_thread()
+    }
+
+    pub fn hand_off(
+        &mut self,
+        to: Provider,
+        model: Option<RequiredText>,
+        message_id: &MessageId,
+        text: RequiredText,
+    ) -> Result<Message, StoreError> {
+        let thread = self.provider_thread()?;
+        let from = thread.thread.provider;
+        self.refuse_handoff(&thread, to)?;
+        self.cancel_open_continuation(&format!("The thread moved to {}", to.as_str()))?;
+        self.resume()?;
+        let now = self.at().as_str().to_owned();
+        self.transaction.execute(
+            "UPDATE provider_sessions SET ended_at = ?1 WHERE thread_id = ?2 AND ended_at IS NULL",
+            params![now, self.thread_id().as_str()],
+        )?;
+        self.transaction.execute(
+            "UPDATE threads SET provider = ?1 WHERE id = ?2",
+            params![provider_name(to), self.thread_id().as_str()],
+        )?;
+        self.append(ThreadEventBody::HandedOff { from, to })?;
+        self.set_settings(ThreadSettings {
+            model,
+            ..thread.settings
+        })?;
+        let input = vec![MessageInput::Text { text }];
+        let origin = MessageOrigin::Handoff { from };
+        match self.enqueue_message(message_id, input, origin, QueuePlace::Back, 1)? {
+            Enqueued::Added(message) | Enqueued::Existing(message) => Ok(message),
+            Enqueued::Full { .. } => Err(StoreError::HandoffRefused {
+                thread_id: self.thread_id().clone(),
+                why: "messages wait in its queue; remove or discard them first",
+            }),
+        }
+    }
+
+    fn refuse_handoff(&self, thread: &ProviderThread, to: Provider) -> Result<(), StoreError> {
+        let ThreadLifecycle::Active(active) = &thread.lifecycle else {
+            return Err(StoreError::ThreadArchived(self.thread_id().clone()));
+        };
+        if thread.thread.provider == to {
+            return Err(StoreError::AlreadyOnProvider(self.thread_id().clone()));
+        }
+        match self.busy(active)? {
+            Some(why) => Err(StoreError::HandoffRefused {
+                thread_id: self.thread_id().clone(),
+                why,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    fn busy(&self, active: &ActiveThreadState) -> Result<Option<&'static str>, StoreError> {
         let refusals = [
             (active.running_turn.is_some(), "a turn runs; stop it first"),
             (
@@ -265,26 +336,23 @@ impl ThreadWrite<'_> {
                 "an approval or a question waits on you",
             ),
         ];
-        if let Some(&(_, why)) = refusals.iter().find(|(refused, _)| *refused) {
-            return Err(StoreError::ArchiveRefused {
-                thread_id: self.thread_id().clone(),
-                why,
-            });
-        }
+        Ok(refusals
+            .iter()
+            .find(|(refused, _)| *refused)
+            .map(|&(_, why)| why))
+    }
+
+    fn cancel_open_continuation(&mut self, reason: &str) -> Result<(), StoreError> {
         if let Some(open) = self.open_continuation()? {
-            let reason = "The thread was archived".to_owned();
             self.update_continuation(
                 &open.id,
                 open.resets_at,
-                ContinuationState::Cancelled { reason },
+                ContinuationState::Cancelled {
+                    reason: reason.to_owned(),
+                },
             )?;
         }
-        self.transaction.execute(
-            "UPDATE threads SET archived_at = ?1, paused = NULL WHERE id = ?2",
-            params![self.at().as_str(), self.thread_id().as_str()],
-        )?;
-        self.append(ThreadEventBody::ThreadArchived)?;
-        self.provider_thread()
+        Ok(())
     }
 
     fn waits_on_user(&self) -> Result<bool, StoreError> {
@@ -383,7 +451,9 @@ fn provider_thread(
                 ORDER BY started_at DESC LIMIT 1),
                threads.report_format,
                worktrees.id, worktrees.path, worktrees.branch, worktrees.ownership, worktrees.base,
-               threads.archived_at
+               threads.archived_at,
+               (SELECT COUNT(*) FROM provider_sessions
+                WHERE thread_id = threads.id AND ended_at IS NOT NULL)
              FROM threads JOIN workspaces ON workspaces.id = threads.workspace_id
                LEFT JOIN worktrees ON worktrees.id = threads.worktree_id
              WHERE threads.id = ?1",
@@ -402,6 +472,7 @@ fn provider_thread_from_row(row: &Row<'_>) -> rusqlite::Result<ProviderThread> {
         lifecycle: lifecycle_from_row(row, 20, 11, 12)?,
         settings: settings_from_row(row)?,
         native_id: row.get(13)?,
+        ended_sessions: row.get(21)?,
     })
 }
 

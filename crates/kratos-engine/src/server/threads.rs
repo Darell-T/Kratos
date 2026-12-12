@@ -95,7 +95,7 @@ pub(super) async fn archive_thread(
         .await?
         .value;
     if let Some(agent) = &agent {
-        agent.close_archived(thread_id).await?;
+        agent.close_thread(thread_id).await?;
     }
     let cleanup = state
         .worktrees

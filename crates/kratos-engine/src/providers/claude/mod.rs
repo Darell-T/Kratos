@@ -299,7 +299,7 @@ impl ClaudeProvider {
             .await
     }
 
-    pub async fn close_archived(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
+    pub async fn close_thread(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
         self.ask(|reply| actor::Command::Close { thread_id, reply })
             .await
     }

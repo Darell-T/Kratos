@@ -45,7 +45,7 @@ impl Actor {
             })?;
         let (session_id, recorded) = match session_id {
             Some(stored) => (stored, true),
-            None => (wire::first_session(thread_id), false),
+            None => (wire::new_session(thread_id, stored.ended_sessions), false),
         };
         self.threads.insert(
             thread_id.clone(),

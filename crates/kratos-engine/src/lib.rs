@@ -1,5 +1,6 @@
 pub mod clock;
 pub mod config;
+pub mod handoff;
 pub mod hub;
 pub mod mcp;
 pub mod providers;

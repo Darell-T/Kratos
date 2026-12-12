@@ -1042,6 +1042,22 @@ async fn a_stop_timeout_kill_starts_no_restart_backoff() {
     );
 }
 
+async fn handle_frames_until_exit(harness: &mut Harness, key: &ServerKey) {
+    loop {
+        let frame = tokio::time::timeout(WAIT, harness.actor.frames.recv())
+            .await
+            .expect("the closed Codex exits")
+            .expect("actor holds a sender");
+        let exited = frame.key == *key && matches!(frame.incoming, Incoming::Exited(_));
+        if frame.generation == harness.actor.servers.generation(&frame.key) {
+            harness.actor.on_incoming(frame.key, frame.incoming).await;
+        }
+        if exited {
+            return;
+        }
+    }
+}
+
 #[tokio::test]
 async fn archived_closing_refuses_deferred_commands_and_never_respawns_on_exit() {
     let mut harness = Harness::start().await;
@@ -1100,19 +1116,7 @@ async fn archived_closing_refuses_deferred_commands_and_never_respawns_on_exit()
     let run_reply = run_rx.try_recv();
     let discard_reply = discard_rx.try_recv();
 
-    loop {
-        let frame = tokio::time::timeout(WAIT, harness.actor.frames.recv())
-            .await
-            .expect("archived server exits")
-            .expect("actor holds a sender");
-        let exited = frame.key == key && matches!(frame.incoming, Incoming::Exited(_));
-        if frame.generation == harness.actor.servers.generation(&frame.key) {
-            harness.actor.on_incoming(frame.key, frame.incoming).await;
-        }
-        if exited {
-            break;
-        }
-    }
+    handle_frames_until_exit(&mut harness, &key).await;
     tokio::time::timeout(WAIT, close_rx)
         .await
         .unwrap()
@@ -1139,6 +1143,39 @@ async fn archived_closing_refuses_deferred_commands_and_never_respawns_on_exit()
     assert!(
         !slot_after_exit,
         "archived slot must not respawn after exit"
+    );
+}
+
+#[tokio::test]
+async fn closing_a_thread_answers_only_once_kratos_has_handled_its_codex_exiting() {
+    let mut harness = Harness::start().await;
+    harness
+        .attached_reply()
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    let key = harness.key();
+    let (close_tx, mut close_rx) = oneshot::channel();
+    harness
+        .actor
+        .close_archived(&harness.thread_id.clone(), close_tx);
+
+    let early = tokio::time::timeout(Duration::from_secs(2), &mut close_rx).await;
+    assert!(
+        early.is_err(),
+        "the close was answered while Kratos still held the old Codex"
+    );
+    handle_frames_until_exit(&mut harness, &key).await;
+    tokio::time::timeout(WAIT, close_rx)
+        .await
+        .expect("the close is answered once the exit is handled")
+        .unwrap()
+        .unwrap();
+    let slot_left = harness.actor.servers.get(&key).is_some();
+    harness.close().await;
+    assert!(
+        !slot_left,
+        "the thread's Codex slot is free for a new start"
     );
 }
 
@@ -1180,6 +1217,7 @@ async fn late_quiet_reply_does_not_mark_closing_server_keep_alive() {
         .servers
         .running(&key)
         .map(|running| running.terminal_check);
+    handle_frames_until_exit(&mut harness, &key).await;
     tokio::time::timeout(WAIT, close_rx)
         .await
         .unwrap()

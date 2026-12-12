@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::running_engine::{RunningEngine, WAIT};
 
-fn first_process_received(log: &Path) -> Vec<Value> {
+pub(super) fn first_process_received(log: &Path) -> Vec<Value> {
     let deadline = Instant::now() + WAIT;
     let port = loop {
         let line = std::fs::read_to_string(log)
@@ -88,7 +88,7 @@ fn a_claude_thread_takes_messages_through_the_agent_routes_and_a_stop_reaches_it
     assert_eq!(refused.status, 400, "{}", refused.body);
 }
 
-fn claude_control(log: &Path, method: &str, params: Value) -> Value {
+pub(super) fn claude_control(log: &Path, method: &str, params: Value) -> Value {
     let text = std::fs::read_to_string(log).unwrap();
     let port = serde_json::from_str::<Value>(text.lines().next().unwrap()).unwrap()["port"]
         .as_u64()

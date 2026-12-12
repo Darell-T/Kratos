@@ -14,6 +14,14 @@ use super::{PlaceError, Worktrees, resolved, resolved_from_git};
 use crate::store_thread::StoreThread;
 
 const MAX_PATCH_BYTES: usize = 4 * 1024 * 1024;
+const PATHSPEC_CHARS: usize = 8_000;
+const CACHED_DIFF: [&str; 5] = [
+    "diff",
+    "--cached",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Underway {
@@ -81,6 +89,51 @@ impl Worktrees {
         })
     }
 
+    pub(crate) async fn diff_of(
+        &self,
+        folder: &Path,
+        mut keep: impl FnMut(&Path) -> bool,
+    ) -> Result<ThreadDiff, PlaceError> {
+        let head = self.head_commit(folder).await?;
+        let index = self.scratch_index();
+        self.seed_private_index(folder, &head, &index).await?;
+        self.stage_folder(folder, &index).await?;
+        let names_args = ["diff", "--cached", "--name-only", "-z", &head, "--", "."];
+        let names = self
+            .git
+            .run_in_index(folder, &names_args, git::QUICK, &index)
+            .await?;
+        let top_args = ["rev-parse", "--show-toplevel"];
+        let top = PathBuf::from(self.git.run(folder, &top_args, git::QUICK).await?.trim());
+        let kept: Vec<String> = names
+            .split('\0')
+            .filter(|name| !name.is_empty() && keep(&top.join(name)))
+            .map(|name| format!(":(top,literal){name}"))
+            .collect();
+        let mut patch = String::new();
+        let mut truncated = false;
+        for pathspecs in batches(&kept, PATHSPEC_CHARS) {
+            let mut args = CACHED_DIFF.to_vec();
+            args.extend([head.as_str(), "--"]);
+            args.extend(pathspecs.iter().map(String::as_str));
+            let room = MAX_PATCH_BYTES - patch.len();
+            let part = self
+                .git
+                .read_in_index(folder, &args, git::QUICK, &index, room)
+                .await?;
+            patch.push_str(&part.text);
+            truncated = part.is_cut;
+            if truncated {
+                break;
+            }
+        }
+        Ok(ThreadDiff {
+            base: head,
+            patch,
+            truncated,
+        })
+    }
+
     async fn staged_patch(
         &self,
         folder: &Path,
@@ -92,16 +145,8 @@ impl Worktrees {
             self.seed_private_index(folder, head, index).await?;
         }
         self.stage_folder(folder, index).await?;
-        let args = [
-            "diff",
-            "--cached",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            base,
-            "--",
-            ".",
-        ];
+        let mut args = CACHED_DIFF.to_vec();
+        args.extend([base, "--", "."]);
         Ok(self
             .git
             .read_in_index(folder, &args, git::QUICK, index, MAX_PATCH_BYTES)
@@ -499,6 +544,24 @@ async fn resolved_or_given(path: &Path) -> PathBuf {
     resolved(path).await.unwrap_or_else(|_| path.to_owned())
 }
 
+fn batches(pathspecs: &[String], max_chars: usize) -> Vec<&[String]> {
+    let mut batches = Vec::new();
+    let mut start = 0;
+    let mut chars = 0;
+    for (at, pathspec) in pathspecs.iter().enumerate() {
+        if at > start && chars + pathspec.len() > max_chars {
+            batches.push(&pathspecs[start..at]);
+            start = at;
+            chars = 0;
+        }
+        chars += pathspec.len() + 1;
+    }
+    if start < pathspecs.len() {
+        batches.push(&pathspecs[start..]);
+    }
+    batches
+}
+
 fn skip_worktree_input(listed: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     for entry in git::ls_files_entries(listed) {
@@ -537,6 +600,24 @@ mod tests {
             !message.contains("`git reset`"),
             "must never advise a repository-wide git reset: {message}"
         );
+    }
+
+    #[test]
+    fn pathspecs_split_into_batches_under_the_limit_and_keep_their_order() {
+        let pathspecs: Vec<String> = (0..10).map(|index| format!("file-{index}")).collect();
+
+        let split = batches(&pathspecs, 20);
+
+        assert_eq!(split.concat(), pathspecs);
+        assert!(split.len() > 1);
+        assert!(
+            split
+                .iter()
+                .all(|batch| batch.iter().map(|p| p.len() + 1).sum::<usize>() <= 21)
+        );
+        let long = vec!["x".repeat(50)];
+        assert_eq!(batches(&long, 20), [&long[..]]);
+        assert!(batches(&[], 20).is_empty());
     }
 
     #[test]

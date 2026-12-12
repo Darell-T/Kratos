@@ -101,7 +101,7 @@ async fn archiving_a_thread_whose_cli_is_starting_answers_the_callers_waiting_fo
 
     harness
         .provider
-        .close_archived(harness.thread_id.clone())
+        .close_thread(harness.thread_id.clone())
         .await
         .unwrap();
     let answered = tokio::time::timeout(Duration::from_secs(5), usage_read).await;

@@ -12,6 +12,7 @@ mod continuations;
 mod data_directory;
 mod event_stream;
 mod finished_work;
+mod handoff;
 mod mcp;
 mod running_engine;
 mod server;

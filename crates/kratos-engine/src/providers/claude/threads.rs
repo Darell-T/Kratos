@@ -549,6 +549,10 @@ impl RunningTurn {
             changes: ChangesRecorder::default(),
         }
     }
+
+    pub(super) fn id(&self) -> &TurnId {
+        &self.id
+    }
 }
 
 #[derive(PartialEq, Eq)]

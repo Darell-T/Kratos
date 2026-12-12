@@ -74,10 +74,10 @@ impl Agent<'_> {
         Ok(())
     }
 
-    pub(crate) async fn close_archived(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
+    pub(crate) async fn close_thread(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
         match self {
-            Agent::Codex(codex) => codex.close_archived(thread_id).await,
-            Agent::Claude(claude) => claude.close_archived(thread_id).await,
+            Agent::Codex(codex) => codex.close_thread(thread_id).await,
+            Agent::Claude(claude) => claude.close_thread(thread_id).await,
         }
     }
 

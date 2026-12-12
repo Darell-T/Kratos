@@ -1,6 +1,7 @@
 use kratos_claude_client::{HookCallback, HookMatcher, IncomingControl, Initialize};
 use kratos_protocol::{
-    AgentItem, CappedText, FileChange, FileChangeKind, ItemStatus, ReportFormat, ThreadId,
+    AgentItem, CappedText, FileChange, FileChangeKind, ItemStatus, ReportFormat, ThreadEventBody,
+    ThreadId,
 };
 use std::path::{Component, Path};
 
@@ -89,7 +90,7 @@ fn item(hook: &HookCallback) -> Option<AgentItem> {
             } else {
                 ItemStatus::Completed
             },
-            exit_code: None,
+            exit_code: exit_code(hook),
             output: CappedText::new("", 0),
         });
     }
@@ -110,8 +111,27 @@ fn item(hook: &HookCallback) -> Option<AgentItem> {
     }
 }
 
+fn exit_code(hook: &HookCallback) -> Option<i32> {
+    match hook.callback_id.as_str() {
+        POST => {
+            let response = &hook.input["tool_response"];
+            let finished =
+                response["interrupted"] == false && response.get("backgroundTaskId").is_none();
+            finished.then_some(0)
+        }
+        FAILED => hook.input["error"]
+            .as_str()?
+            .strip_prefix("Exit code ")?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok(),
+        _ => None,
+    }
+}
+
 impl Actor {
-    pub(super) fn on_hook(
+    pub(super) async fn on_hook(
         &mut self,
         thread_id: &ThreadId,
         control: IncomingControl,
@@ -141,14 +161,23 @@ impl Actor {
             let _ = control.answer(pre_tool(&hook, home));
             return;
         }
-        if let Some(turn) = self
+        let finished = self
             .threads
             .get_mut(thread_id)
             .and_then(super::threads::ThreadState::running_turn_mut)
-            && let Some(item) = item(&hook)
-        {
-            turn.changes.record(&item);
-        }
+            .zip(item(&hook))
+            .map(|(turn, item)| {
+                turn.changes.record(&item);
+                (turn.id().clone(), item)
+            });
         let _ = control.answer(json!({ "continue": true }));
+        if let Some((turn_id, item)) = finished {
+            let _ = self
+                .write(thread_id, move |write| {
+                    write.append(ThreadEventBody::ItemCompleted { turn_id, item })?;
+                    Ok(())
+                })
+                .await;
+        }
     }
 }

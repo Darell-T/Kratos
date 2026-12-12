@@ -231,7 +231,7 @@ impl Actor {
         }
         match control.request.clone() {
             ControlRequest::CanUseTool(tool) => self.on_tool(thread_id, control, tool).await,
-            ControlRequest::HookCallback(hook) => self.on_hook(thread_id, control, hook),
+            ControlRequest::HookCallback(hook) => self.on_hook(thread_id, control, hook).await,
             ControlRequest::Elicitation(request) => {
                 self.on_elicitation(thread_id, control, request).await
             }
