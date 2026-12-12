@@ -10,6 +10,7 @@ use gpui::{
 use gpui_base::{Textarea, input::TextareaState};
 
 use crate::{
+    agent::Answer,
     assets::Icon,
     frost::drop_shadow,
     keys, menu,
@@ -121,6 +122,7 @@ pub(crate) enum SidebarAction {
     Pin(ThreadId),
     Rename(ThreadId),
     Delete(ThreadId),
+    Answer(ThreadId, Answer),
     ToggleSection(Section),
 }
 
@@ -549,15 +551,71 @@ fn tone(thread: &ThreadRow) -> Rgba {
     }
 }
 
-fn question_line(id: ThreadId, question: &SharedString) -> AnyElement {
+fn question_line(
+    id: ThreadId,
+    question: &SharedString,
+    group: SharedString,
+    on_action: &OnSidebarAction,
+) -> AnyElement {
+    let choice = |label: &'static str, answer: Answer, primary: bool| {
+        let on_action = on_action.clone();
+        div()
+            .id((SharedString::from(format!("answer-{label}")), id as usize))
+            .debug_selector(move || format!("answer-{id}-{label}"))
+            .h(px(22.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .map(|button| {
+                if primary {
+                    button
+                        .bg(theme::text())
+                        .text_color(theme::window())
+                        .hover(|style| style.opacity(0.9))
+                } else {
+                    button
+                        .bg(theme::ink(0.08))
+                        .text_color(theme::text_soft())
+                        .hover(|style| style.bg(theme::ink(0.14)))
+                }
+            })
+            .active(|style| style.opacity(0.8))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                on_action(SidebarAction::Answer(id, answer), window, cx);
+            })
+            .child(label)
+    };
     div()
         .debug_selector(move || format!("question-{id}"))
         .relative()
         .mt(px(2.))
-        .truncate()
+        .flex()
+        .items_center()
+        .gap(px(4.))
         .text_size(px(12.))
         .text_color(theme::accent())
-        .child(one_line(question))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(one_line(question)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .gap(px(4.))
+                .invisible()
+                .group_hover(group, |style| style.visible())
+                .child(choice("Allow", Answer::Allow, true))
+                .child(choice("Deny", Answer::Deny, false)),
+        )
         .with_animation(
             SharedString::from(format!("question-{id}-{question}")),
             motion::appear(motion::QUICK_DURATION),
@@ -655,7 +713,7 @@ fn thread_row(
                     thread
                         .question
                         .as_ref()
-                        .map(|asked| question_line(id, asked)),
+                        .map(|asked| question_line(id, asked, group.clone(), on_action)),
                 )
                 .child(more_button(id, menu_open, group, on_action)),
         )
@@ -781,6 +839,7 @@ mod tests {
     struct Host {
         open_team: Option<usize>,
         scroll: Glide,
+        answered: Rc<std::cell::RefCell<Vec<(ThreadId, Answer)>>>,
     }
 
     impl Render for Host {
@@ -800,7 +859,12 @@ mod tests {
                     mark: Icon::CLAUDE,
                 },
             };
-            let on_action: OnSidebarAction = Rc::new(|_, _, _| {});
+            let answered = self.answered.clone();
+            let on_action: OnSidebarAction = Rc::new(move |action, _, _| {
+                if let SidebarAction::Answer(id, answer) = action {
+                    answered.borrow_mut().push((id, answer));
+                }
+            });
             sidebar(
                 &SidebarProps {
                     rows: vec![row(1, Some("git push origin main")), row(2, None)],
@@ -853,6 +917,7 @@ mod tests {
         let (host, cx) = cx.add_window_view(|_, _| Host {
             open_team: None,
             scroll: Glide::new(),
+            answered: Rc::default(),
         });
         cx.run_until_parked();
         assert!(
@@ -894,6 +959,33 @@ mod tests {
         assert!(
             reviewer.top() < next_row.top(),
             "the members open right under their own row of tiles"
+        );
+    }
+
+    #[gpui::test]
+    fn a_waiting_thread_is_answered_from_its_row(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let (host, cx) = cx.add_window_view(|_, _| Host {
+            open_team: None,
+            scroll: Glide::new(),
+            answered: Rc::default(),
+        });
+        cx.run_until_parked();
+        let row = cx.debug_bounds("thread-1").expect("the waiting thread");
+        cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let deny = cx.debug_bounds("answer-1-Deny").expect("its Deny button");
+        assert!(row.contains(&deny.center()), "Deny sits inside the row");
+        cx.simulate_click(deny.center(), gpui::Modifiers::none());
+        let allow = cx.debug_bounds("answer-1-Allow").expect("its Allow button");
+        cx.simulate_click(allow.center(), gpui::Modifiers::none());
+        assert_eq!(
+            *host.read_with(cx, |host, _| host.answered.borrow().clone()),
+            [(1, Answer::Deny), (1, Answer::Allow)]
+        );
+        assert!(
+            cx.debug_bounds("answer-2-Allow").is_none(),
+            "a resting thread offers nothing to answer"
         );
     }
 }

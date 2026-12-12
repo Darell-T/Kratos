@@ -10,7 +10,7 @@ use gpui_base::input::{InputEvent, TextareaState};
 use super::Shell;
 use crate::{
     access::Access,
-    agent::{self, Act, Status, Turn},
+    agent::{self, Act, Answer, Status, Turn},
     assets::Icon,
     attached,
     composer::{ComposerControls, ComposerState, attachment},
@@ -175,7 +175,9 @@ impl Shell {
             Act::Edit => self.edit_message(entry_index, window, cx),
             Act::Retry => self.retry_turn(entry_index, cx),
             Act::Toggle(_) | Act::Fold(..) | Act::Answer(_) => {
-                self.handle_turn_action(entry_index, action, cx);
+                if let Place::Thread(id) = self.place() {
+                    self.handle_turn_action(id, entry_index, action, cx);
+                }
             }
         }
         cx.notify();
@@ -201,8 +203,26 @@ impl Shell {
         self.start_playback(cx);
     }
 
-    fn handle_turn_action(&mut self, entry_index: usize, action: Act, cx: &mut Context<Self>) {
-        let Some(thread) = self.current_mut() else {
+    pub(super) fn answer_waiting(&mut self, id: ThreadId, answer: Answer, cx: &mut Context<Self>) {
+        let Some(entry_index) = self.thread(id).and_then(|thread| {
+            thread
+                .entries
+                .iter()
+                .rposition(|entry| matches!(entry, Entry::Agent(_)))
+        }) else {
+            return;
+        };
+        self.handle_turn_action(id, entry_index, Act::Answer(answer), cx);
+    }
+
+    fn handle_turn_action(
+        &mut self,
+        id: ThreadId,
+        entry_index: usize,
+        action: Act,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread) = self.thread_mut(id) else {
             return;
         };
         let Some(Entry::Agent(turn)) = thread.entries.get_mut(entry_index) else {

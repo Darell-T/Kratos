@@ -159,6 +159,7 @@ impl Shell {
             }
             SidebarAction::Rename(id) => self.start_rename(id, window, cx),
             SidebarAction::Delete(id) => self.delete_thread(id, window, cx),
+            SidebarAction::Answer(id, answer) => self.answer_waiting(id, answer, cx),
             SidebarAction::ToggleSection(section) => {
                 if let Some(at) = self.folded_sections.iter().position(|&s| s == section) {
                     self.folded_sections.remove(at);
