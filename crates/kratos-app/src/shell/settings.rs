@@ -1,4 +1,8 @@
-use std::{path::Path, rc::Rc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
 
 use gpui::{
     App, AppContext, Context, Entity, PathPromptOptions, ScrollHandle, Window, WindowAppearance,
@@ -101,6 +105,23 @@ fn hex_input(
 }
 
 impl Shell {
+    pub(super) fn set_project(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.tree = FileTree::new(folder.clone());
+        self.panes.search.results = None;
+        self.project_files = None;
+        self.panes.view = None;
+        self.environment.update(cx, |environment, cx| {
+            environment.set_folder(folder.clone(), cx)
+        });
+        self.panes
+            .terminal
+            .update(cx, |terminal, _| terminal.set_folder(folder.clone()));
+        self.pulls
+            .update(cx, |pulls, _| pulls.set_folder(folder.clone()));
+        self.project = folder;
+        cx.notify();
+    }
+
     pub(super) fn choose_folder(&mut self, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -116,24 +137,7 @@ impl Shell {
                 return;
             };
             shell
-                .update(cx, |shell, cx| {
-                    shell.tree = FileTree::new(folder.clone());
-                    shell.panes.search.results = None;
-                    shell.project_files = None;
-                    shell.panes.view = None;
-                    shell
-                        .environment
-                        .update(cx, |environment, _| environment.folder = folder.clone());
-                    shell
-                        .panes
-                        .terminal
-                        .update(cx, |terminal, _| terminal.set_folder(folder.clone()));
-                    shell
-                        .pulls
-                        .update(cx, |pulls, _| pulls.set_folder(folder.clone()));
-                    shell.project = folder;
-                    cx.notify();
-                })
+                .update(cx, |shell, cx| shell.set_project(folder, cx))
                 .ok();
         })
         .detach();

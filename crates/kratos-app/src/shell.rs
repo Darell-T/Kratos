@@ -188,7 +188,11 @@ impl Shell {
         });
         let access_picker = cx.new(|_| AccessPicker::new(on_access_pick));
         let on_choose_folder = Self::action(cx, |shell, _, cx| shell.choose_folder(cx));
-        let environment = cx.new(|_| Environment::new(project.clone(), on_choose_folder));
+        let on_folder_picked = Self::callback(cx, |shell, folder, _, cx| {
+            shell.set_project(folder, cx);
+        });
+        let environment =
+            cx.new(|cx| Environment::new(project.clone(), on_choose_folder, on_folder_picked, cx));
         let weak = cx.weak_entity();
         let intercept = cx.intercept_keystrokes(move |event, window, cx| {
             weak.update(cx, |shell, cx| {
@@ -206,8 +210,11 @@ impl Shell {
         })
         .detach();
         let mut threads = crate::sample_data::threads();
-        for thread in &mut threads {
-            thread.project = ui::file_name(&project);
+        if !project.as_os_str().is_empty() {
+            for thread in &mut threads {
+                thread.project = ui::file_name(&project);
+                thread.folder = project.clone();
+            }
         }
         let mut shell = Self {
             wallpaper: WallpaperState::new(wallpaper, saved.wallpaper_settings),

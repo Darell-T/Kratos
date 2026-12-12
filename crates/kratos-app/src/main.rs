@@ -142,7 +142,6 @@ fn project_dir(args: &[OsString]) -> PathBuf {
     flag_value(args, "--project")
         .or_else(|| env::var_os("KRATOS_PROJECT"))
         .map(PathBuf::from)
-        .or_else(|| env::current_dir().ok())
         .unwrap_or_default()
 }
 

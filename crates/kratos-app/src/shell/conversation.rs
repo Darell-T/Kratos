@@ -53,9 +53,14 @@ impl Shell {
                 thread.access = self.access;
                 thread.plan = self.plan;
                 let environment = self.environment.read(cx);
-                thread.project = ui::file_name(&environment.folder);
-                thread.folder = environment.folder.clone();
-                thread.worktree = environment.worktree;
+                let target_folder = environment.target_folder();
+                thread.project = if environment.folder.as_os_str().is_empty() {
+                    SharedString::default()
+                } else {
+                    ui::file_name(&environment.folder)
+                };
+                thread.folder = target_folder;
+                thread.worktree = environment.uses_worktree();
                 let runner = self.runner(&thread);
                 let should_send = append_message(&mut thread, text, files, runner);
                 self.threads.insert(0, thread);

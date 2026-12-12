@@ -113,6 +113,13 @@ impl Shell {
                 self.follow_live(id, followed, cx);
             }
         }
+        let folders: Vec<_> = self
+            .threads
+            .iter()
+            .map(|thread| thread.folder.clone())
+            .collect();
+        self.environment
+            .update(cx, |environment, _| environment.remember_projects(folders));
     }
 
     pub(super) fn runner(&self, thread: &Thread) -> Runner {
@@ -139,10 +146,16 @@ impl Shell {
         thread.sent_to_engine();
         let existing = thread.engine.clone();
         let title = thread.title.to_string();
-        let folder = if thread.folder.as_os_str().is_empty() {
+        let folder = if !thread.folder.as_os_str().is_empty() {
+            thread.folder.clone()
+        } else if !project.as_os_str().is_empty() {
             project
         } else {
-            thread.folder.clone()
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_default()
         };
         cx.spawn(async move |shell, cx| {
             let sent = cx
