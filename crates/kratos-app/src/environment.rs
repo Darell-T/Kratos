@@ -215,22 +215,36 @@ impl Environment {
             }))
             .into_any_element(),
         );
-        for (index, folder) in self.known_projects.iter().enumerate() {
-            let chosen = *folder == self.folder;
-            let picked = folder.clone();
-            let on_pick = self.on_folder_picked.clone();
+        if !self.known_projects.is_empty() {
+            let mut project_items = Vec::with_capacity(self.known_projects.len());
+            for (index, folder) in self.known_projects.iter().enumerate() {
+                let chosen = *folder == self.folder;
+                let picked = folder.clone();
+                let on_pick = self.on_folder_picked.clone();
+                project_items.push(
+                    menu::choice(
+                        ("known-project", index),
+                        Some((Icon::FOLDER, theme::text_muted())),
+                        file_name(folder),
+                        chosen,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_menu(cx);
+                        on_pick(picked.clone(), window, cx);
+                    }))
+                    .into_any_element(),
+                );
+            }
             items.push(
-                menu::choice(
-                    ("known-project", index),
-                    Some((Icon::FOLDER, theme::text_muted())),
-                    file_name(folder),
-                    chosen,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.close_menu(cx);
-                    on_pick(picked.clone(), window, cx);
-                }))
-                .into_any_element(),
+                div()
+                    .id("project-list")
+                    .occlude()
+                    .max_h(px(180.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(project_items)
+                    .into_any_element(),
             );
         }
         items.push(menu::separator().into_any_element());
@@ -301,6 +315,7 @@ impl Environment {
         if !linked.is_empty() {
             items.push(menu::separator().into_any_element());
             items.push(menu::heading("Available worktrees").into_any_element());
+            let mut list_items = Vec::with_capacity(linked.len());
             for (index, entry) in linked.into_iter().enumerate() {
                 let selected = matches!(
                     &self.choice,
@@ -310,7 +325,7 @@ impl Environment {
                     path: entry.path.clone(),
                     label: entry.label.clone(),
                 };
-                items.push(
+                list_items.push(
                     menu::choice(
                         ("worktree-entry", index),
                         Some((Icon::BRANCH, theme::text_muted())),
@@ -323,6 +338,17 @@ impl Environment {
                     .into_any_element(),
                 );
             }
+            items.push(
+                div()
+                    .id("worktree-list")
+                    .occlude()
+                    .max_h(px(180.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(list_items)
+                    .into_any_element(),
+            );
         }
         items
     }
@@ -384,8 +410,8 @@ impl Environment {
             .when(is_open, |container| {
                 container.child(div().absolute().top_0().left_0().child(menu::popover(
                     "environment-menu",
-                    Anchor::TopLeft,
-                    point(px(0.), px(32.)),
+                    Anchor::BottomLeft,
+                    point(px(0.), px(-6.)),
                     260.,
                     cx.listener(|this, _, _, cx| this.close_menu(cx)),
                     self.menu_items(section, cx),
