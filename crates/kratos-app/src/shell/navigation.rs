@@ -5,11 +5,12 @@ use gpui_base::input::InputEvent;
 
 use super::Shell;
 use crate::{
+    environment::Environment,
     pull_page::PullPage,
     pulls::PullRequest,
     pulls_page::{DraggedPull, Opening, PullsPage},
     sheet::View,
-    sidebar::{self, OnSidebarAction, SidebarAction, SidebarProps, TeamCard, ThreadRow},
+    sidebar::{self, Facts, OnSidebarAction, SidebarAction, SidebarProps, TeamCard, ThreadRow},
     team::Team,
     threads::{Place, Tab, Thread, ThreadId},
     title_bar::{OnDropPull, TabAction, TabIcon, TabItem, TitleBarProps},
@@ -328,6 +329,12 @@ impl Shell {
                 question: thread.question(),
                 pinned: thread.pinned,
                 active: active_id == Some(thread.id),
+                facts: Facts {
+                    project: thread.project.clone(),
+                    worktree: Environment::worktree_label(thread.worktree),
+                    model: format!("{} · {}", thread.model.name, thread.effort.name()).into(),
+                    mark: thread.model.maker.mark(),
+                },
             })
             .collect();
         let on_action: OnSidebarAction = Self::callback(cx, Self::handle_sidebar_action);

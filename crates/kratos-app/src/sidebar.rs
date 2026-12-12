@@ -1,16 +1,17 @@
-use std::{path::PathBuf, rc::Rc};
+use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnimationExt as _, AnyElement, App, Div, ElementId, Entity, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Rgba, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, point, px,
-    transparent_black,
+    Anchor, AnimationExt as _, AnyElement, App, AppContext as _, Context, Div, ElementId, Entity,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Rgba, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, point,
+    px, transparent_black,
 };
 use gpui_base::{Textarea, input::TextareaState};
 
 use crate::{
     assets::Icon,
+    frost::drop_shadow,
     keys, menu,
     motion::{self, Glide},
     team::face,
@@ -35,7 +36,62 @@ pub(crate) struct ThreadRow {
     pub(crate) question: Option<SharedString>,
     pub(crate) pinned: bool,
     pub(crate) active: bool,
+    pub(crate) facts: Facts,
 }
+
+#[derive(Clone)]
+pub(crate) struct Facts {
+    pub(crate) project: SharedString,
+    pub(crate) worktree: &'static str,
+    pub(crate) model: SharedString,
+    pub(crate) mark: Icon,
+}
+
+struct Peek {
+    title: SharedString,
+    facts: Facts,
+}
+
+impl Render for Peek {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let fact = |icon: Icon, text: SharedString| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(icon.render(12., theme::text_faint()))
+                .child(div().min_w_0().truncate().child(text))
+        };
+        let facts = self.facts.clone();
+        div()
+            .w(px(240.))
+            .px(px(12.))
+            .py(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(7.))
+            .rounded(px(10.))
+            .bg(theme::floating())
+            .border_1()
+            .border_color(theme::glass_rim())
+            .shadow(vec![drop_shadow(18., 40., 0.5)])
+            .text_size(px(12.))
+            .text_color(theme::text_soft())
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text())
+                    .child(self.title.clone()),
+            )
+            .child(fact(Icon::FOLDER, facts.project))
+            .child(fact(Icon::MONITOR, "This machine".into()))
+            .child(fact(Icon::BRANCH, facts.worktree.into()))
+            .child(fact(facts.mark, facts.model))
+    }
+}
+
+const PEEK_DELAY: Duration = Duration::from_millis(600);
 
 pub(crate) struct TeamCard {
     pub(crate) name: SharedString,
@@ -584,6 +640,16 @@ fn thread_row(
                 .on_click(move |_, window, cx| {
                     select(SidebarAction::Go(Place::Thread(id)), window, cx)
                 })
+                .when(!menu_open, |row| {
+                    let (title, facts) = (thread.title.clone(), thread.facts.clone());
+                    row.tooltip_show_delay(PEEK_DELAY).tooltip(move |_, cx| {
+                        let peek = Peek {
+                            title: title.clone(),
+                            facts: facts.clone(),
+                        };
+                        cx.new(|_| peek).into()
+                    })
+                })
                 .child(line)
                 .children(
                     thread
@@ -727,6 +793,12 @@ mod tests {
                 question: question.map(SharedString::from),
                 pinned: false,
                 active: false,
+                facts: Facts {
+                    project: "kratos".into(),
+                    worktree: "This checkout",
+                    model: "Opus 5.5 · High".into(),
+                    mark: Icon::CLAUDE,
+                },
             };
             let on_action: OnSidebarAction = Rc::new(|_, _, _| {});
             sidebar(
