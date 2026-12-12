@@ -258,19 +258,37 @@ impl Shown {
     }
 }
 
-fn run_summary(run: &[Shown]) -> (&'static str, String) {
-    let mut counts = [0usize; 4];
-    for step in run {
-        if let Shown::Call { tool, .. } = step {
-            let slot = match tool {
-                Tool::Search => 0,
-                Tool::Read => 1,
-                Tool::Edit(_) | Tool::Changed => 2,
-                Tool::Run => 3,
-            };
-            counts[slot] += 1;
-        }
+const FILE_SLOTS: [usize; 2] = [1, 2];
+
+fn tool_slot(tool: Tool) -> usize {
+    match tool {
+        Tool::Search => 0,
+        Tool::Read => 1,
+        Tool::Edit(_) | Tool::Changed => 2,
+        Tool::Run => 3,
     }
+}
+
+fn run_summary(run: &[Shown]) -> (&'static str, String) {
+    let calls: Vec<(usize, &str)> = run
+        .iter()
+        .filter_map(|step| match step {
+            Shown::Call { tool, target, .. } => Some((tool_slot(*tool), target.as_ref())),
+            _ => None,
+        })
+        .collect();
+    let counts: [usize; 4] = std::array::from_fn(|slot| {
+        let mut targets: Vec<&str> = calls
+            .iter()
+            .filter(|&&(each, _)| each == slot)
+            .map(|&(_, target)| target)
+            .collect();
+        if FILE_SLOTS.contains(&slot) {
+            targets.sort_unstable();
+            targets.dedup();
+        }
+        targets.len()
+    });
     let phrase = |count: usize, one: &str, many: &str| match count {
         0 => None,
         1 => Some(one.to_owned()),
@@ -693,6 +711,19 @@ mod tests {
         let (title, detail) = run_summary(&run);
         assert_eq!(title, "Thought process");
         assert_eq!(detail, "ran 1 command");
+    }
+
+    #[test]
+    fn a_run_heading_counts_each_file_once() {
+        let read = |target: &'static str, step| Shown::Call {
+            step,
+            tool: Tool::Read,
+            target: target.into(),
+            done: true,
+            output: SharedString::default(),
+        };
+        let run = [read("main.rs", 0), read("main.rs", 1), read("lib.rs", 2)];
+        assert_eq!(run_summary(&run).1, "read 2 files");
     }
 
     #[test]
