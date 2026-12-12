@@ -206,7 +206,7 @@ impl Session {
                 kind.program.to_string_lossy().into_owned(),
                 kind.args.iter().map(|arg| (*arg).to_owned()).collect(),
             )),
-            working_directory: Some(folder.to_owned()),
+            working_directory: (!folder.as_os_str().is_empty()).then(|| folder.to_owned()),
             drain_on_exit: true,
             env: HashMap::from([
                 ("TERM".to_owned(), "xterm-256color".to_owned()),

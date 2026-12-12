@@ -35,7 +35,7 @@ use crate::{
     composer::{self, reply_composer},
     effort::Effort,
     engine::Engine,
-    environment::Environment,
+    environment::{Environment, EnvironmentEvent},
     home::home,
     keys,
     markdown::{InlineCode, Scope},
@@ -188,11 +188,16 @@ impl Shell {
         });
         let access_picker = cx.new(|_| AccessPicker::new(on_access_pick));
         let on_choose_folder = Self::action(cx, |shell, _, cx| shell.choose_folder(cx));
-        let on_folder_picked = Self::callback(cx, |shell, folder, _, cx| {
-            shell.set_project(folder, cx);
-        });
-        let environment =
-            cx.new(|cx| Environment::new(project.clone(), on_choose_folder, on_folder_picked, cx));
+        let environment = cx.new(|cx| Environment::new(project.clone(), on_choose_folder, cx));
+        cx.subscribe(
+            &environment,
+            |shell, _, event: &EnvironmentEvent, cx| match event {
+                EnvironmentEvent::FolderChanged(folder) => {
+                    shell.sync_project_panes(folder.clone(), cx);
+                }
+            },
+        )
+        .detach();
         let weak = cx.weak_entity();
         let intercept = cx.intercept_keystrokes(move |event, window, cx| {
             weak.update(cx, |shell, cx| {
@@ -278,6 +283,11 @@ impl Shell {
             shell.schedule_save(cx);
         })
         .detach();
+        let weak_close = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak_close.update(cx, |shell, cx| shell.save_now(cx)).ok();
+            true
+        });
         shell
     }
 
@@ -705,4 +715,106 @@ fn main_panel(
                 .child(layer.render())
         }))
         .child(div().absolute().size_full().child(content))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::settings_page::{Change, WallpaperChange};
+
+    #[gpui::test]
+    fn clicking_no_project_clears_the_project_without_crashing(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            Shell::new(
+                Chosen {
+                    path: None,
+                    image: None,
+                },
+                project.clone(),
+                (Saved::default(), None),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let trigger = cx
+            .debug_bounds("env-folder")
+            .expect("project folder selector is drawn");
+        cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        let no_project = cx
+            .debug_bounds("env-no-project")
+            .expect("No project choice is drawn");
+        cx.simulate_click(no_project.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            shell.read_with(cx, |shell, _| shell.project.as_os_str().is_empty()),
+            "project cleared"
+        );
+    }
+
+    #[gpui::test]
+    fn removing_wallpaper_saves_before_the_debounce_timer_fires(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let dir = tempfile::tempdir().unwrap();
+        let settings_path = dir.path().join("app-settings.json");
+        let initial = Saved {
+            wallpaper: Some(PathBuf::from("pictures/old.jpg")),
+            ..Saved::default()
+        };
+        crate::saved::store(&settings_path, &initial).unwrap();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            Shell::new(
+                Chosen {
+                    path: initial.wallpaper.clone(),
+                    image: None,
+                },
+                PathBuf::new(),
+                (initial.clone(), Some(settings_path.clone())),
+                window,
+                cx,
+            )
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            shell.handle_settings_change(Change::Wallpaper(WallpaperChange::Remove), window, cx);
+        });
+        let loaded = crate::saved::load(&settings_path);
+        assert_eq!(
+            loaded.wallpaper, None,
+            "wallpaper change must persist immediately even if the window closes right away"
+        );
+    }
+
+    #[gpui::test]
+    fn save_now_flushes_a_pending_debounced_save(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let dir = tempfile::tempdir().unwrap();
+        let settings_path = dir.path().join("app-settings.json");
+        let initial = Saved::default();
+        crate::saved::store(&settings_path, &initial).unwrap();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            Shell::new(
+                Chosen {
+                    path: None,
+                    image: None,
+                },
+                PathBuf::new(),
+                (initial.clone(), Some(settings_path.clone())),
+                window,
+                cx,
+            )
+        });
+        shell.update_in(cx, |shell, _, cx| {
+            shell.plan = !initial.plan;
+            shell.schedule_save(cx);
+            shell.save_now(cx);
+        });
+        let loaded = crate::saved::load(&settings_path);
+        assert_eq!(loaded.plan, !initial.plan);
+    }
 }

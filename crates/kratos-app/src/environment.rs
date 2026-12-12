@@ -1,10 +1,10 @@
-use std::{path::PathBuf, rc::Rc};
+use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Context, Div, InteractiveElement, IntoElement,
-    ParentElement, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, div, point, px,
+    Anchor, AnyElement, AppContext as _, Context, Div, EventEmitter, InteractiveElement,
+    IntoElement, ParentElement, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Window, div, point, px,
 };
 
 use crate::{
@@ -30,7 +30,12 @@ pub(crate) enum WorktreeChoice {
     Existing { path: PathBuf, label: String },
 }
 
-pub(crate) type OnFolderPicked = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EnvironmentEvent {
+    FolderChanged(PathBuf),
+}
+
+impl EventEmitter<EnvironmentEvent> for Environment {}
 
 pub(crate) fn machine_name() -> SharedString {
     ["COMPUTERNAME", "HOSTNAME"]
@@ -51,14 +56,12 @@ pub(crate) struct Environment {
     worktree_on: Presence,
     open_menu: Option<MenuSection>,
     choose_folder: WindowAction,
-    on_folder_picked: OnFolderPicked,
 }
 
 impl Environment {
     pub(crate) fn new(
         folder: PathBuf,
         choose_folder: WindowAction,
-        on_folder_picked: OnFolderPicked,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut known_projects = Vec::new();
@@ -74,7 +77,6 @@ impl Environment {
             worktree_on: Presence::new(false),
             open_menu: None,
             choose_folder,
-            on_folder_picked,
         };
         if !folder.as_os_str().is_empty() {
             this.refresh_repo(folder, cx);
@@ -163,6 +165,12 @@ impl Environment {
         cx.notify();
     }
 
+    fn pick_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.set_folder(folder.clone(), cx);
+        cx.emit(EnvironmentEvent::FolderChanged(folder));
+    }
+
     fn close_menu(&mut self, cx: &mut Context<Self>) {
         self.open_menu = None;
         cx.notify();
@@ -201,7 +209,6 @@ impl Environment {
     fn folder_menu(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut items = vec![menu::heading("Project folder").into_any_element()];
         let no_project = self.folder.as_os_str().is_empty();
-        let clear = self.on_folder_picked.clone();
         items.push(
             menu::choice(
                 "no-project",
@@ -209,10 +216,8 @@ impl Environment {
                 "No project",
                 no_project,
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.close_menu(cx);
-                clear(PathBuf::new(), window, cx);
-            }))
+            .debug_selector(|| "env-no-project".to_owned())
+            .on_click(cx.listener(|this, _, _, cx| this.pick_folder(PathBuf::new(), cx)))
             .into_any_element(),
         );
         if !self.known_projects.is_empty() {
@@ -220,7 +225,6 @@ impl Environment {
             for (index, folder) in self.known_projects.iter().enumerate() {
                 let chosen = *folder == self.folder;
                 let picked = folder.clone();
-                let on_pick = self.on_folder_picked.clone();
                 project_items.push(
                     menu::choice(
                         ("known-project", index),
@@ -228,9 +232,8 @@ impl Environment {
                         file_name(folder),
                         chosen,
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.close_menu(cx);
-                        on_pick(picked.clone(), window, cx);
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pick_folder(picked.clone(), cx);
                     }))
                     .into_any_element(),
                 );
@@ -374,12 +377,14 @@ impl Environment {
         cx: &mut Context<Self>,
     ) -> Div {
         let is_open = self.open_menu == Some(section);
+        let id = match section {
+            MenuSection::Machine => "env-machine",
+            MenuSection::Folder => "env-folder",
+            MenuSection::Worktree => "env-worktree",
+        };
         let control: Stateful<Div> = div()
-            .id(match section {
-                MenuSection::Machine => "env-machine",
-                MenuSection::Folder => "env-folder",
-                MenuSection::Worktree => "env-worktree",
-            })
+            .id(id)
+            .debug_selector(move || id.to_owned())
             .h(px(26.))
             .px(px(7.))
             .flex()

@@ -106,13 +106,20 @@ fn hex_input(
 
 impl Shell {
     pub(super) fn set_project(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.environment.update(cx, |environment, cx| {
+            environment.set_folder(folder.clone(), cx)
+        });
+        self.sync_project_panes(folder, cx);
+    }
+
+    pub(super) fn sync_project_panes(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         self.tree = FileTree::new(folder.clone());
         self.panes.search.results = None;
         self.project_files = None;
         self.panes.view = None;
-        self.environment.update(cx, |environment, cx| {
-            environment.set_folder(folder.clone(), cx)
-        });
+        self.panes
+            .git
+            .update(cx, |git, cx| git.set_folder(folder.clone(), cx));
         self.panes
             .terminal
             .update(cx, |terminal, _| terminal.set_folder(folder.clone()));
@@ -184,6 +191,7 @@ impl Shell {
             shell
                 .update(cx, |shell, cx| {
                     shell.wallpaper.set_image(image, path);
+                    shell.save_now(cx);
                     cx.notify();
                 })
                 .ok();
@@ -233,7 +241,10 @@ impl Shell {
         match change {
             WallpaperChange::Choose => self.choose_wallpaper(cx),
             WallpaperChange::Settings(settings) => self.wallpaper.settings = settings,
-            WallpaperChange::Remove => self.wallpaper.clear(),
+            WallpaperChange::Remove => {
+                self.wallpaper.clear();
+                self.save_now(cx);
+            }
         }
     }
 
@@ -325,6 +336,22 @@ impl Shell {
                 .ok();
         })
         .detach();
+    }
+
+    pub(super) fn save_now(&mut self, cx: &mut Context<Self>) {
+        let pending = self.save_task.take().is_some();
+        let snapshot = self.to_saved_settings(cx);
+        let Some(path) = self
+            .settings_path
+            .clone()
+            .filter(|_| pending || snapshot != self.saved)
+        else {
+            return;
+        };
+        self.saved = snapshot.clone();
+        if let Err(error) = saved::store(&path, &snapshot) {
+            eprintln!("kratos: settings not saved to {}: {error}", path.display());
+        }
     }
 
     pub(super) fn schedule_save(&mut self, cx: &mut Context<Self>) {
