@@ -1,9 +1,13 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnchoredPositionMode, AnimationExt as _, BoxShadow, Context, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
-    anchored, deferred, div, point, px,
+    Anchor, AnchoredPositionMode, AnimationExt as _, App, BoxShadow, Context, Global, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
+
+use std::time::SystemTime;
+
+use kratos_protocol::{Provider as EngineProvider, UsageBucket, UsageReport};
 
 use crate::{
     frost::{drop_shadow, floating_card},
@@ -19,99 +23,92 @@ const CARD_LIFT_STEP: f32 = 1.;
 const MAX_VISIBLE_CARDS: usize = 6;
 const PANEL_WIDTH: f32 = 330.;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Period {
-    FiveHours,
-    Week,
-    Month,
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Limit {
+    period: String,
+    used: f32,
+    resets_at: Option<SystemTime>,
 }
 
-impl Period {
-    fn label(self) -> &'static str {
-        match self {
-            Self::FiveHours => "5-hour",
-            Self::Week => "Weekly",
-            Self::Month => "Monthly",
-        }
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Subscription {
+    pub(crate) provider: Provider,
+    pub(crate) plan: String,
+    pub(crate) limits: Vec<Limit>,
+}
+
+#[derive(Default)]
+pub(crate) struct Subscriptions(pub(crate) Vec<Subscription>);
+
+impl Global for Subscriptions {}
+
+pub(crate) fn subscriptions(report: &UsageReport) -> Vec<Subscription> {
+    report
+        .accounts
+        .iter()
+        .map(|account| Subscription {
+            provider: match account.provider {
+                EngineProvider::Claude => Provider::Claude,
+                EngineProvider::Codex => Provider::OpenAi,
+            },
+            plan: account.plan.as_deref().map(plan_name).unwrap_or_default(),
+            limits: account.buckets.iter().flat_map(limits).collect(),
+        })
+        .filter(|subscription| !subscription.plan.is_empty() || !subscription.limits.is_empty())
+        .collect()
+}
+
+fn plan_name(plan: &str) -> String {
+    let mut letters = plan.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
+}
+
+fn limits(bucket: &UsageBucket) -> impl Iterator<Item = Limit> + '_ {
+    [&bucket.primary, &bucket.secondary]
+        .into_iter()
+        .flatten()
+        .map(move |window| Limit {
+            period: match &bucket.name {
+                Some(name) => format!("{} {name}", period_name(window.window_minutes)),
+                None => period_name(window.window_minutes),
+            },
+            used: window.used_percent.clamp(0, 100) as f32 / 100.,
+            resets_at: window.resets_at.as_ref().map(|at| at.instant()),
+        })
+}
+
+fn period_name(minutes: Option<i64>) -> String {
+    match minutes {
+        Some(300) => "5-hour".to_owned(),
+        Some(10_080) => "Weekly".to_owned(),
+        Some(43_200) => "Monthly".to_owned(),
+        Some(minutes) if minutes % 1440 == 0 => format!("{}-day", minutes / 1440),
+        Some(minutes) => format!("{}-hour", minutes / 60),
+        None => "Limit".to_owned(),
     }
 }
 
-pub(crate) struct Limit {
-    period: Period,
-    used: f32,
-    resets_in: &'static str,
+fn resets_in(limit: &Limit, now: SystemTime) -> String {
+    let Some(left) = limit.resets_at.and_then(|at| at.duration_since(now).ok()) else {
+        return "now".to_owned();
+    };
+    let minutes = left.as_secs() / 60;
+    match (minutes / 1440, minutes / 60 % 24, minutes % 60) {
+        (0, 0, minutes) => format!("{minutes}m"),
+        (0, hours, minutes) => format!("{hours}h {minutes}m"),
+        (days, _, _) => format!("{days}d"),
+    }
 }
 
-pub(crate) struct Subscription {
-    pub(crate) provider: Provider,
-    pub(crate) plan: &'static str,
-    pub(crate) limits: &'static [Limit],
-}
-
-const SAMPLE_SUBSCRIPTIONS: [Subscription; 4] = [
-    Subscription {
-        provider: Provider::Claude,
-        plan: "Max",
-        limits: &[
-            Limit {
-                period: Period::FiveHours,
-                used: 0.82,
-                resets_in: "41m",
-            },
-            Limit {
-                period: Period::Week,
-                used: 0.46,
-                resets_in: "3d",
-            },
-        ],
-    },
-    Subscription {
-        provider: Provider::OpenAi,
-        plan: "Pro",
-        limits: &[
-            Limit {
-                period: Period::FiveHours,
-                used: 0.34,
-                resets_in: "2h 10m",
-            },
-            Limit {
-                period: Period::Week,
-                used: 0.21,
-                resets_in: "5d",
-            },
-        ],
-    },
-    Subscription {
-        provider: Provider::Cursor,
-        plan: "Pro",
-        limits: &[Limit {
-            period: Period::Month,
-            used: 0.58,
-            resets_in: "12d",
-        }],
-    },
-    Subscription {
-        provider: Provider::Grok,
-        plan: "SuperGrok",
-        limits: &[
-            Limit {
-                period: Period::FiveHours,
-                used: 0.12,
-                resets_in: "3h",
-            },
-            Limit {
-                period: Period::Week,
-                used: 0.08,
-                resets_in: "6d",
-            },
-        ],
-    },
-];
-
-pub(crate) fn subscription(provider: Provider) -> Option<&'static Subscription> {
-    SAMPLE_SUBSCRIPTIONS
+pub(crate) fn subscription(provider: Provider, cx: &App) -> Option<Subscription> {
+    cx.try_global::<Subscriptions>()?
+        .0
         .iter()
         .find(|entry| entry.provider == provider)
+        .cloned()
 }
 
 pub(crate) struct UsageStack {
@@ -131,67 +128,73 @@ impl Default for UsageStack {
 impl Render for UsageStack {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.open;
-        let visible_count = SAMPLE_SUBSCRIPTIONS.len().min(MAX_VISIBLE_CARDS);
-        let overflow_count = SAMPLE_SUBSCRIPTIONS.len() - visible_count;
+        let entries = cx
+            .try_global::<Subscriptions>()
+            .map(|subscriptions| subscriptions.0.clone())
+            .unwrap_or_default();
+        if entries.is_empty() {
+            return div();
+        }
+        let visible_count = entries.len().min(MAX_VISIBLE_CARDS);
+        let overflow_count = entries.len() - visible_count;
         let fan_progress = self.fan_transition.progress(window);
         let spacing = CARD_SPACING + (CARD_SPACING_HOVERED - CARD_SPACING) * fan_progress;
         let stack_width = CARD_SIZE + spacing * (visible_count - 1) as f32;
-        let stack = div()
-            .id("subscriptions")
-            .occlude()
-            .relative()
-            .h(px(CARD_SIZE))
-            .w(px(stack_width))
-            .cursor_pointer()
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.fan_transition.set_visible(*hovered);
-                cx.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if !open {
-                        this.open = true;
-                        cx.notify();
-                    }
-                }),
-            )
-            .children(
-                SAMPLE_SUBSCRIPTIONS[..visible_count]
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .map(|(index, entry)| {
+        let stack =
+            div()
+                .id("subscriptions")
+                .occlude()
+                .relative()
+                .h(px(CARD_SIZE))
+                .w(px(stack_width))
+                .cursor_pointer()
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.fan_transition.set_visible(*hovered);
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        if !open {
+                            this.open = true;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .children(entries[..visible_count].iter().enumerate().rev().map(
+                    |(index, entry)| {
                         let lift_y = CARD_LIFT_STEP * fan_progress * (visible_count - index) as f32;
                         stacked_card(spacing * index as f32, lift_y, entry)
-                    }),
-            )
-            .when(self.open, |stack| {
-                stack.child(deferred(
-                    anchored()
-                        .position_mode(AnchoredPositionMode::Local)
-                        .anchor(Anchor::TopRight)
-                        .position(point(px(stack_width), px(CARD_SIZE + 10.)))
-                        .snap_to_window_with_margin(px(8.))
-                        .child(
-                            div()
-                                .id("usage-panel")
-                                .occlude()
-                                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                    if !this.fan_transition.is_visible() {
-                                        this.open = false;
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(usage_panel())
-                                .with_animation(
-                                    "appear",
-                                    motion::appear(motion::QUICK_DURATION),
-                                    |panel, shown| panel.opacity(shown).mt(px(-4. * (1. - shown))),
-                                ),
-                        ),
+                    },
                 ))
-            });
+                .when(self.open, |stack| {
+                    stack.child(deferred(
+                        anchored()
+                            .position_mode(AnchoredPositionMode::Local)
+                            .anchor(Anchor::TopRight)
+                            .position(point(px(stack_width), px(CARD_SIZE + 10.)))
+                            .snap_to_window_with_margin(px(8.))
+                            .child(
+                                div()
+                                    .id("usage-panel")
+                                    .occlude()
+                                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                        if !this.fan_transition.is_visible() {
+                                            this.open = false;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(usage_panel(&entries))
+                                    .with_animation(
+                                        "appear",
+                                        motion::appear(motion::QUICK_DURATION),
+                                        |panel, shown| {
+                                            panel.opacity(shown).mt(px(-4. * (1. - shown)))
+                                        },
+                                    ),
+                            ),
+                    ))
+                });
         div()
             .mr(px(12.))
             .flex()
@@ -237,7 +240,7 @@ fn usage_color(used: f32) -> Hsla {
     gpui::hsla(GREEN_HUE * (1. - used.clamp(0., 1.)), 0.55, 0.6, 1.)
 }
 
-fn usage_panel() -> impl IntoElement {
+fn usage_panel(entries: &[Subscription]) -> impl IntoElement {
     floating_card(
         14.,
         drop_shadow(14., 36., 0.45),
@@ -256,7 +259,7 @@ fn usage_panel() -> impl IntoElement {
                     .text_color(theme::text_muted())
                     .child("Subscriptions"),
             )
-            .children(SAMPLE_SUBSCRIPTIONS.iter().map(subscription_row)),
+            .children(entries.iter().map(subscription_row)),
     )
 }
 
@@ -291,14 +294,18 @@ fn subscription_row(entry: &Subscription) -> impl IntoElement {
                         .gap(px(6.))
                         .text_size(px(13.))
                         .child(entry.provider.name())
-                        .child(div().text_color(theme::text_muted()).child(entry.plan)),
+                        .child(
+                            div()
+                                .text_color(theme::text_muted())
+                                .child(entry.plan.clone()),
+                        ),
                 )
                 .children(entry.limits.iter().map(limit_line)),
         )
 }
 
-pub(crate) fn headline(subscription: &Subscription) -> Option<impl IntoElement> {
-    let limit = subscription.limits.first()?;
+pub(crate) fn headline(subscription: Subscription) -> Option<impl IntoElement> {
+    let limit = subscription.limits.first()?.clone();
     Some(
         div()
             .flex()
@@ -306,11 +313,11 @@ pub(crate) fn headline(subscription: &Subscription) -> Option<impl IntoElement> 
             .gap(px(8.))
             .text_size(px(11.5))
             .text_color(theme::text_muted())
-            .child(format!(
-                "{} {}",
-                subscription.provider.name(),
-                subscription.plan
-            ))
+            .child(
+                format!("{} {}", subscription.provider.name(), subscription.plan)
+                    .trim_end()
+                    .to_owned(),
+            )
             .child(
                 div()
                     .w(px(96.))
@@ -335,8 +342,8 @@ pub(crate) fn headline(subscription: &Subscription) -> Option<impl IntoElement> 
             )
             .child(div().min_w_0().truncate().child(format!(
                 "of {} · resets in {}",
-                limit.period.label().to_lowercase(),
-                limit.resets_in
+                limit.period.to_lowercase(),
+                resets_in(&limit, SystemTime::now())
             ))),
     )
 }
@@ -348,7 +355,7 @@ pub(crate) fn limit_line(limit: &Limit) -> impl IntoElement {
         .gap(px(8.))
         .text_size(px(11.))
         .text_color(theme::text_muted())
-        .child(div().w(px(46.)).flex_none().child(limit.period.label()))
+        .child(div().w(px(46.)).flex_none().child(limit.period.clone()))
         .child(
             div()
                 .flex_1()
@@ -379,13 +386,66 @@ pub(crate) fn limit_line(limit: &Limit) -> impl IntoElement {
                 .flex_none()
                 .flex()
                 .justify_end()
-                .child(limit.resets_in),
+                .child(resets_in(limit, SystemTime::now())),
         )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_accounts_the_engine_reports_are_shown_with_their_own_plan() {
+        let report: UsageReport = serde_json::from_value(serde_json::json!({ "accounts": [
+            { "provider": "codex", "account": "a", "plan": "free", "allowance": { "state": "allowed" },
+              "buckets": [{ "limitId": "codex", "name": null, "reached": null, "secondary": null,
+                "primary": { "usedPercent": 13, "windowMinutes": 43200, "resetsAt": "2026-12-28T04:37:36.000Z" } }],
+              "readAt": "2026-12-12T20:50:11.831Z" },
+            { "provider": "claude", "account": null, "plan": "pro", "allowance": { "state": "allowed" },
+              "buckets": [{ "limitId": "unified", "name": null, "reached": null,
+                "primary": { "usedPercent": 38, "windowMinutes": 300, "resetsAt": null },
+                "secondary": { "usedPercent": 97, "windowMinutes": 10080, "resetsAt": null } }],
+              "readAt": "2026-12-12T20:50:11.831Z" },
+            { "provider": "claude", "account": null, "plan": null,
+              "allowance": { "state": "unavailable", "reason": "not signed in" },
+              "buckets": [], "readAt": "2026-12-12T20:50:11.831Z" }
+        ]}))
+        .unwrap();
+        let shown = subscriptions(&report);
+        let summary: Vec<_> = shown
+            .iter()
+            .map(|entry| {
+                let limits: Vec<_> = entry
+                    .limits
+                    .iter()
+                    .map(|limit| (limit.period.as_str(), (limit.used * 100.).round() as i32))
+                    .collect();
+                (entry.provider, entry.plan.as_str(), limits)
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (Provider::OpenAi, "Free", vec![("Monthly", 13)]),
+                (
+                    Provider::Claude,
+                    "Pro",
+                    vec![("5-hour", 38), ("Weekly", 97)]
+                ),
+            ]
+        );
+        let resets = shown[0].limits[0].resets_at.unwrap();
+        let day = std::time::Duration::from_secs(86_400);
+        assert_eq!(resets_in(&shown[0].limits[0], resets - day * 3), "3d");
+        assert_eq!(
+            resets_in(
+                &shown[0].limits[0],
+                resets - std::time::Duration::from_secs(5_400)
+            ),
+            "1h 30m"
+        );
+        assert_eq!(resets_in(&shown[1].limits[0], resets), "now");
+    }
 
     #[test]
     fn usage_color_runs_from_green_to_red() {

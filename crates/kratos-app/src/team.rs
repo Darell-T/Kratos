@@ -832,7 +832,7 @@ mod tests {
     #[test]
     fn a_model_change_lands_on_its_own_seat() {
         let mut team = Team::default();
-        let grok = Provider::Grok.default_model();
+        let grok = Provider::GrokBuild.default_model();
         team.set_model(Seat::Reviewer, grok);
         assert_eq!(team.reviewer, grok);
         assert_ne!(team.builder, grok);
@@ -843,7 +843,7 @@ mod tests {
     fn adding_an_orchestrator_twice_keeps_its_model() {
         let mut team = Team::default();
         team.add_orchestrator();
-        let grok = Provider::Grok.default_model();
+        let grok = Provider::GrokBuild.default_model();
         team.set_model(Seat::Orchestrator, grok);
         team.add_orchestrator();
         assert_eq!(team.orchestrator, Some(grok));

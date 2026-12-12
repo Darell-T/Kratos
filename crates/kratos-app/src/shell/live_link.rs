@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use gpui::{AppContext as _, Context, SharedString};
 use kratos_api_client::{ClientError, Followed};
 use kratos_protocol::{ApprovalDecision, ApprovalId};
@@ -9,7 +11,10 @@ use crate::{
     engine::{self, Engine},
     sample_data,
     threads::{Entry, Thread, ThreadId},
+    usage,
 };
+
+const USAGE_EVERY: Duration = Duration::from_secs(60);
 
 impl Shell {
     pub(super) fn find_engine(&mut self, cx: &mut Context<Self>) {
@@ -25,6 +30,7 @@ impl Shell {
                 .update(cx, |shell, cx| {
                     match found {
                         Some((engine, saved)) => {
+                            shell.watch_usage(engine.clone(), cx);
                             shell.engine = EngineState::Connected(engine);
                             match saved {
                                 Ok(saved) if sample_data::uses_engine() => {
@@ -43,6 +49,30 @@ impl Shell {
                     cx.notify();
                 })
                 .ok();
+        })
+        .detach();
+    }
+
+    fn watch_usage(&mut self, engine: Engine, cx: &mut Context<Self>) {
+        cx.spawn(async move |shell, cx| {
+            loop {
+                let engine = engine.clone();
+                let report = cx.background_spawn(async move { engine.usage() }).await;
+                match report {
+                    Ok(report) => {
+                        let found = usage::subscriptions(&report);
+                        let shown = shell.update(cx, |_, cx| {
+                            cx.set_global(usage::Subscriptions(found));
+                            cx.refresh_windows();
+                        });
+                        if shown.is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => eprintln!("kratos: the engine's usage was not read: {error}"),
+                }
+                cx.background_executor().timer(USAGE_EVERY).await;
+            }
         })
         .detach();
     }
@@ -278,8 +308,11 @@ mod tests {
         let claude = Provider::Claude.default_model();
         let off = missing(&EngineState::Unavailable, claude).expect("nothing runs");
         assert!(off.contains("engine is off"), "{off}");
-        let grok = missing(&EngineState::Unavailable, Provider::Grok.default_model())
-            .expect("nothing runs");
+        let grok = missing(
+            &EngineState::Unavailable,
+            Provider::GrokBuild.default_model(),
+        )
+        .expect("nothing runs");
         assert!(grok.contains("cannot run Grok"), "{grok}");
         assert!(missing(&EngineState::Checking, claude).is_some());
     }

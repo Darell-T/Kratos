@@ -529,7 +529,7 @@ mod tests {
                 assert_eq!(ultra, expected, "{}", model.name);
             }
         }
-        let grok = Provider::Grok.default_model();
+        let grok = Provider::GrokBuild.default_model();
         assert_eq!(Effort::Ultrathink.within(grok), Effort::Max);
         assert_eq!(Effort::Low.within(grok), Effort::Low);
     }

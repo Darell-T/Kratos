@@ -322,7 +322,7 @@ impl ModelPicker {
             _ => self.current.0.subscription,
         };
         let headline = (!searching)
-            .then(|| usage::subscription(active_provider).and_then(usage::headline))
+            .then(|| usage::subscription(active_provider, cx).and_then(usage::headline))
             .flatten();
         let contents = div()
             .m(px(-4.))
@@ -713,9 +713,7 @@ fn key_hints() -> impl IntoElement {
 }
 
 fn rail_providers() -> impl Iterator<Item = Provider> {
-    Provider::ALL
-        .into_iter()
-        .filter(|provider| usage::subscription(*provider).is_some())
+    Provider::ALL.into_iter()
 }
 
 fn rail_slot(tab: ModelTab) -> Option<usize> {
@@ -810,14 +808,12 @@ mod tests {
                 .map(|model| (model.subscription, model.name))
                 .collect()
         };
+        assert_eq!(find("opus"), [(Provider::Claude, "Opus 5.5")]);
+        assert_eq!(find("Claude HAIKU"), [(Provider::Claude, "Haiku 5.5")]);
         assert_eq!(
-            find("opus"),
-            [
-                (Provider::Claude, "Opus 5.5"),
-                (Provider::Cursor, "Opus 5.5")
-            ]
+            find("build fast"),
+            [(Provider::GrokBuild, "Grok 4.7 Build Fast")]
         );
-        assert_eq!(find("Cursor OPUS"), [(Provider::Cursor, "Opus 5.5")]);
         assert!(find("opus grok").is_empty());
     }
 }

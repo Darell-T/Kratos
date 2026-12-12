@@ -361,7 +361,7 @@ mod tests {
         let mut colors = Colors::default();
         colors.levels[2] = 0x123456;
         let mut agent_colors = AgentColors::default();
-        agent_colors.set(Provider::Grok, 0x123ABC);
+        agent_colors.set(Provider::GrokBuild, 0x123ABC);
         Saved {
             model: Provider::OpenAi.models()[1],
             effort: Effort::Ultracode,
@@ -369,7 +369,10 @@ mod tests {
             plan: true,
             colors,
             agent_colors,
-            favorites: vec![Provider::Cursor.models()[1], Provider::Grok.models()[0]],
+            favorites: vec![
+                Provider::Claude.models()[1],
+                Provider::GrokBuild.models()[0],
+            ],
             wallpaper: Some(PathBuf::from("pictures/wall.jpg")),
             wallpaper_settings: WallpaperSettings {
                 dither: false,
@@ -433,11 +436,11 @@ mod tests {
     fn unknown_names_fall_back_per_field() {
         let file: SettingsFile = serde_json::from_str(
             r##"{
-                "model": { "subscription": "Grok", "name": "Grok 9" },
+                "model": { "subscription": "Grok Build", "name": "Grok 9" },
                 "effort": "Ultrathink",
                 "access": "Yolo",
                 "effortColors": { "levels": ["#000000"], "lobes": [], "spark": "#FFFFFF" },
-                "agentColors": { "Claude": "orange", "Grok": "#00ff00", "Gone": "#123456" },
+                "agentColors": { "Claude": "orange", "Grok Build": "#00ff00", "Cursor": "#123456" },
                 "favorites": [{ "subscription": "Claude", "name": "Opus 5.5" }, { "subscription": "Gone", "name": "X" }],
                 "cardWidth": 300
             }"##,
@@ -452,10 +455,10 @@ mod tests {
             saved.agent_colors.get(Provider::Claude),
             Provider::Claude.color()
         );
-        assert_eq!(saved.agent_colors.get(Provider::Grok), 0x00FF00);
+        assert_eq!(saved.agent_colors.get(Provider::GrokBuild), 0x00FF00);
         assert_eq!(
-            saved.agent_colors.get(Provider::Cursor),
-            Provider::Cursor.color()
+            saved.agent_colors.get(Provider::OpenAi),
+            Provider::OpenAi.color()
         );
         assert_eq!(saved.favorites, [Provider::Claude.models()[0]]);
         assert_eq!(saved.layout.card_width, 300.);
@@ -512,7 +515,7 @@ mod tests {
     #[test]
     fn ultra_effort_on_unsupported_model_falls_back_to_max() {
         let file: SettingsFile = serde_json::from_str(
-            r#"{ "model": { "subscription": "Grok", "name": "Grok 5" }, "effort": "Ultracode" }"#,
+            r#"{ "model": { "subscription": "Grok Build", "name": "Grok 4.7" }, "effort": "Ultracode" }"#,
         )
         .unwrap();
         assert_eq!(file.into_saved().effort, Effort::Max);

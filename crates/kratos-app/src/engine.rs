@@ -12,8 +12,8 @@ use kratos_protocol::{
     ApprovalDecision, ApprovalId, ArchiveThread, CreateThread, CreateWorkspace, DEFAULT_PORT,
     DecideApproval, Effort as EngineEffort, HOME_VAR, MessageInput, Permission, Place,
     PlaceRequest, Provider as EngineProvider, RequiredText, SendMessage, Seq,
-    Thread as EngineThread, ThreadDetails, ThreadId, ThreadSettings, Workspace, engine_home,
-    routes,
+    Thread as EngineThread, ThreadDetails, ThreadId, ThreadSettings, UsageReport, Workspace,
+    engine_home, routes,
 };
 
 use crate::{
@@ -144,6 +144,10 @@ impl Engine {
             .map(drop)
     }
 
+    pub(crate) fn usage(&self) -> Result<UsageReport, ClientError> {
+        self.client.get(routes::USAGE)?.parse()
+    }
+
     pub(crate) fn keep_settings(
         &self,
         thread: &ThreadId,
@@ -221,7 +225,7 @@ pub(crate) fn order(thread: &Thread) -> Option<Order> {
     let provider = match thread.model.subscription {
         Provider::Claude => EngineProvider::Claude,
         Provider::OpenAi => EngineProvider::Codex,
-        Provider::Grok | Provider::Cursor => return None,
+        Provider::GrokBuild => return None,
     };
     let permission = match thread.access {
         Access::Ask => Permission::AskMe,
