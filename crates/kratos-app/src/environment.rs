@@ -146,42 +146,31 @@ impl Environment {
 }
 
 impl Environment {
-    fn worktree_checkbox(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let checked = self.worktree;
+    fn worktree_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = self.worktree;
         div()
             .id("env-worktree-toggle")
-            .h(px(26.))
-            .px(px(7.))
+            .size(px(26.))
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(7.))
+            .justify_center()
             .rounded(px(7.))
             .cursor_pointer()
-            .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
+            .when(on, |toggle| toggle.bg(theme::ink(0.1)))
+            .hover(|style| style.bg(theme::hover()))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.worktree = !this.worktree;
                 cx.notify();
             }))
-            .child(
-                div()
-                    .size(px(13.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .border_1()
-                    .map(|box_| {
-                        if checked {
-                            box_.border_color(theme::text())
-                                .bg(theme::text())
-                                .child(Icon::CHECK.render(9., theme::window()))
-                        } else {
-                            box_.border_color(theme::ink(0.3))
-                        }
-                    }),
-            )
-            .child("Worktree")
+            .child(Icon::BRANCH.render(
+                14.,
+                if on {
+                    theme::text()
+                } else {
+                    theme::text_faint()
+                },
+            ))
     }
 }
 
@@ -205,7 +194,7 @@ impl Render for Environment {
             .items_center()
             .gap(px(2.))
             .child(folder)
-            .child(self.worktree_checkbox(cx))
+            .child(self.worktree_toggle(cx))
             .child(machine.flex_none())
     }
 }
