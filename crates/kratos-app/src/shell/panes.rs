@@ -532,8 +532,13 @@ impl Shell {
         let environment = self.environment.read(cx);
         let thread = self.current();
         session::Facts {
-            project: ui::file_name(&environment.folder),
-            worktree: Environment::worktree_label(environment.worktree),
+            project: thread.map_or_else(
+                || ui::file_name(&environment.folder),
+                |thread| thread.project.clone(),
+            ),
+            worktree: Environment::worktree_label(
+                thread.map_or(environment.worktree, |thread| thread.worktree),
+            ),
             model: thread.map_or(self.model, |thread| thread.model),
             effort: thread.map_or(self.effort, |thread| thread.effort),
             access: thread.map_or(self.access, |thread| thread.access),

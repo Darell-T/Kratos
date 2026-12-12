@@ -205,7 +205,10 @@ impl Shell {
             shell.open_pull(open.pull.clone(), open.opening, window, cx);
         })
         .detach();
-        let threads = crate::sample_data::threads();
+        let mut threads = crate::sample_data::threads();
+        for thread in &mut threads {
+            thread.project = ui::file_name(&project);
+        }
         let mut shell = Self {
             wallpaper: WallpaperState::new(wallpaper, saved.wallpaper_settings),
             next_id: threads.len() as ThreadId,

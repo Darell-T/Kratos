@@ -50,6 +50,9 @@ impl Shell {
                 thread.effort = self.effort;
                 thread.access = self.access;
                 thread.plan = self.plan;
+                let environment = self.environment.read(cx);
+                thread.project = ui::file_name(&environment.folder);
+                thread.worktree = environment.worktree;
                 let is_live = self.runs_live(&thread);
                 let should_send = append_message(&mut thread, text, files, is_live);
                 self.threads.insert(0, thread);
