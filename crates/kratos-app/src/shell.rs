@@ -1,4 +1,8 @@
-use std::{collections::HashMap, path::PathBuf, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    rc::Rc,
+};
 
 mod attaching;
 mod conversation;
@@ -42,7 +46,7 @@ use crate::{
     pull_page::PullPage,
     pulls_page::{OpenPull, PullsPage},
     ring::ContextMeter,
-    saved::{Saved, WindowPlace},
+    saved::{Look, Saved, WindowPlace},
     settings_page::{Settings, settings_page},
     sidebar::{self, EngineLink},
     team::{self as team_dialog, Team, TeamDialog},
@@ -75,10 +79,6 @@ impl EngineState {
             Self::Connected(engine) => Some(engine),
             Self::Checking | Self::Unavailable => None,
         }
-    }
-
-    pub(super) fn is_connected(&self) -> bool {
-        matches!(self, Self::Connected(_))
     }
 
     pub(super) fn link_status(&self) -> EngineLink {
@@ -136,6 +136,7 @@ pub(crate) struct Shell {
     focus: FocusHandle,
     sidebar_motion: motion::Presence,
     window_place: Option<WindowPlace>,
+    looks: BTreeMap<String, Look>,
     saved: Saved,
     settings_path: Option<PathBuf>,
     save_task: Option<Task<()>>,
@@ -254,6 +255,7 @@ impl Shell {
             focus: cx.focus_handle(),
             sidebar_motion: motion::Presence::new(saved.layout.sidebar_open),
             window_place: Some(WindowPlace::of(window.window_bounds())),
+            looks: saved.looks.clone(),
             saved,
             settings_path,
             save_task: None,

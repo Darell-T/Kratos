@@ -299,6 +299,7 @@ impl Shell {
                 .map(|name| (*name).to_owned()),
             theme: self.appearance.theme_choice.clone(),
             window: self.window_place,
+            looks: self.looks.clone(),
             layout: Layout {
                 sidebar_open: self.sidebar_open,
                 card_width: self.panes.card_width,

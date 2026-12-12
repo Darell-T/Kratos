@@ -7,14 +7,16 @@ use gpui::{
 };
 use gpui_base::input::{InputEvent, TextareaState};
 
-use super::Shell;
+use super::{
+    Shell,
+    live_link::{self, Runner},
+};
 use crate::{
     access::Access,
     agent::{self, Act, Answer, Status, Turn},
     assets::Icon,
     attached,
     composer::{ComposerControls, ComposerState, attachment},
-    engine,
     picker::Choice,
     theme,
     thread::title_from,
@@ -52,9 +54,10 @@ impl Shell {
                 thread.plan = self.plan;
                 let environment = self.environment.read(cx);
                 thread.project = ui::file_name(&environment.folder);
+                thread.folder = environment.folder.clone();
                 thread.worktree = environment.worktree;
-                let is_live = self.runs_live(&thread);
-                let should_send = append_message(&mut thread, text, files, is_live);
+                let runner = self.runner(&thread);
+                let should_send = append_message(&mut thread, text, files, runner);
                 self.threads.insert(0, thread);
                 if should_send {
                     self.send_live(id, cx);
@@ -75,10 +78,12 @@ impl Shell {
         files: Vec<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        let is_live = self.thread(id).is_some_and(|thread| self.runs_live(thread));
+        let Some(runner) = self.thread(id).map(|thread| self.runner(thread)) else {
+            return;
+        };
         let should_send = self
             .thread_mut(id)
-            .is_some_and(|thread| append_message(thread, text, files, is_live));
+            .is_some_and(|thread| append_message(thread, text, files, runner));
         if should_send {
             self.send_live(id, cx);
         }
@@ -107,14 +112,14 @@ impl Shell {
     }
 
     fn advance_turns(&mut self) -> (bool, Vec<ThreadId>) {
-        let engine_connected = self.engine.is_connected();
+        let engine = &self.engine;
         let mut due_sends = Vec::new();
         let any_active = self.threads.iter_mut().fold(false, |any_active, thread| {
             let moving = thread.advance();
             if thread.status() == Status::Done && !thread.queued.is_empty() {
                 let (text, files) = thread.queued.remove(0);
-                let is_live = engine_connected && engine::order(thread).is_some();
-                if append_message(thread, text, files, is_live) {
+                let runner = live_link::runner(engine, thread);
+                if append_message(thread, text, files, runner) {
                     due_sends.push(thread.id);
                 }
                 return true;
@@ -460,7 +465,7 @@ fn append_message(
     thread: &mut Thread,
     text: SharedString,
     files: Vec<SharedString>,
-    is_live: bool,
+    runner: Runner,
 ) -> bool {
     if let Some(edit_index) = thread.editing.take() {
         thread.entries.truncate(edit_index);
@@ -470,13 +475,19 @@ fn append_message(
     }
     thread.when = "now";
     thread.entries.push(Entry::You { text, files });
-    let turn = if is_live {
-        Turn::live()
-    } else {
-        thread.turn(agent::SAMPLE)
+    let (turn, sends) = match runner {
+        Runner::Engine => (Turn::live(), true),
+        Runner::Samples => (thread.turn(agent::SAMPLE), false),
+        Runner::Missing(reason) => {
+            let mut turn = Turn::live();
+            if let Some(live) = turn.live.as_mut() {
+                live.fail(reason);
+            }
+            (turn, false)
+        }
     };
     thread.entries.push(Entry::Agent(turn));
-    is_live
+    sends
 }
 
 fn banner_row() -> Div {

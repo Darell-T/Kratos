@@ -64,6 +64,10 @@ const WORST_TURN: &[Step] = &[
     ),
 ];
 
+pub(crate) fn uses_engine() -> bool {
+    chosen() == Set::Demo
+}
+
 pub(crate) fn threads() -> Vec<Thread> {
     match chosen() {
         Set::Demo => threads::samples(),

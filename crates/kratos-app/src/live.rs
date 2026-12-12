@@ -3,8 +3,8 @@ use std::time::Instant;
 use gpui::SharedString;
 use kratos_api_client::Followed;
 use kratos_protocol::{
-    AgentItem, ApprovalDecision, ApprovalId, ApprovalRequest, ItemStatus, LiveUpdate, PauseReason,
-    ThreadEventBody, TurnOutcome,
+    AgentItem, ApprovalDecision, ApprovalId, ApprovalRequest, ItemStatus, LiveUpdate,
+    MessageStatus, PauseReason, ThreadEventBody, TurnOutcome,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +151,13 @@ impl Live {
                 ..
             } => {
                 self.parts.push(Part::Trouble(message.into()));
+                true
+            }
+            ThreadEventBody::MessageStatusChanged {
+                status: MessageStatus::Failed { error } | MessageStatus::Unknown { error },
+                ..
+            } => {
+                self.fail(error.into());
                 true
             }
             ThreadEventBody::ThreadPaused { reason } => {

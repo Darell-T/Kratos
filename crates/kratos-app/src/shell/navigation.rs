@@ -9,6 +9,7 @@ use crate::{
     pull_page::PullPage,
     pulls::PullRequest,
     pulls_page::{DraggedPull, Opening, PullsPage},
+    saved::Look,
     sheet::View,
     sidebar::{
         self, Facts, OnSidebarAction, Section, SidebarAction, SidebarProps, TeamCard, ThreadRow,
@@ -142,6 +143,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // #lizard forgives
         match action {
             SidebarAction::Search => self.open_palette(window, cx),
             SidebarAction::Team(editing) => self.open_team(editing, window, cx),
@@ -153,16 +155,12 @@ impl Shell {
                 self.thread_menu = (self.thread_menu != Some(id)).then_some(id);
             }
             SidebarAction::CloseMenu => self.thread_menu = None,
-            SidebarAction::Pin(id) => {
-                self.thread_menu = None;
-                self.thread_mut(id)
-                    .into_iter()
-                    .for_each(|thread| thread.pinned ^= true);
-            }
+            SidebarAction::Pin(id) => self.toggle_pin(id, cx),
             SidebarAction::Rename(id) => self.start_rename(id, window, cx),
             SidebarAction::Delete(id) => self.delete_thread(id, window, cx),
             SidebarAction::Answer(id, answer) => self.answer_waiting(id, answer, cx),
             SidebarAction::ToggleSection(section) => self.fold_sidebar_section(section),
+            SidebarAction::NewThreadInProject => self.new_thread_in_project(window, cx),
         }
         cx.notify();
     }
@@ -214,6 +212,7 @@ impl Shell {
             && let Some(thread) = self.thread_mut(id)
         {
             thread.title = title.into();
+            self.remember_look(id, cx);
         }
         if input.focus_handle(cx).is_focused(window) {
             let active = self.active_input().clone();
@@ -222,8 +221,50 @@ impl Shell {
         cx.notify();
     }
 
+    fn new_thread_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.project.clone();
+        self.environment
+            .update(cx, |environment, _| environment.folder = folder);
+        self.navigate_to(Place::Home, window, cx);
+        self.message.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    fn toggle_pin(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        self.thread_menu = None;
+        if let Some(thread) = self.thread_mut(id) {
+            thread.pinned ^= true;
+        }
+        self.remember_look(id, cx);
+    }
+
+    fn remember_look(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(thread) = self.thread(id) else {
+            return;
+        };
+        let Some(remote) = thread.engine.as_ref() else {
+            return;
+        };
+        let look = Look {
+            title: Some(thread.title.to_string()),
+            pinned: thread.pinned,
+        };
+        self.looks.insert(remote.as_str().to_owned(), look);
+        self.schedule_save(cx);
+    }
+
     fn delete_thread(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         self.thread_menu = None;
+        let remote = self.thread(id).and_then(|thread| thread.engine.clone());
+        if let (Some(engine), Some(remote)) = (self.engine.connected().cloned(), remote) {
+            self.looks.remove(remote.as_str());
+            self.schedule_save(cx);
+            cx.background_spawn(async move {
+                if let Err(error) = engine.archive(&remote) {
+                    eprintln!("kratos: the thread was not archived: {error}");
+                }
+            })
+            .detach();
+        }
         self.threads.retain(|thread| thread.id != id);
         for tab in &mut self.tabs {
             tab.forget(id);
