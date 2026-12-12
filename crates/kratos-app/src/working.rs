@@ -409,7 +409,7 @@ fn paint_shimmer(
         .map(|(index, letter)| TextRun {
             len: letter.len_utf8(),
             font: style.font(),
-            color: blend(theme::text_muted(), color, glow(index, letters, time)).into(),
+            color: theme::blend(theme::text_muted(), color, glow(index, letters, time)).into(),
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -434,16 +434,6 @@ fn glow(index: usize, letters: usize, time: f32) -> f32 {
     let middle = time.rem_euclid(SWEEP) / SWEEP * travel - BAND;
     let away = (index as f32 - middle) / BAND;
     (-away * away).exp()
-}
-
-fn blend(from: Rgba, to: Rgba, share: f32) -> Rgba {
-    let mix = |a: f32, b: f32| a + (b - a) * share;
-    Rgba {
-        r: mix(from.r, to.r),
-        g: mix(from.g, to.g),
-        b: mix(from.b, to.b),
-        a: mix(from.a, to.a),
-    }
 }
 
 #[cfg(test)]

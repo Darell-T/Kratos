@@ -227,7 +227,7 @@ pub(crate) fn parse_hex(text: &str) -> Option<u32> {
 }
 
 fn mix(from: u32, to: u32, amount: f32) -> Rgba {
-    mix_rgba(rgb(from), rgb(to), amount)
+    theme::blend(rgb(from), rgb(to), amount)
 }
 
 fn faded(color: Rgba, alpha: f32) -> Hsla {
@@ -432,7 +432,7 @@ impl Ink {
             (x - ahead).abs() < 5.
         });
         if code > 0. && packet {
-            color = mix_rgba(color, rgb(self.colors.spark), code);
+            color = theme::blend(color, rgb(self.colors.spark), code);
         }
         color
     }
@@ -440,16 +440,6 @@ impl Ink {
     fn density(&self, x: f32) -> f32 {
         let ripple = (0.05 + 0.08 * self.stage.level / 4.) * (x / 9. - self.time * 3.2).sin();
         0.15 + 0.85 * (x / self.full).min(1.) + ripple
-    }
-}
-
-fn mix_rgba(from: Rgba, to: Rgba, amount: f32) -> Rgba {
-    let blend = |a: f32, b: f32| a + (b - a) * amount.clamp(0., 1.);
-    Rgba {
-        r: blend(from.r, to.r),
-        g: blend(from.g, to.g),
-        b: blend(from.b, to.b),
-        a: 1.,
     }
 }
 

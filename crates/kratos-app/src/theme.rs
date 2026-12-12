@@ -408,6 +408,7 @@ fn contrast(first: Rgba, second: Rgba) -> f32 {
 }
 
 pub(crate) fn blend(from: Rgba, to: Rgba, amount: f32) -> Rgba {
+    let amount = amount.clamp(0., 1.);
     let lerp = |a: f32, b: f32| a + (b - a) * amount;
     Rgba {
         r: lerp(from.r, to.r),
@@ -417,14 +418,8 @@ pub(crate) fn blend(from: Rgba, to: Rgba, amount: f32) -> Rgba {
     }
 }
 
-pub(crate) fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
-    let lerp = |a: f32, b: f32| a + (b - a) * amount;
-    Rgba {
-        r: lerp(from.r, to.r),
-        g: lerp(from.g, to.g),
-        b: lerp(from.b, to.b),
-        a: 1.,
-    }
+fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
+    opaque(blend(from, to, amount))
 }
 
 #[cfg(test)]

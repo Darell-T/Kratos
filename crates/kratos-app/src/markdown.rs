@@ -440,7 +440,7 @@ fn apply(run: &mut TextRun, mark: &Mark, code: InlineCode) {
             run.font = font(theme::MONO_FONT);
             run.background_color = Some(theme::ink(0.07).into());
             if code == InlineCode::Tinted {
-                run.color = theme::mix(theme::text(), theme::accent(), 0.25).into();
+                run.color = theme::blend(theme::text(), theme::accent(), 0.25).into();
             }
         }
         Mark::Link(_) => {
