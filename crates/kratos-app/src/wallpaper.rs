@@ -11,7 +11,7 @@ use gpui::{
 use image::{Frame, ImageResult, RgbaImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 
-use crate::{home::wallpaper_focus, slider::SliderRange, stir::Stir, theme};
+use crate::{home::wallpaper_focus, slider::SliderRange, theme};
 
 const DITHER_CELL_SIZE: u32 = 2;
 const DITHER_LEVELS: u8 = 8;
@@ -168,7 +168,6 @@ impl WallpaperState {
         window: &mut Window,
         panel: Size<Pixels>,
         panel_origin: Point<Pixels>,
-        stir: Stir,
     ) -> Option<WallpaperLayer> {
         let image = self.chosen.image.as_mut()?;
         let focus = wallpaper_focus(panel) + panel_origin;
@@ -191,7 +190,6 @@ impl WallpaperState {
                     px(pixels.height as f32 / scale),
                 ),
             ),
-            stir,
             fade_fraction: f32::from(self.settings.fade) / 100.,
         })
     }
@@ -200,7 +198,6 @@ impl WallpaperState {
 pub(crate) struct WallpaperLayer {
     image: Arc<RenderImage>,
     bounds: Bounds<Pixels>,
-    stir: Stir,
     fade_fraction: f32,
 }
 
@@ -218,7 +215,6 @@ impl WallpaperLayer {
                     .w(self.bounds.size.width)
                     .h(self.bounds.size.height),
             )
-            .children(self.stir.element(self.image, self.bounds))
             .child(bottom_fade_overlay(self.fade_fraction))
     }
 }

@@ -45,7 +45,6 @@ use crate::{
     saved::{Saved, WindowPlace},
     settings_page::{Settings, settings_page},
     sidebar::{self, EngineLink},
-    stir::Stir,
     team::{self as team_dialog, Team, TeamDialog},
     theme, themes,
     thread::thread,
@@ -395,10 +394,9 @@ impl Shell {
     }
 
     fn wallpaper_layer(&mut self, window: &mut Window) -> Option<WallpaperLayer> {
-        let stir = Stir::of(&self.threads);
         let panel = panel_size(window, self.sidebar_open);
         self.wallpaper
-            .prepare_layer(window, panel, panel_origin(self.sidebar_open), stir)
+            .prepare_layer(window, panel, panel_origin(self.sidebar_open))
     }
 
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

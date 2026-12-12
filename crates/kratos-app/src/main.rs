@@ -51,7 +51,6 @@ mod sheet;
 mod shell;
 mod sidebar;
 mod slider;
-mod stir;
 mod team;
 mod terminal;
 mod terminal_panel;
