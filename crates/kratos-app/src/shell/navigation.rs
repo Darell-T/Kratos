@@ -41,6 +41,7 @@ impl Shell {
     }
 
     pub(super) fn sync_after_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_scroll.scroll_to_item(self.active);
         self.thread_menu = None;
         if matches!(self.panes.view, Some(View::Diff { .. })) {
             self.panes.view = None;
@@ -267,7 +268,6 @@ impl Shell {
             })
             .collect();
         let active_tab = &self.tabs[self.active];
-        self.tab_scroll.scroll_to_item(self.active);
         TitleBarProps {
             is_fullscreen: window.is_fullscreen(),
             tab_scroll: self.tab_scroll.clone(),
