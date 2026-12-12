@@ -5,6 +5,7 @@ mod auth;
 mod follows;
 mod json;
 mod local_only;
+mod private_file;
 mod socket;
 mod threads;
 mod work;
