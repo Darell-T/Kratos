@@ -66,7 +66,17 @@ impl Shell {
         for saved in saved {
             let id = self.next_id;
             self.next_id += 1;
-            let thread = engine::saved_thread(id, saved);
+            let mut thread = engine::saved_thread(id, saved);
+            if let Some(look) = thread
+                .engine
+                .as_ref()
+                .and_then(|remote| self.looks.get(remote.as_str()))
+            {
+                thread.pinned = look.pinned;
+                if let Some(title) = &look.title {
+                    thread.title = title.clone().into();
+                }
+            }
             let followed = thread.engine.clone().map(|remote| engine.follow(remote));
             self.threads.push(thread);
             if let Some(followed) = followed {

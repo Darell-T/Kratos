@@ -35,6 +35,14 @@ pub(crate) struct Saved {
     pub(crate) layout: Layout,
     pub(crate) theme: ThemeChoice,
     pub(crate) window: Option<WindowPlace>,
+    pub(crate) looks: BTreeMap<String, Look>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Look {
+    pub(crate) title: Option<String>,
+    pub(crate) pinned: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -162,6 +170,7 @@ struct SettingsFile {
     dark_theme: Option<String>,
     window_glass: Option<String>,
     window: Option<WindowPlace>,
+    threads: BTreeMap<String, Look>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -214,6 +223,7 @@ impl SettingsFile {
             dark_theme: Some(saved.theme.dark.to_string()),
             window_glass: Some(saved.theme.glass.name().to_owned()),
             window: saved.window,
+            threads: saved.looks.clone(),
         }
     }
 
@@ -272,6 +282,7 @@ impl SettingsFile {
             },
             theme,
             window: self.window,
+            looks: self.threads,
         }
     }
 }
@@ -388,6 +399,13 @@ mod tests {
                 height: 800.,
                 maximized: true,
             }),
+            looks: BTreeMap::from([(
+                "thread-1".to_owned(),
+                Look {
+                    title: Some("Renamed".to_owned()),
+                    pinned: true,
+                },
+            )]),
         }
     }
 

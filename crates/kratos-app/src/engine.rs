@@ -9,10 +9,10 @@ use std::{
 
 use kratos_api_client::{Client, ClientError, Followed};
 use kratos_protocol::{
-    ApprovalDecision, ApprovalId, CreateThread, CreateWorkspace, DEFAULT_PORT, DecideApproval,
-    HOME_VAR, MessageInput, Permission, Place, PlaceRequest, Provider as EngineProvider,
-    RequiredText, SendMessage, Seq, Thread as EngineThread, ThreadDetails, ThreadId,
-    ThreadSettings, Workspace, engine_home, routes,
+    ApprovalDecision, ApprovalId, ArchiveThread, CreateThread, CreateWorkspace, DEFAULT_PORT,
+    DecideApproval, HOME_VAR, MessageInput, Permission, Place, PlaceRequest,
+    Provider as EngineProvider, RequiredText, SendMessage, Seq, Thread as EngineThread,
+    ThreadDetails, ThreadId, ThreadSettings, Workspace, engine_home, routes,
 };
 
 use crate::{
@@ -145,6 +145,13 @@ impl Engine {
     pub(crate) fn stop(&self, thread: &ThreadId) -> Result<(), ClientError> {
         self.client
             .post(&routes::thread_stop(thread), &serde_json::json!({}))
+            .map(drop)
+    }
+
+    pub(crate) fn archive(&self, thread: &ThreadId) -> Result<(), ClientError> {
+        self.client
+            .post(&routes::thread_archive(thread), &ArchiveThread::default())?
+            .parse::<serde_json::Value>()
             .map(drop)
     }
 
