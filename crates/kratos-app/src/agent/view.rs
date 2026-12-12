@@ -6,7 +6,7 @@ pub(crate) type OpenFile = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 pub(crate) enum Act {
     Open(SharedString),
     Toggle(usize),
-    Fold(usize),
+    Fold(usize, bool),
     Answer(Answer),
     Copy,
     CopyText {
@@ -152,7 +152,7 @@ fn steps(
     .text_color(theme::text_muted())
     .cursor_pointer()
     .hover(|style| style.text_color(theme::text_soft()))
-    .on_click(move |_, window, cx| act(entry, Act::Fold(start), window, cx))
+    .on_click(move |_, window, cx| act(entry, Act::Fold(start, !open), window, cx))
     .child(heading)
     .when(!detail.is_empty(), |row| {
         row.child(

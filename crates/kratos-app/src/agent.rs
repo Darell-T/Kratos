@@ -313,7 +313,7 @@ pub(crate) struct Turn {
     pub(crate) allow_all: bool,
     pub(crate) allowed: Vec<SharedString>,
     open: Vec<usize>,
-    flipped: Vec<usize>,
+    folds: Vec<(usize, bool)>,
     pub(crate) live: Option<Live>,
 }
 
@@ -327,7 +327,7 @@ impl Turn {
             allow_all: false,
             allowed: Vec::new(),
             open: Vec::new(),
-            flipped: Vec::new(),
+            folds: Vec::new(),
             live: None,
         }
     }
@@ -453,17 +453,16 @@ impl Turn {
         }
     }
 
-    pub(crate) fn flip(&mut self, run: usize) {
-        match self.flipped.iter().position(|&flipped| flipped == run) {
-            Some(at) => {
-                self.flipped.remove(at);
-            }
-            None => self.flipped.push(run),
-        }
+    pub(crate) fn set_open(&mut self, run: usize, open: bool) {
+        self.folds.retain(|&(each, _)| each != run);
+        self.folds.push((run, open));
     }
 
     pub(crate) fn run_is_open(&self, run: usize, live: bool) -> bool {
-        live != self.flipped.contains(&run)
+        self.folds
+            .iter()
+            .find(|&&(each, _)| each == run)
+            .map_or(live, |&(_, open)| open)
     }
 
     pub(crate) fn edits(&self) -> impl Iterator<Item = &'static Diff> {
@@ -666,9 +665,9 @@ mod tests {
     fn a_finished_run_rests_folded_and_a_click_opens_it() {
         let mut turn = Turn::finished(STEPS);
         assert!(!turn.run_is_open(0, false));
-        turn.flip(0);
+        turn.set_open(0, true);
         assert!(turn.run_is_open(0, false));
-        turn.flip(0);
+        turn.set_open(0, false);
         assert!(!turn.run_is_open(0, false));
     }
 
@@ -676,8 +675,15 @@ mod tests {
     fn the_live_run_rests_open_and_a_click_folds_it() {
         let mut turn = Turn::live();
         assert!(turn.run_is_open(0, true));
-        turn.flip(0);
+        turn.set_open(0, false);
         assert!(!turn.run_is_open(0, true));
+    }
+
+    #[test]
+    fn a_run_folded_while_live_stays_folded_once_it_finishes() {
+        let mut turn = Turn::live();
+        turn.set_open(0, false);
+        assert!(!turn.run_is_open(0, false));
     }
 
     #[test]

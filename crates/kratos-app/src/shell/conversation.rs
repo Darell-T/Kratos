@@ -171,7 +171,7 @@ impl Shell {
             }
             Act::Edit => self.edit_message(entry_index, window, cx),
             Act::Retry => self.retry_turn(entry_index, cx),
-            Act::Toggle(_) | Act::Fold(_) | Act::Answer(_) => {
+            Act::Toggle(_) | Act::Fold(..) | Act::Answer(_) => {
                 self.handle_turn_action(entry_index, action, cx);
             }
         }
@@ -207,7 +207,7 @@ impl Shell {
         };
         match action {
             Act::Toggle(step) => turn.toggle(step),
-            Act::Fold(run) => turn.flip(run),
+            Act::Fold(run, open) => turn.set_open(run, open),
             Act::Answer(answer) if turn.live.is_some() => {
                 let request = turn.live_request();
                 self.answer_live(request, answer, cx);
