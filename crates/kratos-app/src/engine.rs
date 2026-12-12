@@ -1,4 +1,11 @@
-use std::{cmp::Reverse, env, path::Path, thread, time::Duration};
+use std::{
+    cmp::Reverse,
+    env,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 use kratos_api_client::{Client, ClientError, Followed};
 use kratos_protocol::{
@@ -15,6 +22,8 @@ use crate::{
 };
 
 const QUIET: Duration = Duration::from_secs(1);
+const LAUNCH_WAIT: Duration = Duration::from_secs(15);
+const LAUNCH_POLL: Duration = Duration::from_millis(200);
 
 #[derive(Clone)]
 pub(crate) struct Engine {
@@ -32,7 +41,39 @@ pub(crate) struct Order {
 }
 
 impl Engine {
-    pub(crate) fn local() -> Option<Self> {
+    pub(crate) fn local_or_launched() -> Option<Self> {
+        Self::local().or_else(Self::launch)
+    }
+
+    fn launch() -> Option<Self> {
+        let mut command = Command::new(engine_program());
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            use windows_sys::Win32::System::Threading::{
+                CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
+            };
+            command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+        }
+        if let Err(error) = command.spawn() {
+            eprintln!("kratos: the engine did not start: {error}");
+            return None;
+        }
+        let deadline = Instant::now() + LAUNCH_WAIT;
+        while Instant::now() < deadline {
+            if let Some(engine) = Self::local() {
+                return Some(engine);
+            }
+            thread::sleep(LAUNCH_POLL);
+        }
+        None
+    }
+
+    fn local() -> Option<Self> {
         let home = engine_home(env::var_os(HOME_VAR), env::home_dir().as_deref())?;
         let client = Client::new(&format!("http://127.0.0.1:{DEFAULT_PORT}"))
             .ok()?
@@ -170,6 +211,15 @@ pub(crate) fn order(thread: &Thread) -> Option<Order> {
             ..ThreadSettings::default()
         },
     })
+}
+
+fn engine_program() -> PathBuf {
+    let name = format!("kratos-engine{}", env::consts::EXE_SUFFIX);
+    env::current_exe()
+        .ok()
+        .and_then(|own| own.parent().map(|folder| folder.join(&name)))
+        .filter(|beside| beside.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 pub(crate) fn saved_thread(id: threads::ThreadId, saved: Saved) -> Thread {

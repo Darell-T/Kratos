@@ -1,4 +1,4 @@
-use gpui::{AppContext as _, Context};
+use gpui::{AppContext as _, Context, SharedString};
 use kratos_api_client::Followed;
 use kratos_protocol::{ApprovalDecision, ApprovalId};
 
@@ -16,7 +16,7 @@ impl Shell {
         cx.spawn(async move |shell, cx| {
             let found = cx
                 .background_spawn(async {
-                    let engine = Engine::local()?;
+                    let engine = Engine::local_or_launched()?;
                     let saved = engine.saved_threads();
                     Some((engine, saved))
                 })
@@ -75,8 +75,8 @@ impl Shell {
         }
     }
 
-    pub(super) fn runs_live(&self, thread: &Thread) -> bool {
-        self.engine.is_connected() && engine::order(thread).is_some()
+    pub(super) fn runner(&self, thread: &Thread) -> Runner {
+        runner(&self.engine, thread)
     }
 
     pub(super) fn send_live(&mut self, id: ThreadId, cx: &mut Context<Self>) {
@@ -206,5 +206,58 @@ impl Shell {
             engine.decide(&approval, decision).ok();
         })
         .detach();
+    }
+}
+
+pub(super) enum Runner {
+    Engine,
+    Samples,
+    Missing(SharedString),
+}
+
+pub(super) fn runner(engine: &EngineState, thread: &Thread) -> Runner {
+    if !sample_data::uses_engine() {
+        return Runner::Samples;
+    }
+    if engine::order(thread).is_none() {
+        let provider = thread.model.subscription.name();
+        return Runner::Missing(
+            format!("Kratos cannot run {provider} threads yet. Pick a Claude or OpenAI model.")
+                .into(),
+        );
+    }
+    match engine {
+        EngineState::Connected(_) => Runner::Engine,
+        EngineState::Checking => Runner::Missing(
+            "Kratos is still starting the engine. Send again in a moment.".into(),
+        ),
+        EngineState::Unavailable => Runner::Missing(
+            "The engine is off, so nothing ran. Kratos could not start it. Run kratos-engine, then reopen Kratos.".into(),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{Model, Provider};
+
+    fn missing(engine: &EngineState, model: Model) -> Option<String> {
+        let thread = Thread::new(0, "t".into(), model);
+        match runner(engine, &thread) {
+            Runner::Missing(reason) => Some(reason.to_string()),
+            Runner::Engine | Runner::Samples => None,
+        }
+    }
+
+    #[test]
+    fn a_message_that_cannot_run_says_why_instead_of_playing_a_sample() {
+        let claude = Provider::Claude.default_model();
+        let off = missing(&EngineState::Unavailable, claude).expect("nothing runs");
+        assert!(off.contains("engine is off"), "{off}");
+        let grok = missing(&EngineState::Unavailable, Provider::Grok.default_model())
+            .expect("nothing runs");
+        assert!(grok.contains("cannot run Grok"), "{grok}");
+        assert!(missing(&EngineState::Checking, claude).is_some());
     }
 }

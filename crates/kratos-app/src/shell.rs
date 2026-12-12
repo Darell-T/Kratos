@@ -77,10 +77,6 @@ impl EngineState {
         }
     }
 
-    pub(super) fn is_connected(&self) -> bool {
-        matches!(self, Self::Connected(_))
-    }
-
     pub(super) fn link_status(&self) -> EngineLink {
         match self {
             Self::Checking => EngineLink::Looking,
