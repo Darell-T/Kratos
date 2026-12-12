@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::time::SystemTime;
 
 use kratos_protocol::{
@@ -68,7 +67,7 @@ impl AgentWork {
 
 pub fn inside(folder: &str, file: &str) -> Option<String> {
     let file = slashed(file);
-    let relative = if Path::new(&file).is_relative() && !file.starts_with('/') {
+    let relative = if !absolute(&file) {
         file.trim_start_matches("./").to_owned()
     } else {
         let folder = format!("{}/", slashed(folder).trim_end_matches('/'));
@@ -78,6 +77,12 @@ pub fn inside(folder: &str, file: &str) -> Option<String> {
     };
     let escapes = relative.split('/').any(|part| part == "..");
     (!relative.is_empty() && !escapes).then_some(relative)
+}
+
+fn absolute(slashed: &str) -> bool {
+    let drive = slashed.as_bytes();
+    slashed.starts_with('/')
+        || (drive.len() > 2 && drive[0].is_ascii_alphabetic() && &drive[1..3] == b":/")
 }
 
 fn slashed(path: &str) -> String {
