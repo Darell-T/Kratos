@@ -15,7 +15,7 @@ use crate::{
     file_icon::FileIcon,
     frost::{drop_shadow, floating_card},
     provider::Model,
-    ring::context_ring,
+    ring::{NOT_MEASURED, context_ring},
     theme,
     ui::WindowAction,
 };
@@ -53,7 +53,7 @@ pub(crate) struct Actions {
 
 pub(crate) struct Contents<'a> {
     pub(crate) changes: &'a [&'static Diff],
-    pub(crate) context_used: f32,
+    pub(crate) context_used: Option<f32>,
     pub(crate) hidden: &'a [Section],
     pub(crate) facts: Facts,
 }
@@ -93,8 +93,11 @@ pub(crate) fn card(contents: &Contents, actions: &Actions) -> impl IntoElement {
             .when(is_expanded(Section::Context), |card| {
                 card.child(
                     list_row()
-                        .child(context_ring(contents.context_used))
-                        .child(format!("{:.0}% used", contents.context_used * 100.)),
+                        .child(context_ring(contents.context_used.unwrap_or(0.)))
+                        .child(contents.context_used.map_or_else(
+                            || NOT_MEASURED.to_owned(),
+                            |used| format!("{:.0}% used", used * 100.),
+                        )),
                 )
             })
             .child(section_header(

@@ -238,7 +238,7 @@ impl Shell {
             appearance,
             picker,
             access_picker,
-            context_meter: cx.new(|_| ContextMeter::new(composer::SAMPLE_CONTEXT_USED)),
+            context_meter: cx.new(|_| ContextMeter::new()),
             environment,
             attachments: Vec::new(),
             copied: None,
@@ -374,6 +374,9 @@ impl Shell {
             None => (self.model, self.effort, self.access, self.plan),
         };
         let in_thread = self.current().is_some();
+        let context = self.current().and_then(|thread| thread.context);
+        self.context_meter
+            .update(cx, |meter, _| meter.used = context);
         let colors = self.appearance.effort_colors;
         self.picker.update(cx, |picker, _| {
             picker.current = (model, effort);

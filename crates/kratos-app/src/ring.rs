@@ -46,20 +46,23 @@ fn paint(bounds: Bounds<Pixels>, used: f32, window: &mut Window) {
 }
 
 pub(crate) struct ContextMeter {
-    pub(crate) used: f32,
+    pub(crate) used: Option<f32>,
     open: bool,
 }
 
 impl ContextMeter {
-    pub(crate) fn new(used: f32) -> Self {
-        Self { used, open: false }
+    pub(crate) fn new() -> Self {
+        Self {
+            used: None,
+            open: false,
+        }
     }
 }
 
 impl Render for ContextMeter {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.open;
-        let used = self.used.clamp(0., 1.);
+        let used = self.used.map(|used| used.clamp(0., 1.));
         div()
             .relative()
             .flex_none()
@@ -84,7 +87,7 @@ impl Render for ContextMeter {
                             }
                         }),
                     )
-                    .child(context_ring(used)),
+                    .child(context_ring(used.unwrap_or(0.))),
             )
             .when(self.open, |meter| {
                 meter.child(div().absolute().top_0().right_0().child(menu::popover(
@@ -98,12 +101,26 @@ impl Render for ContextMeter {
                     }),
                     [
                         menu::heading("Context window").into_any_element(),
-                        breakdown(used).into_any_element(),
+                        used.map_or_else(
+                            || not_measured().into_any_element(),
+                            |used| breakdown(used).into_any_element(),
+                        ),
                     ],
                 )))
             })
     }
 }
+
+fn not_measured() -> impl IntoElement {
+    div()
+        .px(px(9.))
+        .pb(px(8.))
+        .text_size(px(12.))
+        .text_color(theme::text_muted())
+        .child(NOT_MEASURED)
+}
+
+pub(crate) const NOT_MEASURED: &str = "Measured after the agent's first reply";
 
 fn breakdown(used: f32) -> impl IntoElement {
     let percent = |fraction: f32| format!("{:.0}%", fraction * 100.);
@@ -213,7 +230,7 @@ mod tests {
     #[gpui::test]
     fn clicking_the_ring_while_its_popover_is_open_closes_it(cx: &mut TestAppContext) {
         cx.update(gpui_base::init);
-        let (meter, cx) = cx.add_window_view(|_, _| ContextMeter::new(0.3));
+        let (meter, cx) = cx.add_window_view(|_, _| ContextMeter::new());
         cx.run_until_parked();
         let ring = cx
             .debug_bounds("context-meter")

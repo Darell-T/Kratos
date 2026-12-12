@@ -11,7 +11,6 @@ use gpui_base::input::{InputEvent, TextareaState};
 use super::Shell;
 use crate::{
     code::CodeStyle,
-    composer,
     diff::Diff,
     environment::Environment,
     git_tab::{GitEvent, GitTab},
@@ -562,7 +561,7 @@ impl Shell {
             session::card(
                 &session::Contents {
                     changes,
-                    context_used: composer::SAMPLE_CONTEXT_USED,
+                    context_used: self.current().and_then(|thread| thread.context),
                     hidden: &self.panes.collapsed_sections,
                     facts: self.session_facts(cx),
                 },

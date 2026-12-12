@@ -26,7 +26,6 @@ use crate::{
 
 pub(crate) const ROWS: (usize, usize) = (1, 8);
 pub(crate) const REPLY_ROWS: (usize, usize) = (1, 6);
-pub(crate) const SAMPLE_CONTEXT_USED: f32 = 0.34;
 const REPLY_HEIGHT: f32 = 46.;
 const REPLY_BUTTON: f32 = 32.;
 const CORNER_RADIUS: f32 = 22.;
