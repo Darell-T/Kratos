@@ -35,19 +35,12 @@ fn paint(color: Hsla, bounds: Bounds<Pixels>, window: &mut Window) {
     let now_ms = f64::from(motion::frame(window)) * 1000.;
     let side = f32::from(bounds.size.width);
     PAINTER.with_borrow_mut(|slot| {
-        if !slot
-            .as_ref()
-            .is_some_and(|painter| painter.orb.is_sized(side))
-        {
-            *slot = Some(Painter {
-                clock: Clock::starting_at(now_ms),
-                orb: Reasoning::new(side),
-                dots: Vec::new(),
-            });
-        }
-        let Some(painter) = slot.as_mut() else {
-            return;
-        };
+        slot.take_if(|painter| !painter.orb.is_sized(side));
+        let painter = slot.get_or_insert_with(|| Painter {
+            clock: Clock::starting_at(now_ms),
+            orb: Reasoning::new(side),
+            dots: Vec::new(),
+        });
         let time_ms = painter.clock.tick(now_ms);
         painter.orb.frame(time_ms, &mut painter.dots);
         window.paint_layer(bounds, |window| {

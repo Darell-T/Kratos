@@ -3,9 +3,9 @@ use std::{path::PathBuf, rc::Rc};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnimationExt as _, AnyElement, App, Div, ElementId, Entity, FontWeight,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, Rgba, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledImage as _, Transformation, Window, div, img,
-    percentage, point, px, transparent_black,
+    InteractiveElement, IntoElement, ParentElement, Rgba, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, point, px,
+    transparent_black,
 };
 use gpui_base::{Textarea, input::TextareaState};
 
@@ -13,6 +13,7 @@ use crate::{
     assets::Icon,
     keys, menu,
     motion::{self, Glide},
+    team::face,
     theme,
     threads::{Place, ThreadId},
     ui::icon_button,
@@ -36,6 +37,13 @@ pub(crate) struct ThreadRow {
     pub(crate) active: bool,
 }
 
+pub(crate) struct TeamCard {
+    pub(crate) name: SharedString,
+    pub(crate) initial: SharedString,
+    pub(crate) picture: Option<PathBuf>,
+    pub(crate) members: Vec<(&'static str, &'static str)>,
+}
+
 impl TeamCard {
     fn label(&self) -> SharedString {
         if self.name.trim().is_empty() {
@@ -44,13 +52,6 @@ impl TeamCard {
             self.name.clone()
         }
     }
-}
-
-pub(crate) struct TeamCard {
-    pub(crate) name: SharedString,
-    pub(crate) initial: SharedString,
-    pub(crate) picture: Option<PathBuf>,
-    pub(crate) members: Vec<(&'static str, &'static str)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -125,16 +126,17 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
         let empty = rows.is_empty();
         div()
             .child(section_heading(section, icon, title, folded, on_action))
-            .when(!folded, |list| list.children(render_rows(rows)))
-            .when(!folded && empty, |list| {
-                list.child(
-                    div()
-                        .px(px(8.))
-                        .py(px(6.))
-                        .text_size(px(12.5))
-                        .text_color(theme::text_faint())
-                        .child("No threads yet"),
-                )
+            .when(!folded, |list| {
+                list.children(render_rows(rows)).when(empty, |list| {
+                    list.child(
+                        div()
+                            .px(px(8.))
+                            .py(px(6.))
+                            .text_size(px(12.5))
+                            .text_color(theme::text_faint())
+                            .child("No threads yet"),
+                    )
+                })
             })
     };
     let panel = div()
@@ -238,7 +240,6 @@ fn teams_section(
     if folded {
         return div().child(heading);
     }
-    let open_row = open.map(|at| at / TILES_PER_ROW);
     let rows = teams.chunks(TILES_PER_ROW).enumerate().map(|(row, chunk)| {
         let first = row * TILES_PER_ROW;
         div()
@@ -248,11 +249,10 @@ fn teams_section(
                     team_tile(at, team, open == Some(at), on_action)
                 }),
             ))
-            .when(open_row == Some(row), |row| {
-                row.children(
-                    open.and_then(|at| teams.get(at).map(|team| crew(at, team, on_action))),
-                )
-            })
+            .children(
+                open.filter(|at| at / TILES_PER_ROW == row)
+                    .and_then(|at| Some(crew(at, teams.get(at)?, on_action))),
+            )
     });
     div()
         .child(heading)
@@ -260,34 +260,6 @@ fn teams_section(
             section.child(new_team_row(on_action))
         })
         .children(rows)
-}
-
-fn team_face(team: &TeamCard) -> AnyElement {
-    match &team.picture {
-        Some(path) => {
-            let initial = team.initial.clone();
-            img(path.clone())
-                .size(px(PICTURE))
-                .object_fit(ObjectFit::Cover)
-                .with_fallback(move || initial_face(initial.clone()))
-                .into_any_element()
-        }
-        None => initial_face(team.initial.clone()),
-    }
-}
-
-fn initial_face(initial: SharedString) -> AnyElement {
-    div()
-        .size(px(PICTURE))
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(theme::ink(0.07))
-        .text_size(px(15.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme::text())
-        .child(initial)
-        .into_any_element()
 }
 
 fn tile_frame(id: impl Into<ElementId>) -> Stateful<Div> {
@@ -308,6 +280,7 @@ fn tile_frame(id: impl Into<ElementId>) -> Stateful<Div> {
 
 fn team_tile(at: usize, team: &TeamCard, open: bool, on_action: &OnSidebarAction) -> AnyElement {
     let toggle = on_action.clone();
+    let peak = if open { 0.45 } else { 0. };
     let ring = div()
         .p(px(2.))
         .rounded(px(14.))
@@ -320,18 +293,13 @@ fn team_tile(at: usize, team: &TeamCard, open: bool, on_action: &OnSidebarAction
                 .overflow_hidden()
                 .border_1()
                 .border_color(theme::ink(0.08))
-                .child(team_face(team)),
-        );
-    let ring = if open {
-        ring.with_animation(
-            ("team-ring", at),
-            motion::appear(motion::QUICK_DURATION),
-            |ring, shown| ring.border_color(theme::ink(0.45 * shown)),
+                .child(face(team.picture.clone(), team.initial.clone(), PICTURE)),
         )
-        .into_any_element()
-    } else {
-        ring.into_any_element()
-    };
+        .with_animation(
+            SharedString::from(format!("team-ring-{at}-{open}")),
+            motion::appear(motion::QUICK_DURATION),
+            move |ring, shown| ring.border_color(theme::ink(peak * shown)),
+        );
     tile_frame(("team-tile", at))
         .debug_selector(move || format!("team-{at}"))
         .on_click(move |_, window, cx| toggle(SidebarAction::ToggleTeam(at), window, cx))
@@ -608,13 +576,10 @@ fn thread_row(
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
                 .active(|style| style.bg(theme::ink(0.08)))
+                .border_1()
+                .border_color(transparent_black())
                 .when(thread.active || menu_open, |row| {
-                    row.bg(theme::ink(0.07))
-                        .border_1()
-                        .border_color(theme::ink(0.04))
-                })
-                .when(!(thread.active || menu_open), |row| {
-                    row.border_1().border_color(transparent_black())
+                    row.bg(theme::ink(0.07)).border_color(theme::ink(0.04))
                 })
                 .on_click(move |_, window, cx| {
                     select(SidebarAction::Go(Place::Thread(id)), window, cx)
@@ -657,14 +622,16 @@ fn more_button(
 
 fn thread_menu(thread: &ThreadRow, on_action: &OnSidebarAction) -> impl IntoElement {
     let id = thread.id;
-    let action_item = |label: &'static str, icon: Icon, action: SidebarAction| {
-        let on_action = on_action.clone();
-        menu::item(label)
-            .on_click(move |_, window, cx| on_action(action, window, cx))
-            .child(icon.render(14., theme::text_muted()))
-            .child(label)
-            .into_any_element()
-    };
+    let action_item =
+        |label: &'static str, icon: Icon, action: SidebarAction, danger: Option<Rgba>| {
+            let on_action = on_action.clone();
+            menu::item(label)
+                .when_some(danger, Styled::text_color)
+                .on_click(move |_, window, cx| on_action(action, window, cx))
+                .child(icon.render(14., danger.unwrap_or(theme::text_muted())))
+                .child(label)
+                .into_any_element()
+        };
     let dismiss = on_action.clone();
     div().absolute().top_0().right_0().child(menu::popover(
         "thread-menu",
@@ -677,20 +644,16 @@ fn thread_menu(thread: &ThreadRow, on_action: &OnSidebarAction) -> impl IntoElem
                 if thread.pinned { "Unpin" } else { "Pin" },
                 Icon::PIN,
                 SidebarAction::Pin(id),
+                None,
             ),
-            action_item("Rename", Icon::PEN, SidebarAction::Rename(id)),
+            action_item("Rename", Icon::PEN, SidebarAction::Rename(id), None),
             menu::separator().into_any_element(),
-            {
-                let on_action = on_action.clone();
-                menu::item("Delete")
-                    .text_color(theme::coral())
-                    .on_click(move |_, window, cx| {
-                        on_action(SidebarAction::Delete(id), window, cx);
-                    })
-                    .child(Icon::TRASH.render(14., theme::coral()))
-                    .child("Delete")
-                    .into_any_element()
-            },
+            action_item(
+                "Delete",
+                Icon::TRASH,
+                SidebarAction::Delete(id),
+                Some(theme::coral()),
+            ),
         ],
     ))
 }

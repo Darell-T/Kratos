@@ -43,14 +43,6 @@ impl Seat {
         }
     }
 
-    fn noun(self) -> &'static str {
-        match self {
-            Self::Orchestrator => "orchestrator",
-            Self::Builder => "builder",
-            Self::Reviewer => "reviewer",
-        }
-    }
-
     fn duty(self) -> &'static str {
         match self {
             Self::Orchestrator => "Hands out each step",
@@ -83,27 +75,19 @@ impl Default for Team {
 
 impl Team {
     pub(crate) fn lead(&self) -> Seat {
-        if self.orchestrator.is_some() {
-            Seat::Orchestrator
-        } else {
-            Seat::Builder
-        }
-    }
-
-    pub(crate) fn seats(&self) -> Vec<Seat> {
         self.orchestrator
-            .map(|_| Seat::Orchestrator)
-            .into_iter()
-            .chain([Seat::Builder, Seat::Reviewer])
-            .collect()
+            .map_or(Seat::Builder, |_| Seat::Orchestrator)
     }
 
-    pub(crate) fn model(&self, seat: Seat) -> Option<Model> {
-        match seat {
-            Seat::Orchestrator => self.orchestrator,
-            Seat::Builder => Some(self.builder),
-            Seat::Reviewer => Some(self.reviewer),
-        }
+    pub(crate) fn members(&self) -> Vec<(Seat, Model)> {
+        self.orchestrator
+            .map(|model| (Seat::Orchestrator, model))
+            .into_iter()
+            .chain([
+                (Seat::Builder, self.builder),
+                (Seat::Reviewer, self.reviewer),
+            ])
+            .collect()
     }
 
     pub(crate) fn set_model(&mut self, seat: Seat, model: Model) {
@@ -120,9 +104,9 @@ impl Team {
     }
 
     pub(crate) fn step(&self, seat: Seat) -> usize {
-        self.seats()
+        self.members()
             .iter()
-            .position(|&each| each == seat)
+            .position(|&(each, _)| each == seat)
             .map_or(0, |at| at + 1)
     }
 
@@ -136,14 +120,19 @@ impl Team {
             };
             return own.into();
         }
-        format!("{} · reports to the {}", seat.duty(), lead.noun()).into()
+        format!(
+            "{} · reports to the {}",
+            seat.duty(),
+            lead.label().to_lowercase()
+        )
+        .into()
     }
 
     pub(crate) fn summary(&self) -> SharedString {
         format!(
             "Led by the {} · {} members",
-            self.lead().noun(),
-            self.seats().len()
+            self.lead().label().to_lowercase(),
+            self.members().len()
         )
         .into()
     }
@@ -236,12 +225,14 @@ pub(crate) fn render(
                             "Project",
                             "Where the team works",
                             place.project,
+                            true,
                         ))
                         .child(place_row(
                             Icon::MONITOR,
                             "Machine",
                             "Where it runs",
                             SharedString::from(place.machine),
+                            false,
                         )),
                 )
                 .child(
@@ -306,23 +297,7 @@ fn picture(team: &Team, on: &OnTeamAction) -> AnyElement {
     let choose = on.clone();
     let change = on.clone();
     let clear = on.clone();
-    let face = match &team.picture {
-        Some(path) => img(path.clone())
-            .size(px(PICTURE))
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-        None => div()
-            .size(px(PICTURE))
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme::ink(0.06))
-            .text_size(px(22.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme::text())
-            .child(team.initial())
-            .into_any_element(),
-    };
+    let face = face(team.picture.clone(), team.initial(), PICTURE);
     div()
         .relative()
         .flex_none()
@@ -377,6 +352,30 @@ fn picture(team: &Team, on: &OnTeamAction) -> AnyElement {
         .into_any_element()
 }
 
+pub(crate) fn face(picture: Option<PathBuf>, initial: SharedString, side: f32) -> AnyElement {
+    let letter = move || {
+        div()
+            .size(px(side))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme::ink(0.07))
+            .text_size(px(side * 0.38))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme::text())
+            .child(initial.clone())
+            .into_any_element()
+    };
+    match picture {
+        Some(path) => img(path)
+            .size(px(side))
+            .object_fit(ObjectFit::Cover)
+            .with_fallback(letter)
+            .into_any_element(),
+        None => letter(),
+    }
+}
+
 fn list() -> Div {
     div()
         .mx(px(12.))
@@ -404,6 +403,11 @@ fn row(id: impl Into<gpui::ElementId>, first: bool) -> Stateful<Div> {
 }
 
 fn tile(lead: bool) -> Div {
+    let (rim, fill, text) = if lead {
+        (0.16, 0.1, theme::text())
+    } else {
+        (0.05, 0.04, theme::text_muted())
+    };
     div()
         .size(px(TILE))
         .flex_none()
@@ -412,23 +416,11 @@ fn tile(lead: bool) -> Div {
         .justify_center()
         .rounded(px(9.))
         .border_1()
-        .border_color(if lead {
-            theme::ink(0.16)
-        } else {
-            theme::ink(0.05)
-        })
-        .bg(if lead {
-            theme::ink(0.1)
-        } else {
-            theme::ink(0.04)
-        })
+        .border_color(theme::ink(rim))
+        .bg(theme::ink(fill))
         .font_family(theme::MONO_FONT)
         .text_size(px(11.))
-        .text_color(if lead {
-            theme::text()
-        } else {
-            theme::text_muted()
-        })
+        .text_color(text)
 }
 
 fn text_block(title: impl IntoElement, detail: SharedString) -> Div {
@@ -469,8 +461,9 @@ fn place_row(
     title: &'static str,
     detail: &'static str,
     value: SharedString,
+    first: bool,
 ) -> Stateful<Div> {
-    row(title, title == "Project")
+    row(title, first)
         .child(tile(false).child(icon.render(14., theme::text_muted())))
         .child(text_block(
             div().text_size(px(13.5)).child(title),
@@ -481,12 +474,17 @@ fn place_row(
 
 fn members(dialog: &TeamDialog, on: &OnTeamAction) -> Div {
     let team = &dialog.draft;
-    let add = (team.orchestrator.is_none()).then(|| add_row(on));
+    let adding = team.orchestrator.is_none();
     list()
-        .children(add)
-        .children(team.seats().into_iter().enumerate().map(|(index, seat)| {
-            member_row(dialog, seat, index == 0 && team.orchestrator.is_some(), on)
-        }))
+        .children(adding.then(|| add_row(on)))
+        .children(
+            team.members()
+                .into_iter()
+                .enumerate()
+                .map(|(index, (seat, model))| {
+                    member_row(dialog, seat, model, index == 0 && !adding, on)
+                }),
+        )
         .mb(px(18.))
 }
 
@@ -513,7 +511,13 @@ fn add_row(on: &OnTeamAction) -> AnyElement {
         .into_any_element()
 }
 
-fn member_row(dialog: &TeamDialog, seat: Seat, first: bool, on: &OnTeamAction) -> AnyElement {
+fn member_row(
+    dialog: &TeamDialog,
+    seat: Seat,
+    model: Model,
+    first: bool,
+    on: &OnTeamAction,
+) -> AnyElement {
     let team = &dialog.draft;
     let lead = team.lead() == seat;
     let remove = on.clone();
@@ -526,7 +530,7 @@ fn member_row(dialog: &TeamDialog, seat: Seat, first: bool, on: &OnTeamAction) -
         .when(lead, |title| title.child(lead_badge(seat)));
     row(("team-seat", seat as usize), first)
         .group("team-seat")
-        .debug_selector(move || format!("team-seat-{}", seat.noun()))
+        .debug_selector(move || format!("team-seat-{}", seat.label().to_lowercase()))
         .child(tile(lead).child(format!("{:02}", team.step(seat))))
         .child(text_block(title, team.duty(seat)))
         .when(seat == Seat::Orchestrator, |row| {
@@ -540,7 +544,7 @@ fn member_row(dialog: &TeamDialog, seat: Seat, first: bool, on: &OnTeamAction) -
                     .child(Icon::X.render(12., theme::text_faint())),
             )
         })
-        .child(model_control(dialog, seat, on))
+        .child(model_control(dialog, seat, model, on))
         .into_any_element()
 }
 
@@ -565,10 +569,7 @@ fn lead_badge(seat: Seat) -> impl IntoElement {
         )
 }
 
-fn model_control(dialog: &TeamDialog, seat: Seat, on: &OnTeamAction) -> AnyElement {
-    let Some(model) = dialog.draft.model(seat) else {
-        return div().into_any_element();
-    };
+fn model_control(dialog: &TeamDialog, seat: Seat, model: Model, on: &OnTeamAction) -> AnyElement {
     let open = dialog.menu == Some(seat);
     let toggle = on.clone();
     div()
@@ -666,11 +667,14 @@ fn footer(editing: bool, named: bool, on: &OnTeamAction) -> Div {
                 .bg(theme::text())
                 .text_color(theme::surface(1.))
                 .font_weight(FontWeight::MEDIUM)
-                .when(!named, |button| button.opacity(0.35))
-                .when(named, |button| {
-                    button
-                        .cursor_pointer()
-                        .on_click(move |_, window, cx| save(TeamAction::Save, window, cx))
+                .map(|button| {
+                    if named {
+                        button
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| save(TeamAction::Save, window, cx))
+                    } else {
+                        button.opacity(0.35)
+                    }
                 })
                 .child(if editing { "Save" } else { "Create team" }),
         )
@@ -749,15 +753,19 @@ mod tests {
         assert_eq!(initial("   "), "T");
     }
 
+    fn seats(team: &Team) -> Vec<Seat> {
+        team.members().into_iter().map(|(seat, _)| seat).collect()
+    }
+
     #[test]
     fn the_builder_leads_until_an_orchestrator_joins() {
         let mut team = Team::default();
         assert_eq!(team.lead(), Seat::Builder);
-        assert_eq!(team.seats(), [Seat::Builder, Seat::Reviewer]);
+        assert_eq!(seats(&team), [Seat::Builder, Seat::Reviewer]);
         team.add_orchestrator();
         assert_eq!(team.lead(), Seat::Orchestrator);
         assert_eq!(
-            team.seats(),
+            seats(&team),
             [Seat::Orchestrator, Seat::Builder, Seat::Reviewer]
         );
         team.orchestrator = None;
@@ -801,9 +809,9 @@ mod tests {
         let mut team = Team::default();
         let grok = Provider::Grok.default_model();
         team.set_model(Seat::Reviewer, grok);
-        assert_eq!(team.model(Seat::Reviewer), Some(grok));
-        assert_ne!(team.model(Seat::Builder), Some(grok));
-        assert_eq!(team.model(Seat::Orchestrator), None);
+        assert_eq!(team.reviewer, grok);
+        assert_ne!(team.builder, grok);
+        assert_eq!(team.orchestrator, None);
     }
 
     #[test]

@@ -354,9 +354,9 @@ fn team_card(team: &Team) -> TeamCard {
         initial: team.initial(),
         picture: team.picture.clone(),
         members: team
-            .seats()
+            .members()
             .into_iter()
-            .filter_map(|seat| team.model(seat).map(|model| (seat.label(), model.name)))
+            .map(|(seat, model)| (seat.label(), model.name))
             .collect(),
     }
 }
