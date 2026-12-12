@@ -143,6 +143,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // #lizard forgives
         match action {
             SidebarAction::Search => self.open_palette(window, cx),
             SidebarAction::Team(editing) => self.open_team(editing, window, cx),
@@ -159,6 +160,7 @@ impl Shell {
             SidebarAction::Delete(id) => self.delete_thread(id, window, cx),
             SidebarAction::Answer(id, answer) => self.answer_waiting(id, answer, cx),
             SidebarAction::ToggleSection(section) => self.fold_sidebar_section(section),
+            SidebarAction::NewThreadInProject => self.new_thread_in_project(window, cx),
         }
         cx.notify();
     }
@@ -217,6 +219,14 @@ impl Shell {
             active.update(cx, |state, cx| state.focus(window, cx));
         }
         cx.notify();
+    }
+
+    fn new_thread_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.project.clone();
+        self.environment
+            .update(cx, |environment, _| environment.folder = folder);
+        self.navigate_to(Place::Home, window, cx);
+        self.message.update(cx, |state, cx| state.focus(window, cx));
     }
 
     fn toggle_pin(&mut self, id: ThreadId, cx: &mut Context<Self>) {

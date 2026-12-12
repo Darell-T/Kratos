@@ -124,6 +124,7 @@ pub(crate) enum SidebarAction {
     Delete(ThreadId),
     Answer(ThreadId, Answer),
     ToggleSection(Section),
+    NewThreadInProject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,8 +183,13 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
     let section = |section: Section, icon: Option<Icon>, title: SharedString, rows: Vec<_>| {
         let folded = props.folded.contains(&section);
         let empty = props.rows.is_empty();
+        let heading = section_heading(section, icon, title, folded, on_action);
         div()
-            .child(section_heading(section, icon, title, folded, on_action))
+            .child(if section == Section::Threads {
+                heading.pr(px(2.)).child(new_thread_button(on_action))
+            } else {
+                heading
+            })
             .when(!folded, |list| {
                 list.children(render_rows(rows)).when(empty, |list| {
                     list.child(
@@ -274,6 +280,17 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
                     .child(machine_footer(props.engine, on_action.clone())),
             ),
         )
+}
+
+fn new_thread_button(on_action: &OnSidebarAction) -> Stateful<Div> {
+    let on_action = on_action.clone();
+    icon_button("new-thread-in-project", 22., 6.)
+        .debug_selector(|| "new-thread-in-project".to_owned())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_action(SidebarAction::NewThreadInProject, window, cx);
+        })
+        .child(Icon::PLUS.render(13., theme::text_faint()))
 }
 
 fn teams_section(
@@ -840,6 +857,7 @@ mod tests {
         open_team: Option<usize>,
         scroll: Glide,
         answered: Rc<std::cell::RefCell<Vec<(ThreadId, Answer)>>>,
+        new_threads: Rc<std::cell::Cell<usize>>,
     }
 
     impl Render for Host {
@@ -860,10 +878,11 @@ mod tests {
                 },
             };
             let answered = self.answered.clone();
-            let on_action: OnSidebarAction = Rc::new(move |action, _, _| {
-                if let SidebarAction::Answer(id, answer) = action {
-                    answered.borrow_mut().push((id, answer));
-                }
+            let new_threads = self.new_threads.clone();
+            let on_action: OnSidebarAction = Rc::new(move |action, _, _| match action {
+                SidebarAction::Answer(id, answer) => answered.borrow_mut().push((id, answer)),
+                SidebarAction::NewThreadInProject => new_threads.set(new_threads.get() + 1),
+                _ => {}
             });
             sidebar(
                 &SidebarProps {
@@ -918,6 +937,7 @@ mod tests {
             open_team: None,
             scroll: Glide::new(),
             answered: Rc::default(),
+            new_threads: Rc::default(),
         });
         cx.run_until_parked();
         assert!(
@@ -969,6 +989,7 @@ mod tests {
             open_team: None,
             scroll: Glide::new(),
             answered: Rc::default(),
+            new_threads: Rc::default(),
         });
         cx.run_until_parked();
         let row = cx.debug_bounds("thread-1").expect("the waiting thread");
@@ -986,6 +1007,27 @@ mod tests {
         assert!(
             cx.debug_bounds("answer-2-Allow").is_none(),
             "a resting thread offers nothing to answer"
+        );
+    }
+
+    #[gpui::test]
+    fn the_plus_on_the_project_heading_starts_a_thread_there(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let (host, cx) = cx.add_window_view(|_, _| Host {
+            open_team: None,
+            scroll: Glide::new(),
+            answered: Rc::default(),
+            new_threads: Rc::default(),
+        });
+        cx.run_until_parked();
+        let heading = cx
+            .debug_bounds("new-thread-in-project")
+            .expect("the plus on the project heading");
+        cx.simulate_click(heading.center(), gpui::Modifiers::none());
+        assert_eq!(host.read_with(cx, |host, _| host.new_threads.get()), 1);
+        assert!(
+            cx.debug_bounds("thread-1").is_some(),
+            "the click does not fold the section"
         );
     }
 }
