@@ -82,7 +82,7 @@ use gpui::{
 
 use reqwest_client::ReqwestClient;
 
-use crate::{assets::Assets, shell::Shell, wallpaper::Wallpaper};
+use crate::{assets::Assets, shell::Shell, wallpaper::Chosen};
 
 fn main() {
     gpui_platform::application()
@@ -147,20 +147,22 @@ fn project_dir(args: &[OsString]) -> PathBuf {
         .unwrap_or_default()
 }
 
-fn load_wallpaper(args: &[OsString], saved: Option<&Path>) -> Option<(Wallpaper, PathBuf)> {
+fn load_wallpaper(args: &[OsString], saved: Option<&Path>) -> Chosen {
     let path = flag_value(args, "--wallpaper")
         .or_else(|| env::var_os("KRATOS_WALLPAPER"))
         .map(PathBuf::from)
-        .or_else(|| saved.map(Path::to_path_buf))?;
-    let image = wallpaper::load(&path)
-        .inspect_err(|error| {
-            eprintln!(
-                "kratos: no wallpaper, {} could not be read: {error}",
-                path.display()
-            )
-        })
-        .ok()?;
-    Some((image, path))
+        .or_else(|| saved.map(Path::to_path_buf));
+    let image = path.as_deref().and_then(|path| {
+        wallpaper::load(path)
+            .inspect_err(|error| {
+                eprintln!(
+                    "kratos: no wallpaper, {} could not be read: {error}",
+                    path.display()
+                )
+            })
+            .ok()
+    });
+    Chosen { path, image }
 }
 
 fn flag_value(args: &[OsString], name: &str) -> Option<OsString> {
@@ -183,5 +185,13 @@ mod tests {
         assert_eq!(flag_value(&given, "--other"), Some("x".into()));
         assert_eq!(flag_value(&args(&["--wallpaper"]), "--wallpaper"), None);
         assert_eq!(flag_value(&args(&[]), "--wallpaper"), None);
+    }
+
+    #[test]
+    fn a_saved_wallpaper_that_cannot_be_read_stays_chosen() {
+        let missing = Path::new("pictures/moved-away.png");
+        let chosen = load_wallpaper(&[], Some(missing));
+        assert_eq!(chosen.path.as_deref(), Some(missing));
+        assert!(chosen.image.is_none());
     }
 }

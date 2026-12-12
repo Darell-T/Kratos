@@ -55,7 +55,7 @@ use crate::{
     ui::{self, WindowAction},
     updates::UpdateBanner,
     usage::UsageStack,
-    wallpaper::{Wallpaper, WallpaperLayer, WallpaperState},
+    wallpaper::{Chosen, WallpaperLayer, WallpaperState},
     zed,
 };
 
@@ -146,7 +146,7 @@ pub(crate) struct Shell {
 
 impl Shell {
     pub(crate) fn new(
-        wallpaper: Option<(Wallpaper, PathBuf)>,
+        wallpaper: Chosen,
         project: PathBuf,
         (saved, settings_path): (Saved, Option<PathBuf>),
         window: &mut Window,
