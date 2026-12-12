@@ -8,7 +8,9 @@ use gpui::{
 
 use crate::{
     assets::Icon,
-    menu, theme,
+    menu,
+    motion::Presence,
+    theme,
     ui::{WindowAction, file_name},
 };
 
@@ -21,6 +23,7 @@ enum MenuSection {
 pub(crate) struct Environment {
     pub(crate) folder: PathBuf,
     pub(crate) worktree: bool,
+    worktree_on: Presence,
     open_menu: Option<MenuSection>,
     choose_folder: WindowAction,
 }
@@ -30,6 +33,7 @@ impl Environment {
         Self {
             folder,
             worktree: true,
+            worktree_on: Presence::new(true),
             open_menu: None,
             choose_folder,
         }
@@ -146,8 +150,10 @@ impl Environment {
 }
 
 impl Environment {
-    fn worktree_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let on = self.worktree;
+    fn worktree_toggle(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lit = self.worktree_on.progress(window);
+        let fill = theme::ink(0.1 * lit);
+        let icon = theme::blend(theme::text_faint(), theme::text(), lit);
         div()
             .id("env-worktree-toggle")
             .size(px(26.))
@@ -157,25 +163,19 @@ impl Environment {
             .justify_center()
             .rounded(px(7.))
             .cursor_pointer()
-            .when(on, |toggle| toggle.bg(theme::ink(0.1)))
+            .when(lit > 0., |toggle| toggle.bg(fill))
             .hover(|style| style.bg(theme::hover()))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.worktree = !this.worktree;
+                this.worktree_on.set_visible(this.worktree);
                 cx.notify();
             }))
-            .child(Icon::BRANCH.render(
-                14.,
-                if on {
-                    theme::text()
-                } else {
-                    theme::text_faint()
-                },
-            ))
+            .child(Icon::BRANCH.render(14., icon))
     }
 }
 
 impl Render for Environment {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = self.selector(
             MenuSection::Folder,
             Icon::FOLDER,
@@ -194,7 +194,7 @@ impl Render for Environment {
             .items_center()
             .gap(px(2.))
             .child(folder)
-            .child(self.worktree_toggle(cx))
+            .child(self.worktree_toggle(window, cx))
             .child(machine.flex_none())
     }
 }
