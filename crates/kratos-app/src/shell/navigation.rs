@@ -10,7 +10,9 @@ use crate::{
     pulls::PullRequest,
     pulls_page::{DraggedPull, Opening, PullsPage},
     sheet::View,
-    sidebar::{self, Facts, OnSidebarAction, SidebarAction, SidebarProps, TeamCard, ThreadRow},
+    sidebar::{
+        self, Facts, OnSidebarAction, Section, SidebarAction, SidebarProps, TeamCard, ThreadRow,
+    },
     team::Team,
     threads::{Place, Tab, Thread, ThreadId},
     title_bar::{OnDropPull, TabAction, TabIcon, TabItem, TitleBarProps},
@@ -160,15 +162,16 @@ impl Shell {
             SidebarAction::Rename(id) => self.start_rename(id, window, cx),
             SidebarAction::Delete(id) => self.delete_thread(id, window, cx),
             SidebarAction::Answer(id, answer) => self.answer_waiting(id, answer, cx),
-            SidebarAction::ToggleSection(section) => {
-                if let Some(at) = self.folded_sections.iter().position(|&s| s == section) {
-                    self.folded_sections.remove(at);
-                } else {
-                    self.folded_sections.push(section);
-                }
-            }
+            SidebarAction::ToggleSection(section) => self.fold_sidebar_section(section),
         }
         cx.notify();
+    }
+
+    fn fold_sidebar_section(&mut self, section: Section) {
+        match self.folded_sections.iter().position(|&s| s == section) {
+            Some(at) => drop(self.folded_sections.remove(at)),
+            None => self.folded_sections.push(section),
+        }
     }
 
     fn start_rename(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
