@@ -1,6 +1,10 @@
 use gpui::{Rgba, rgb};
 
-use crate::{assets::Icon, theme};
+use crate::{
+    assets::Icon,
+    effort::{CLAUDE_ULTRA, Effort, OPENAI_ULTRA, UP_TO_MAX, UP_TO_XHIGH},
+    theme,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Provider {
@@ -90,6 +94,7 @@ pub(crate) struct Model {
     pub(crate) maker: Provider,
     pub(crate) name: &'static str,
     pub(crate) context: &'static str,
+    pub(crate) efforts: &'static [Effort],
 }
 
 impl Default for Model {
@@ -98,29 +103,41 @@ impl Default for Model {
     }
 }
 
-const fn own(subscription: Provider, name: &'static str, context: &'static str) -> Model {
+const fn own(
+    subscription: Provider,
+    name: &'static str,
+    context: &'static str,
+    efforts: &'static [Effort],
+) -> Model {
     Model {
         subscription,
         maker: subscription,
         name,
         context,
+        efforts,
     }
 }
 
 const CLAUDE_MODELS: &[Model] = &[
-    own(Provider::Claude, "Opus 5.5", "1M"),
-    own(Provider::Claude, "Fable 5.2", "1M"),
-    own(Provider::Claude, "Sonnet 5.5", "1M"),
-    own(Provider::Claude, "Haiku 5.5", "200K"),
+    own(Provider::Claude, "Opus 5.5", "1M", CLAUDE_ULTRA),
+    own(Provider::Claude, "Fable 5.2", "1M", CLAUDE_ULTRA),
+    own(Provider::Claude, "Sonnet 5.5", "1M", CLAUDE_ULTRA),
+    own(Provider::Claude, "Haiku 5.5", "200K", UP_TO_MAX),
 ];
 const OPENAI_MODELS: &[Model] = &[
-    own(Provider::OpenAi, "GPT-6-Luna", "272K"),
-    own(Provider::OpenAi, "GPT-5.6-Luna", "272K"),
+    own(Provider::OpenAi, "GPT-6-Luna", "272K", UP_TO_MAX),
+    own(Provider::OpenAi, "GPT-5.6-Luna", "272K", UP_TO_MAX),
+    own(Provider::OpenAi, "GPT-5.6-Terra", "272K", OPENAI_ULTRA),
 ];
 const GROK_BUILD_MODELS: &[Model] = &[
-    own(Provider::GrokBuild, "Grok 4.7", "256K"),
-    own(Provider::GrokBuild, "Grok 4.7 Build Fast", "256K"),
-    own(Provider::GrokBuild, "Grok 4.6", "256K"),
-    own(Provider::GrokBuild, "Grok 4.5", "256K"),
-    own(Provider::GrokBuild, "DeepSeek V4 Flash", "1M"),
+    own(Provider::GrokBuild, "Grok 4.7", "256K", UP_TO_XHIGH),
+    own(
+        Provider::GrokBuild,
+        "Grok 4.7 Build Fast",
+        "256K",
+        UP_TO_XHIGH,
+    ),
+    own(Provider::GrokBuild, "Grok 4.6", "256K", UP_TO_XHIGH),
+    own(Provider::GrokBuild, "Grok 4.5", "256K", UP_TO_XHIGH),
+    own(Provider::GrokBuild, "DeepSeek V4 Flash", "1M", UP_TO_XHIGH),
 ];

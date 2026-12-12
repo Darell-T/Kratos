@@ -363,8 +363,8 @@ mod tests {
         let mut agent_colors = AgentColors::default();
         agent_colors.set(Provider::GrokBuild, 0x123ABC);
         Saved {
-            model: Provider::OpenAi.models()[1],
-            effort: Effort::Ultracode,
+            model: Provider::OpenAi.models()[2],
+            effort: Effort::Ultra,
             access: Access::Full,
             plan: true,
             colors,
@@ -513,11 +513,11 @@ mod tests {
     }
 
     #[test]
-    fn ultra_effort_on_unsupported_model_falls_back_to_max() {
+    fn ultra_effort_on_unsupported_model_falls_back_to_highest_offered() {
         let file: SettingsFile = serde_json::from_str(
             r#"{ "model": { "subscription": "Grok Build", "name": "Grok 4.7" }, "effort": "Ultracode" }"#,
         )
         .unwrap();
-        assert_eq!(file.into_saved().effort, Effort::Max);
+        assert_eq!(file.into_saved().effort, Effort::ExtraHigh);
     }
 }

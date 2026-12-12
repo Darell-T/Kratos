@@ -244,6 +244,7 @@ pub(crate) fn order(thread: &Thread) -> Option<Order> {
                 Effort::Medium => EngineEffort::Medium,
                 Effort::High => EngineEffort::High,
                 Effort::ExtraHigh => EngineEffort::Xhigh,
+                Effort::Ultra => EngineEffort::Ultra,
                 Effort::Max | Effort::Ultrathink | Effort::Ultracode => EngineEffort::Max,
             }),
             ..ThreadSettings::default()
@@ -294,6 +295,7 @@ pub(crate) fn saved_thread(id: threads::ThreadId, saved: Saved) -> Thread {
         Some(EngineEffort::High) | None => Effort::High,
         Some(EngineEffort::Xhigh) => Effort::ExtraHigh,
         Some(EngineEffort::Max) => Effort::Max,
+        Some(EngineEffort::Ultra) => Effort::Ultra,
     };
     thread.project = project.into();
     thread.worktree = matches!(details.place, Place::Worktree(_));

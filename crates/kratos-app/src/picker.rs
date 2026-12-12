@@ -214,6 +214,7 @@ impl ModelPicker {
         match choice {
             Choice::Model(model) => {
                 self.current.0 = model;
+                self.current.1 = self.current.1.within(model);
                 self.close(cx);
             }
             Choice::Effort(effort) => self.current.1 = effort,
@@ -230,16 +231,26 @@ impl ModelPicker {
         }
     }
 
-    fn effort_levels(&self) -> &'static [Effort] {
-        Effort::offered(self.current.0)
+    fn preview_model(&self, cx: &App) -> Model {
+        let searching = !self.query(cx).is_empty();
+        let fallback = match self.tab {
+            ModelTab::Subscription(provider) if !searching => provider.default_model(),
+            _ => self.current.0,
+        };
+        self.visible_models(cx)
+            .get(self.highlighted)
+            .copied()
+            .unwrap_or(fallback)
+    }
+
+    fn effort_levels(&self, cx: &App) -> &'static [Effort] {
+        Effort::offered(self.preview_model(cx))
     }
 
     fn start_effort_drag(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        self.thumb.hold(effort::at_x(
-            self.meter_bounds.get(),
-            x,
-            self.effort_levels(),
-        ));
+        let levels = self.effort_levels(cx);
+        self.thumb
+            .hold(effort::at_x(self.meter_bounds.get(), x, levels));
         cx.notify();
     }
 
@@ -253,7 +264,7 @@ impl ModelPicker {
         let Some(position) = self.thumb.held() else {
             return;
         };
-        let level = effort::nearest(self.effort_levels(), position);
+        let level = effort::nearest(self.effort_levels(cx), position);
         self.thumb.glide_to(level);
         self.select(Choice::Effort(level), cx);
     }
@@ -569,8 +580,9 @@ impl ModelPicker {
     }
 
     fn effort_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let levels = self.effort_levels();
-        let effort = self.current.1.within(self.current.0);
+        let model = self.preview_model(cx);
+        let levels = Effort::offered(model);
+        let effort = self.current.1.within(model);
         if self.thumb.held().is_none() {
             self.thumb.glide_to(effort);
         }
@@ -612,7 +624,6 @@ impl ModelPicker {
             },
         )
         .size_full();
-        let model = self.current.0;
         div()
             .px(px(14.))
             .pt(px(12.))

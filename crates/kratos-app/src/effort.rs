@@ -4,10 +4,7 @@ use std::time::Instant;
 
 use gpui::{Bounds, Hsla, Pixels, Point, Rgba, Window, fill, point, px, rgb, size};
 
-use crate::{
-    provider::{Model, Provider},
-    theme,
-};
+use crate::{provider::Model, theme};
 
 pub(crate) const METER_HEIGHT: f32 = 28.;
 const DOT: f32 = 2.;
@@ -28,17 +25,49 @@ pub(crate) enum Effort {
     High,
     ExtraHigh,
     Max,
+    Ultra,
     Ultrathink,
     Ultracode,
 }
 
+pub(crate) const UP_TO_XHIGH: &[Effort] =
+    &[Effort::Low, Effort::Medium, Effort::High, Effort::ExtraHigh];
+
+pub(crate) const UP_TO_MAX: &[Effort] = &[
+    Effort::Low,
+    Effort::Medium,
+    Effort::High,
+    Effort::ExtraHigh,
+    Effort::Max,
+];
+
+pub(crate) const OPENAI_ULTRA: &[Effort] = &[
+    Effort::Low,
+    Effort::Medium,
+    Effort::High,
+    Effort::ExtraHigh,
+    Effort::Max,
+    Effort::Ultra,
+];
+
+pub(crate) const CLAUDE_ULTRA: &[Effort] = &[
+    Effort::Low,
+    Effort::Medium,
+    Effort::High,
+    Effort::ExtraHigh,
+    Effort::Max,
+    Effort::Ultrathink,
+    Effort::Ultracode,
+];
+
 impl Effort {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Low,
         Self::Medium,
         Self::High,
         Self::ExtraHigh,
         Self::Max,
+        Self::Ultra,
         Self::Ultrathink,
         Self::Ultracode,
     ];
@@ -50,16 +79,14 @@ impl Effort {
             Self::High => "High",
             Self::ExtraHigh => "Extra high",
             Self::Max => "Max",
+            Self::Ultra => "Ultra",
             Self::Ultrathink => "Ultrathink",
             Self::Ultracode => "Ultracode",
         }
     }
 
     pub(crate) fn offered(model: Model) -> &'static [Self] {
-        match model.maker {
-            Provider::Claude | Provider::OpenAi => &Self::ALL,
-            _ => &Self::ALL[..5],
-        }
+        model.efforts
     }
 
     pub(crate) fn within(self, model: Model) -> Self {
@@ -72,11 +99,14 @@ impl Effort {
     }
 
     pub(crate) fn stop(self) -> f32 {
-        let place = self as usize as f32 + 1.;
-        if matches!(self, Self::Ultrathink | Self::Ultracode) {
-            place + ULTRA_GAP
-        } else {
-            place
+        match self {
+            Self::Low => 1.,
+            Self::Medium => 2.,
+            Self::High => 3.,
+            Self::ExtraHigh => 4.,
+            Self::Max => 5.,
+            Self::Ultra | Self::Ultrathink => 6. + ULTRA_GAP,
+            Self::Ultracode => 7. + ULTRA_GAP,
         }
     }
 }
@@ -365,7 +395,11 @@ pub(crate) fn paint_meter(bounds: Bounds<Pixels>, meter: &Meter, time: f32, wind
         size(bounds.size.width, px(TRACK)),
     );
     window.paint_quad(fill(track, theme::on_glass()).corner_radii(px(5.)));
-    if meter.levels.contains(&Effort::Ultrathink) {
+    if meter
+        .levels
+        .iter()
+        .any(|level| level.stop() > Effort::Max.stop())
+    {
         let from = x_of(Effort::Max.stop() + ULTRA_GAP / 2.);
         let stretch = Bounds::new(
             point(px(from), track.origin.y),
@@ -491,6 +525,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::provider::Provider;
 
     fn dots_at(density: f32) -> usize {
         (0..4)
@@ -511,26 +546,27 @@ mod tests {
 
     #[test]
     fn each_level_sits_further_along_with_a_gap_before_the_ultra_levels() {
-        let stops: Vec<f32> = Effort::ALL.into_iter().map(Effort::stop).collect();
-        assert!(stops.windows(2).all(|pair| pair[0] < pair[1]));
-        let step = Effort::Max.stop() - Effort::ExtraHigh.stop();
-        assert!(Effort::Ultrathink.stop() - Effort::Max.stop() > step);
-        for level in Effort::ALL {
-            assert_eq!(nearest(&Effort::ALL, level.stop()), level);
+        for levels in [CLAUDE_ULTRA, OPENAI_ULTRA, UP_TO_MAX, UP_TO_XHIGH] {
+            let stops: Vec<f32> = levels.iter().copied().map(Effort::stop).collect();
+            assert!(stops.windows(2).all(|pair| pair[0] < pair[1]));
+            for &level in levels {
+                assert_eq!(nearest(levels, level.stop()), level);
+            }
         }
+        let step = Effort::Max.stop() - Effort::ExtraHigh.stop();
+        assert!(Effort::Ultra.stop() - Effort::Max.stop() > step);
+        assert!(Effort::Ultrathink.stop() - Effort::Max.stop() > step);
     }
 
     #[test]
-    fn only_claude_and_openai_models_offer_the_ultra_levels() {
+    fn each_model_clamps_effort_to_its_own_highest_level() {
         for provider in Provider::ALL {
             for &model in provider.models() {
-                let ultra = Effort::offered(model).contains(&Effort::Ultracode);
-                let expected = matches!(model.maker, Provider::Claude | Provider::OpenAi);
-                assert_eq!(ultra, expected, "{}", model.name);
+                let top = *model.efforts.last().unwrap();
+                assert_eq!(Effort::Ultracode.within(model), top, "{}", model.name);
             }
         }
         let grok = Provider::GrokBuild.default_model();
-        assert_eq!(Effort::Ultrathink.within(grok), Effort::Max);
         assert_eq!(Effort::Low.within(grok), Effort::Low);
     }
 

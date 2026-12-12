@@ -106,15 +106,17 @@ pub enum Effort {
     High,
     Xhigh,
     Max,
+    Ultra,
 }
 
 impl Effort {
-    pub const ALL: [Effort; 5] = [
+    pub const ALL: [Effort; 6] = [
         Effort::Low,
         Effort::Medium,
         Effort::High,
         Effort::Xhigh,
         Effort::Max,
+        Effort::Ultra,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -124,6 +126,7 @@ impl Effort {
             Effort::High => "high",
             Effort::Xhigh => "xhigh",
             Effort::Max => "max",
+            Effort::Ultra => "ultra",
         }
     }
 }
