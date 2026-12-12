@@ -123,7 +123,7 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
     };
     let section = |section: Section, icon: Option<Icon>, title: SharedString, rows: Vec<_>| {
         let folded = props.folded.contains(&section);
-        let empty = rows.is_empty();
+        let empty = props.rows.is_empty();
         div()
             .child(section_heading(section, icon, title, folded, on_action))
             .when(!folded, |list| {
