@@ -1,10 +1,13 @@
 use gpui::SharedString;
+use kratos_api_client::Followed;
+use kratos_protocol::{MessageInput, ThreadEventBody, TurnOrigin};
 
 use crate::{
     access::Access,
     agent::{self, Status, Turn},
     diff::Diff,
     effort::Effort,
+    live::{self, Live},
     provider::Model,
 };
 
@@ -35,6 +38,13 @@ pub(crate) struct Thread {
     pub(crate) editing: Option<usize>,
     pub(crate) allowed: Vec<SharedString>,
     pub(crate) engine: Option<kratos_protocol::ThreadId>,
+    pub(crate) unechoed: Unechoed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Unechoed {
+    pub(crate) messages: usize,
+    pub(crate) turns: usize,
 }
 
 impl Thread {
@@ -56,7 +66,84 @@ impl Thread {
             editing: None,
             allowed: Vec::new(),
             engine: None,
+            unechoed: Unechoed::default(),
         }
+    }
+
+    pub(crate) fn sent_to_engine(&mut self) {
+        self.unechoed.messages += 1;
+        self.unechoed.turns += 1;
+    }
+
+    pub(crate) fn send_failed(&mut self, reason: SharedString) {
+        self.unechoed = Unechoed::default();
+        if let Some(live) = self.running_live() {
+            live.fail(reason);
+        }
+    }
+
+    pub(crate) fn follow(&mut self, followed: Followed) -> bool {
+        if let Some(used) = live::context_used(&followed) {
+            self.context = Some(used);
+        }
+        match &followed {
+            Followed::Event(event) => match &event.event {
+                ThreadEventBody::MessageQueued { input, .. } => {
+                    return self.echo_message(input);
+                }
+                ThreadEventBody::TurnStarted { origin, .. } => return self.echo_turn(origin),
+                _ => {}
+            },
+            Followed::Live(_) => {}
+        }
+        self.running_live().is_some_and(|live| live.apply(followed))
+    }
+
+    fn echo_message(&mut self, input: &[MessageInput]) -> bool {
+        if self.unechoed.messages > 0 {
+            self.unechoed.messages -= 1;
+            return false;
+        }
+        let text = input
+            .iter()
+            .filter_map(|part| match part {
+                MessageInput::Text { text } => Some(text.as_str()),
+                MessageInput::Image { .. } | MessageInput::File { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let files = input
+            .iter()
+            .filter_map(|part| match part {
+                MessageInput::Image { path } | MessageInput::File { path } => {
+                    Some(SharedString::from(path.as_str().to_owned()))
+                }
+                MessageInput::Text { .. } => None,
+            })
+            .collect();
+        self.entries.push(Entry::You {
+            text: text.into(),
+            files,
+        });
+        true
+    }
+
+    fn echo_turn(&mut self, origin: &TurnOrigin) -> bool {
+        if origin.is_messages() && self.unechoed.turns > 0 {
+            self.unechoed.turns -= 1;
+            return false;
+        }
+        self.entries.push(Entry::Agent(Turn::live()));
+        true
+    }
+
+    pub(crate) fn running_live(&mut self) -> Option<&mut Live> {
+        self.entries.iter_mut().find_map(|entry| match entry {
+            Entry::Agent(Turn {
+                live: Some(live), ..
+            }) if live.end.is_none() => Some(live),
+            _ => None,
+        })
     }
 
     fn turns(&self) -> impl Iterator<Item = &Turn> {
@@ -259,7 +346,123 @@ impl Tab {
 
 #[cfg(test)]
 mod tests {
+    use kratos_protocol::{
+        AgentItem, MessageId, MessageOrigin, RequiredText, Seq, ThreadEvent, Timestamp,
+        TurnChanges, TurnId, TurnOutcome,
+    };
+
     use super::*;
+
+    fn event(body: ThreadEventBody) -> Followed {
+        Followed::Event(ThreadEvent {
+            thread_id: kratos_protocol::ThreadId::new("t".into()),
+            seq: Seq::new(1),
+            at: Timestamp::now().expect("the clock reads"),
+            event: body,
+        })
+    }
+
+    fn queued(text: &str) -> Followed {
+        event(ThreadEventBody::MessageQueued {
+            message_id: MessageId::new(format!("m-{text}")),
+            input: vec![MessageInput::Text {
+                text: RequiredText::new(text).expect("not blank"),
+            }],
+            origin: MessageOrigin::User,
+        })
+    }
+
+    fn started() -> Followed {
+        event(ThreadEventBody::TurnStarted {
+            turn_id: TurnId::new("turn".into()),
+            origin: TurnOrigin::Messages,
+        })
+    }
+
+    fn said(text: &str) -> Followed {
+        event(ThreadEventBody::ItemCompleted {
+            turn_id: TurnId::new("turn".into()),
+            item: AgentItem::Message {
+                id: format!("i-{text}"),
+                text: text.into(),
+            },
+        })
+    }
+
+    fn completed() -> Followed {
+        event(ThreadEventBody::TurnCompleted {
+            turn_id: TurnId::new("turn".into()),
+            outcome: TurnOutcome::Completed,
+            changes: TurnChanges {
+                files: Vec::new(),
+                edited_since_command: false,
+                ran_command: false,
+            },
+            context: None,
+        })
+    }
+
+    fn transcript(thread: &Thread) -> Vec<String> {
+        thread
+            .entries
+            .iter()
+            .map(|entry| match entry {
+                Entry::You { text, .. } => format!("you: {text}"),
+                Entry::Agent(turn) => format!("agent: {}", turn.text()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_saved_thread_is_rebuilt_from_its_history_turn_by_turn() {
+        let mut thread = Thread::new(0, "Saved".into(), Model::default());
+        for followed in [
+            queued("first"),
+            started(),
+            said("one"),
+            completed(),
+            queued("second"),
+            started(),
+            said("two"),
+        ] {
+            thread.follow(followed);
+        }
+        assert_eq!(
+            transcript(&thread),
+            ["you: first", "agent: one", "you: second", "agent: two"]
+        );
+        assert!(thread.is_working(), "the last turn has not finished");
+    }
+
+    #[test]
+    fn a_message_sent_from_this_window_is_not_shown_twice_when_the_engine_echoes_it() {
+        let mut thread = Thread::new(0, "Live".into(), Model::default());
+        thread.entries.push(Entry::You {
+            text: "hello".into(),
+            files: Vec::new(),
+        });
+        thread.entries.push(Entry::Agent(Turn::live()));
+        thread.sent_to_engine();
+        for followed in [queued("hello"), started(), said("hi"), completed()] {
+            thread.follow(followed);
+        }
+        assert_eq!(transcript(&thread), ["you: hello", "agent: hi"]);
+        thread.follow(queued("from another device"));
+        assert_eq!(
+            transcript(&thread).last().map(String::as_str),
+            Some("you: from another device")
+        );
+    }
+
+    #[test]
+    fn a_failed_send_ends_the_waiting_turn_and_forgets_the_echo() {
+        let mut thread = Thread::new(0, "Live".into(), Model::default());
+        thread.entries.push(Entry::Agent(Turn::live()));
+        thread.sent_to_engine();
+        thread.send_failed("engine gone".into());
+        assert!(!thread.is_working());
+        assert_eq!(thread.unechoed, Unechoed::default());
+    }
 
     #[test]
     fn back_and_forward_walk_the_history_and_going_somewhere_new_drops_what_was_ahead() {

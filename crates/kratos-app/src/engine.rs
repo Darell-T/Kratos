@@ -1,19 +1,29 @@
-use std::{env, path::Path, thread, time::Duration};
+use std::{cmp::Reverse, env, path::Path, thread, time::Duration};
 
 use kratos_api_client::{Client, ClientError, Followed};
 use kratos_protocol::{
     ApprovalDecision, ApprovalId, CreateThread, CreateWorkspace, DEFAULT_PORT, DecideApproval,
-    HOME_VAR, MessageInput, Permission, Provider as EngineProvider, RequiredText, SendMessage, Seq,
-    ThreadId, ThreadSettings, Workspace, engine_home, routes,
+    HOME_VAR, MessageInput, Permission, Place, Provider as EngineProvider, RequiredText,
+    SendMessage, Seq, Thread as EngineThread, ThreadDetails, ThreadId, ThreadSettings, Workspace,
+    engine_home, routes,
 };
 
-use crate::{access::Access, provider::Provider, threads::Thread};
+use crate::{
+    access::Access,
+    provider::Provider,
+    threads::{self, Thread},
+};
 
 const QUIET: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub(crate) struct Engine {
     client: Client,
+}
+
+pub(crate) struct Saved {
+    pub(crate) project: String,
+    pub(crate) details: ThreadDetails,
 }
 
 pub(crate) struct Order {
@@ -31,6 +41,29 @@ impl Engine {
             .get(routes::HEALTH)
             .is_ok_and(|reply| reply.status == 200);
         alive.then_some(Self { client })
+    }
+
+    pub(crate) fn saved_threads(&self) -> Result<Vec<Saved>, ClientError> {
+        let workspaces: Vec<Workspace> = self.client.get(routes::WORKSPACES)?.parse()?;
+        let mut saved = Vec::new();
+        for workspace in workspaces {
+            let threads: Vec<EngineThread> = self
+                .client
+                .get(&routes::threads_in(&workspace.id))?
+                .parse()?;
+            for thread in threads {
+                let details: ThreadDetails =
+                    self.client.get(&routes::thread(&thread.id))?.parse()?;
+                if details.archived_at.is_none() {
+                    saved.push(Saved {
+                        project: workspace.name.clone(),
+                        details,
+                    });
+                }
+            }
+        }
+        saved.sort_by_key(|saved| Reverse(saved.details.thread.updated_at.instant()));
+        Ok(saved)
     }
 
     pub(crate) fn start(
@@ -137,6 +170,33 @@ pub(crate) fn order(thread: &Thread) -> Option<Order> {
             ..ThreadSettings::default()
         },
     })
+}
+
+pub(crate) fn saved_thread(id: threads::ThreadId, saved: Saved) -> Thread {
+    let Saved { project, details } = saved;
+    let subscription = match details.thread.provider {
+        EngineProvider::Claude => Provider::Claude,
+        EngineProvider::Codex => Provider::OpenAi,
+    };
+    let chosen =
+        details.settings.model.as_ref().and_then(|model| {
+            subscription.models().iter().copied().find(|known| {
+                model_alias(details.thread.provider, known.name) == Some(model.as_str())
+            })
+        });
+    let model = chosen.unwrap_or_else(|| subscription.default_model());
+    let mut thread = Thread::new(id, details.thread.title.into(), model);
+    thread.access = match details.settings.permission {
+        Permission::AskMe => Access::Ask,
+        Permission::ApproveForMe => Access::Approve,
+        Permission::FullAccess => Access::Full,
+    };
+    thread.plan = details.settings.plan_mode;
+    thread.project = project.into();
+    thread.worktree = matches!(details.place, Place::Worktree(_));
+    thread.when = "earlier";
+    thread.engine = Some(details.thread.id);
+    thread
 }
 
 fn model_alias(provider: EngineProvider, name: &str) -> Option<&'static str> {
