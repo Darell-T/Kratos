@@ -2,9 +2,9 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    PathBuilder, Pixels, Point, Render, Rgba, StatefulInteractiveElement, Styled, Window, canvas,
-    div, point, px, relative,
+    Anchor, Bounds, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, PathBuilder, Pixels, Point, Render, Rgba, Styled, Window, canvas, div, point,
+    px, relative,
 };
 
 use crate::{menu, theme};
@@ -58,6 +58,7 @@ impl ContextMeter {
 
 impl Render for ContextMeter {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.open;
         let used = self.used.clamp(0., 1.);
         div()
             .relative()
@@ -65,6 +66,7 @@ impl Render for ContextMeter {
             .child(
                 div()
                     .id("context-meter")
+                    .debug_selector(|| "context-meter".to_owned())
                     .size(px(24.))
                     .flex()
                     .items_center()
@@ -73,10 +75,15 @@ impl Render for ContextMeter {
                     .cursor_pointer()
                     .when(self.open, |button| button.bg(theme::hover()))
                     .hover(|style| style.bg(theme::hover()))
-                    .on_click(cx.listener(|meter, _, _, cx| {
-                        meter.open = !meter.open;
-                        cx.notify();
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |meter, _, _, cx| {
+                            if !open {
+                                meter.open = true;
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .child(context_ring(used)),
             )
             .when(self.open, |meter| {
@@ -199,7 +206,24 @@ fn on_circle(center: Point<Pixels>, radius: f32, fraction: f32) -> Point<Pixels>
 
 #[cfg(test)]
 mod tests {
+    use gpui::{Modifiers, TestAppContext};
+
     use super::*;
+
+    #[gpui::test]
+    fn clicking_the_ring_while_its_popover_is_open_closes_it(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let (meter, cx) = cx.add_window_view(|_, _| ContextMeter::new(0.3));
+        cx.run_until_parked();
+        let ring = cx
+            .debug_bounds("context-meter")
+            .expect("the ring is drawn")
+            .center();
+        cx.simulate_click(ring, Modifiers::none());
+        assert!(meter.read_with(cx, |meter, _| meter.open));
+        cx.simulate_click(ring, Modifiers::none());
+        assert!(!meter.read_with(cx, |meter, _| meter.open));
+    }
 
     #[test]
     fn the_fill_turns_amber_at_three_quarters_and_coral_at_nine_tenths() {

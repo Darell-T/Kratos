@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnimationExt as _, App, Context, InteractiveElement, IntoElement, ParentElement,
-    Render, Rgba, StatefulInteractiveElement, Styled, Window, div, point, px,
+    Anchor, AnimationExt as _, App, Context, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, Rgba, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
 use crate::{assets::Icon, menu, motion, theme, ui::toggle_switch};
@@ -88,6 +88,7 @@ impl AccessPicker {
 
 impl Render for AccessPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.open;
         let current = self.current;
         let (height, radius) = if self.compact { (24., 6.) } else { (28., 8.) };
         let items = Access::ALL.into_iter().map(|access| {
@@ -172,10 +173,15 @@ impl Render for AccessPicker {
                     .text_color(current.color())
                     .when(self.open, |button| button.bg(theme::hover()))
                     .hover(|style| style.bg(theme::hover()))
-                    .on_click(cx.listener(|picker, _, _, cx| {
-                        picker.open = !picker.open;
-                        cx.notify();
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |picker, _, _, cx| {
+                            if !open {
+                                picker.open = true;
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .when(!self.compact, |button| {
                         button.child(current.icon().render(12., current.color()))
                     })

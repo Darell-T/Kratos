@@ -1,8 +1,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnchoredPositionMode, AnimationExt as _, BoxShadow, Context, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, anchored,
-    deferred, div, point, px,
+    IntoElement, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
+    anchored, deferred, div, point, px,
 };
 
 use crate::{
@@ -130,6 +130,7 @@ impl Default for UsageStack {
 
 impl Render for UsageStack {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.open;
         let visible_count = SAMPLE_SUBSCRIPTIONS.len().min(MAX_VISIBLE_CARDS);
         let overflow_count = SAMPLE_SUBSCRIPTIONS.len() - visible_count;
         let fan_progress = self.fan_transition.progress(window);
@@ -146,10 +147,15 @@ impl Render for UsageStack {
                 this.fan_transition.set_visible(*hovered);
                 cx.notify();
             }))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open = !this.open;
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if !open {
+                        this.open = true;
+                        cx.notify();
+                    }
+                }),
+            )
             .children(
                 SAMPLE_SUBSCRIPTIONS[..visible_count]
                     .iter()
