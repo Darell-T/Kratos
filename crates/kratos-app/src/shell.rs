@@ -152,6 +152,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        if let Some(cached) = settings_path
+            .as_deref()
+            .map(crate::usage::cache_path)
+            .map(|path| crate::usage::load_cached(&path))
+            .filter(|entries| !entries.is_empty())
+        {
+            cx.set_global(crate::usage::Subscriptions(cached));
+        }
         let message = composer_input(composer::ROWS, "Ask anything", window, cx);
         let reply = composer_input(
             composer::REPLY_ROWS,

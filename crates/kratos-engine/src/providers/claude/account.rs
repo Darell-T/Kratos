@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::actor::{Actor, Done, Reply};
 use super::threads::Rejection;
-use super::{ClaudeSettings, ProviderError, limits, permissions, release, wire};
+use super::{ClaudeSettings, ProviderError, limits, permissions, wire};
 use crate::usage::timestamp_of_unix;
 
 impl Actor {
@@ -194,7 +194,6 @@ impl Actor {
 }
 
 async fn probe_usage(settings: ClaudeSettings) -> Result<(Option<String>, UsageRead), String> {
-    release::supported(&settings.program, &settings.env_set).await?;
     let mut launch = Launch::new(
         settings.program,
         std::env::temp_dir(),

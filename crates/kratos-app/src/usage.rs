@@ -5,7 +5,11 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
 
-use std::time::SystemTime;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use kratos_protocol::{Allowance, Provider as EngineProvider, UsageBucket, UsageReport};
 
@@ -42,6 +46,37 @@ pub(crate) struct Subscription {
 pub(crate) struct Subscriptions(pub(crate) Vec<Subscription>);
 
 impl Global for Subscriptions {}
+
+pub(crate) fn cache_path(settings_path: &Path) -> PathBuf {
+    settings_path.with_file_name("usage-cache.json")
+}
+
+pub(crate) fn load_cached(path: &Path) -> Vec<Subscription> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(report) = serde_json::from_str::<UsageReport>(&text) else {
+        return Vec::new();
+    };
+    subscriptions(&report)
+}
+
+pub(crate) fn save_cached(path: &Path, report: &UsageReport) {
+    if report.accounts.is_empty() {
+        return;
+    }
+    let Ok(json) = serde_json::to_string(report) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let temp = path.with_extension("json.tmp");
+    if fs::write(&temp, json).is_ok() && fs::rename(&temp, path).is_err() {
+        let _ = fs::remove_file(path);
+        let _ = fs::rename(&temp, path);
+    }
+}
 
 pub(crate) fn subscriptions(report: &UsageReport) -> Vec<Subscription> {
     report
@@ -478,6 +513,26 @@ pub(crate) fn limit_line(limit: &Limit) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_report_round_trips_through_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = cache_path(&dir.path().join("app-settings.json"));
+        assert!(load_cached(&path).is_empty());
+        let report: UsageReport = serde_json::from_value(serde_json::json!({ "accounts": [
+            { "provider": "claude", "account": null, "plan": "Claude Pro", "allowance": { "state": "allowed" },
+              "buckets": [{ "limitId": "unified", "name": null, "reached": null,
+                "primary": { "usedPercent": 9, "windowMinutes": 300, "resetsAt": null },
+                "secondary": { "usedPercent": 99, "windowMinutes": 10080, "resetsAt": null } }],
+              "readAt": "2026-12-12T20:50:11.831Z" }
+        ]}))
+        .unwrap();
+        save_cached(&path, &report);
+        let loaded = load_cached(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].provider, Provider::Claude);
+        assert_eq!(loaded[0].plan, "Pro");
+    }
 
     #[test]
     fn only_the_accounts_the_engine_reports_are_shown_with_their_own_plan() {

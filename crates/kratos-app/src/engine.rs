@@ -7,11 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kratos_api_client::{Client, ClientError, Followed};
+use kratos_api_client::{Client, ClientError, EventSocket, Followed, Incoming};
 use kratos_protocol::{
-    ApprovalDecision, ApprovalId, ArchiveThread, CreateThread, CreateWorkspace, DEFAULT_PORT,
-    DecideApproval, Effort as EngineEffort, HOME_VAR, MessageInput, Permission, Place,
-    PlaceRequest, Provider as EngineProvider, RequiredText, SendMessage, Seq,
+    ApprovalDecision, ApprovalId, ArchiveThread, ClientMessage, CreateThread, CreateWorkspace,
+    DEFAULT_PORT, DecideApproval, Effort as EngineEffort, HOME_VAR, MessageInput, Permission,
+    Place, PlaceRequest, Provider as EngineProvider, RequiredText, SendMessage, Seq, ServerMessage,
     Thread as EngineThread, ThreadDetails, ThreadId, ThreadSettings, UsageReport, Workspace,
     engine_home, routes,
 };
@@ -26,6 +26,12 @@ use crate::{
 const QUIET: Duration = Duration::from_secs(1);
 const LAUNCH_WAIT: Duration = Duration::from_secs(15);
 const LAUNCH_POLL: Duration = Duration::from_millis(200);
+
+pub(crate) enum UsageStep {
+    Report(UsageReport),
+    Quiet,
+    Closed,
+}
 
 #[derive(Clone)]
 pub(crate) struct Engine {
@@ -184,6 +190,24 @@ impl Engine {
         self.client
             .post(&routes::approval(approval), &DecideApproval { decision })
             .map(drop)
+    }
+
+    pub(crate) fn open_usage_watch(&self) -> Option<EventSocket> {
+        let mut socket = self.client.connect_events(&[]).ok()?;
+        let watch = serde_json::to_string(&ClientMessage::WatchUsage).ok()?;
+        socket.send_text(watch).ok()?;
+        Some(socket)
+    }
+
+    pub(crate) fn next_usage(socket: &mut EventSocket) -> UsageStep {
+        match socket.next_incoming(QUIET) {
+            Ok(Some(Incoming::Text(text))) => match serde_json::from_str(&text) {
+                Ok(ServerMessage::Usage { report }) => UsageStep::Report(report),
+                _ => UsageStep::Quiet,
+            },
+            Ok(None) => UsageStep::Quiet,
+            Ok(Some(Incoming::Closed(_))) | Err(_) => UsageStep::Closed,
+        }
     }
 
     pub(crate) fn follow(&self, thread: ThreadId) -> async_channel::Receiver<Followed> {

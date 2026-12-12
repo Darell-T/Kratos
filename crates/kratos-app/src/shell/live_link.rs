@@ -1,8 +1,8 @@
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
-use gpui::{AppContext as _, Context, SharedString};
+use gpui::{AppContext as _, AsyncApp, Context, SharedString, WeakEntity};
 use kratos_api_client::{ClientError, Followed};
-use kratos_protocol::{ApprovalDecision, ApprovalId};
+use kratos_protocol::{ApprovalDecision, ApprovalId, UsageReport};
 
 use super::{EngineState, Shell};
 use crate::{
@@ -18,6 +18,9 @@ const USAGE_EVERY: Duration = Duration::from_secs(60);
 
 impl Shell {
     pub(super) fn find_engine(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
         cx.spawn(async move |shell, cx| {
             let found = cx
                 .background_spawn(async {
@@ -54,18 +57,47 @@ impl Shell {
     }
 
     fn watch_usage(&mut self, engine: Engine, cx: &mut Context<Self>) {
+        let cache = self.settings_path.as_deref().map(usage::cache_path);
+        let stream_engine = engine.clone();
+        let stream_cache = cache.clone();
+        cx.spawn(async move |shell, cx| {
+            let Some(mut socket) = cx
+                .background_spawn(async move { stream_engine.open_usage_watch() })
+                .await
+            else {
+                return;
+            };
+            loop {
+                let (next_socket, next) = cx
+                    .background_spawn(async move {
+                        let next = Engine::next_usage(&mut socket);
+                        (socket, next)
+                    })
+                    .await;
+                socket = next_socket;
+                match next {
+                    engine::UsageStep::Report(report) => {
+                        if !apply_usage_report(&shell, report, stream_cache.as_ref(), cx) {
+                            return;
+                        }
+                    }
+                    engine::UsageStep::Quiet => {
+                        if shell.upgrade().is_none() {
+                            return;
+                        }
+                    }
+                    engine::UsageStep::Closed => return,
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |shell, cx| {
             loop {
                 let engine = engine.clone();
                 let report = cx.background_spawn(async move { engine.usage() }).await;
                 match report {
                     Ok(report) => {
-                        let found = usage::subscriptions(&report);
-                        let shown = shell.update(cx, |_, cx| {
-                            cx.set_global(usage::Subscriptions(found));
-                            cx.refresh_windows();
-                        });
-                        if shown.is_err() {
+                        if !apply_usage_report(&shell, report, cache.as_ref(), cx) {
                             return;
                         }
                     }
@@ -279,6 +311,33 @@ pub(super) enum Runner {
     Engine,
     Samples,
     Missing(SharedString),
+}
+
+fn apply_usage_report(
+    shell: &WeakEntity<Shell>,
+    report: UsageReport,
+    cache: Option<&PathBuf>,
+    cx: &mut AsyncApp,
+) -> bool {
+    let found = usage::subscriptions(&report);
+    if !found.is_empty()
+        && let Some(path) = cache.cloned()
+    {
+        cx.background_spawn(async move { usage::save_cached(&path, &report) })
+            .detach();
+    }
+    shell
+        .update(cx, |_, cx| {
+            let keep_cached = found.is_empty()
+                && cx
+                    .try_global::<usage::Subscriptions>()
+                    .is_some_and(|existing| !existing.0.is_empty());
+            if !keep_cached {
+                cx.set_global(usage::Subscriptions(found));
+                cx.refresh_windows();
+            }
+        })
+        .is_ok()
 }
 
 pub(super) fn runner(engine: &EngineState, thread: &Thread) -> Runner {
