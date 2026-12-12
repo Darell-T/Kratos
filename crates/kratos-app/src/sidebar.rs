@@ -402,7 +402,7 @@ fn section_heading(
     on_action: &OnSidebarAction,
 ) -> Stateful<Div> {
     let on_action = on_action.clone();
-    let (from, to) = if folded { (1., 0.75) } else { (0.75, 1.) };
+    let to = if folded { 0.75 } else { 1. };
     div()
         .id(("section", section as usize))
         .group("section-heading")
@@ -437,7 +437,7 @@ fn section_heading(
                             motion::appear(motion::QUICK_DURATION),
                             move |chevron, turned| {
                                 chevron.with_transformation(Transformation::rotate(percentage(
-                                    from + (to - from) * turned,
+                                    1. + (to - 1.) * turned,
                                 )))
                             },
                         ),

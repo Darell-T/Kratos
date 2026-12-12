@@ -110,7 +110,7 @@ pub(crate) fn composer(
                             motion::appear(motion::QUICK_DURATION),
                             move |card, shown| {
                                 card.border_color(theme::blend(
-                                    border_color(!focused),
+                                    border_color(false),
                                     border_color(focused),
                                     shown,
                                 ))
@@ -229,11 +229,7 @@ pub(crate) fn send_button(
     } else {
         (theme::ink(0.1), theme::text_faint())
     };
-    let (was_bg, _) = if ready {
-        (theme::ink(0.1), theme::text_faint())
-    } else {
-        (theme::text(), theme::window())
-    };
+    let was_bg = if ready { theme::ink(0.1) } else { bg_color };
     let button = div()
         .id("send")
         .size(px(size))

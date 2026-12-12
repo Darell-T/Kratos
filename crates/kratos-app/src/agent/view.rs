@@ -134,7 +134,7 @@ fn steps(
             .into_any_element()
     };
     let act = scope.act.clone();
-    let (from, to) = if open { (0., 0.25) } else { (0.25, 0.) };
+    let to = if open { 0.25 } else { 0. };
     let summary = status_row(
         Icon::CHEVRON_RIGHT
             .render(12., theme::text_muted())
@@ -142,9 +142,7 @@ fn steps(
                 SharedString::from(format!("steps-turn-{entry}-{start}-{open}")),
                 motion::appear(motion::QUICK_DURATION),
                 move |chevron, turned| {
-                    chevron.with_transformation(Transformation::rotate(percentage(
-                        from + (to - from) * turned,
-                    )))
+                    chevron.with_transformation(Transformation::rotate(percentage(to * turned)))
                 },
             ),
     )
