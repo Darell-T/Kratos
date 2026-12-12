@@ -34,8 +34,12 @@ pub(crate) fn turn(turn: &Turn, entry: usize, last: bool, scope: &Scope) -> impl
         .enumerate()
         .flat_map(|(index, (start, run))| {
             if run.iter().any(|step| matches!(step, Shown::Call { .. })) {
-                let live = moving && index == last_run;
-                vec![steps(start, run, turn, entry, (moving, live), scope)]
+                let pace = match (moving, index == last_run) {
+                    (false, _) => Pace::Resting,
+                    (true, false) => Pace::Moving,
+                    (true, true) => Pace::Live,
+                };
+                vec![steps(start, run, turn, entry, pace, scope)]
             } else {
                 run.into_iter()
                     .enumerate()
@@ -114,14 +118,23 @@ fn part(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    Resting,
+    Moving,
+    Live,
+}
+
 fn steps(
     start: usize,
     run: Vec<Shown>,
     turn: &Turn,
     entry: usize,
-    (moving, live): (bool, bool),
+    pace: Pace,
     scope: &Scope,
 ) -> AnyElement {
+    let moving = pace != Pace::Resting;
+    let live = pace == Pace::Live;
     let open = turn.run_is_open(start, live);
     let count = run.len();
     let (title, detail) = run_summary(&run);
