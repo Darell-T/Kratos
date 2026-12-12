@@ -180,7 +180,7 @@ fn steps(
         .map(|(offset, step)| {
             let row = part(step, start + offset, turn, entry, moving, scope);
             motion::rise_in(
-                bead(row, (false, offset + 1 == count)),
+                branch(row, offset + 1 == count),
                 (SharedString::from(format!("step-{entry}-{start}")), offset),
                 offset,
             )
@@ -190,32 +190,51 @@ fn steps(
     div()
         .flex()
         .flex_col()
-        .child(bead(summary.into_any_element(), (true, !open)))
-        .when(open, |run| run.children(rows))
+        .child(summary)
+        .when(open, |run| {
+            run.child(
+                div()
+                    .ml(px(TREE_INSET))
+                    .pl(px(BRANCH_REACH))
+                    .pb(px(6.))
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            )
+        })
         .into_any_element()
 }
 
-fn bead_line() -> Rgba {
-    theme::rule()
-}
+const TREE_INSET: f32 = ICON_COLUMN / 2. - 0.5;
+const BRANCH_REACH: f32 = 22.;
+const ELBOW_TOP: f32 = 4.;
 
-const BEAD_REACH: f32 = (ROW_HEIGHT - ICON_SIDE) / 2. - 3.;
-
-fn bead(row: AnyElement, (first, last): (bool, bool)) -> Div {
-    let line = || {
-        div()
-            .absolute()
-            .left(px(ICON_COLUMN / 2. - 0.5))
-            .w(px(1.))
-            .bg(bead_line())
-    };
-    div()
-        .relative()
-        .when(!first, |bead| bead.child(line().top_0().h(px(BEAD_REACH))))
-        .when(!last, |bead| {
-            bead.child(line().top(px(ROW_HEIGHT - BEAD_REACH)).bottom_0())
-        })
-        .child(row)
+fn branch(row: AnyElement, last: bool) -> Div {
+    let line = theme::rule();
+    let stem = div()
+        .absolute()
+        .left(px(-BRANCH_REACH))
+        .top_0()
+        .w(px(1.))
+        .bg(line)
+        .map(|stem| {
+            if last {
+                stem.h(px(ELBOW_TOP))
+            } else {
+                stem.bottom_0()
+            }
+        });
+    let elbow = div()
+        .absolute()
+        .left(px(-BRANCH_REACH))
+        .top(px(ELBOW_TOP))
+        .w(px(BRANCH_REACH - 7.))
+        .h(px(ROW_HEIGHT / 2. - ELBOW_TOP))
+        .border_l_1()
+        .border_b_1()
+        .border_color(line)
+        .rounded_bl(px(7.));
+    div().relative().child(stem).child(elbow).child(row)
 }
 
 pub(crate) fn actions(
