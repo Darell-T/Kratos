@@ -105,10 +105,13 @@ fn worst_threads() -> Vec<Thread> {
         files: Vec::new(),
     };
     threads[3].entries[1] = threads::Entry::Agent(agent::Turn::finished(WORST_TURN));
-    for (at, steps) in [(0, ASKS_LONG), (2, ASKS_LINES), (4, WORKS), (5, WORKS)] {
+    for (at, steps) in [(0, ASKS_LONG), (2, ASKS_LINES)] {
         let mut turn = threads[at].turn(steps);
         while turn.advance() {}
         threads[at].entries[1] = threads::Entry::Agent(turn);
+    }
+    for at in [4, 5] {
+        threads[at].entries[1] = threads::Entry::Agent(threads[at].turn(WORKS));
     }
     threads[1].pinned = true;
     threads
@@ -136,4 +139,20 @@ pub(crate) fn teams() -> Vec<Team> {
         team("Infra", None, true),
         team("Docs", None, false),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_worst_case_set_keeps_two_threads_working_and_two_waiting() {
+        let threads = worst_threads();
+        let working = threads.iter().filter(|thread| thread.is_working()).count();
+        let waiting = threads
+            .iter()
+            .filter(|thread| thread.question().is_some())
+            .count();
+        assert_eq!((working, waiting), (2, 2));
+    }
 }
