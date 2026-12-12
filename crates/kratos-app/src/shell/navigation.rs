@@ -154,13 +154,7 @@ impl Shell {
                 self.thread_menu = (self.thread_menu != Some(id)).then_some(id);
             }
             SidebarAction::CloseMenu => self.thread_menu = None,
-            SidebarAction::Pin(id) => {
-                self.thread_menu = None;
-                if let Some(thread) = self.thread_mut(id) {
-                    thread.pinned ^= true;
-                }
-                self.remember_look(id, cx);
-            }
+            SidebarAction::Pin(id) => self.toggle_pin(id, cx),
             SidebarAction::Rename(id) => self.start_rename(id, window, cx),
             SidebarAction::Delete(id) => self.delete_thread(id, window, cx),
             SidebarAction::Answer(id, answer) => self.answer_waiting(id, answer, cx),
@@ -223,6 +217,14 @@ impl Shell {
             active.update(cx, |state, cx| state.focus(window, cx));
         }
         cx.notify();
+    }
+
+    fn toggle_pin(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        self.thread_menu = None;
+        if let Some(thread) = self.thread_mut(id) {
+            thread.pinned ^= true;
+        }
+        self.remember_look(id, cx);
     }
 
     fn remember_look(&mut self, id: ThreadId, cx: &mut Context<Self>) {

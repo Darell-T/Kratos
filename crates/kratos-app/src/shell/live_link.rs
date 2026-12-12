@@ -1,5 +1,5 @@
 use gpui::{AppContext as _, Context, SharedString};
-use kratos_api_client::Followed;
+use kratos_api_client::{ClientError, Followed};
 use kratos_protocol::{ApprovalDecision, ApprovalId};
 
 use super::{EngineState, Shell};
@@ -90,8 +90,11 @@ impl Shell {
     }
 
     pub(super) fn send_live(&mut self, id: ThreadId, cx: &mut Context<Self>) {
-        let (Some(engine), Some(thread)) = (self.engine.connected().cloned(), self.thread(id))
-        else {
+        let Some(engine) = self.engine.connected().cloned() else {
+            return;
+        };
+        let project = self.project.clone();
+        let Some(thread) = self.thread_mut(id) else {
             return;
         };
         let Some(text) = thread.entries.iter().rev().find_map(|entry| match entry {
@@ -103,16 +106,11 @@ impl Shell {
         let Some(order) = engine::order(thread) else {
             return;
         };
-        if let Some(thread) = self.thread_mut(id) {
-            thread.sent_to_engine();
-        }
-        let Some(thread) = self.thread(id) else {
-            return;
-        };
+        thread.sent_to_engine();
         let existing = thread.engine.clone();
         let title = thread.title.to_string();
         let folder = if thread.folder.as_os_str().is_empty() {
-            self.project.clone()
+            project
         } else {
             thread.folder.clone()
         };
@@ -129,27 +127,35 @@ impl Shell {
                 })
                 .await;
             shell
-                .update(cx, |shell, cx| {
-                    match sent {
-                        Ok(Some(started)) => {
-                            if let Some(thread) = shell.thread_mut(id) {
-                                thread.engine = Some(started.clone());
-                            }
-                            let followed = engine.follow(started);
-                            shell.follow_live(id, followed, cx);
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            if let Some(thread) = shell.thread_mut(id) {
-                                thread.send_failed(error.to_string().into());
-                            }
-                        }
-                    }
-                    cx.notify();
-                })
+                .update(cx, |shell, cx| shell.sent_live(id, &engine, sent, cx))
                 .ok();
         })
         .detach();
+    }
+
+    fn sent_live(
+        &mut self,
+        id: ThreadId,
+        engine: &Engine,
+        sent: Result<Option<kratos_protocol::ThreadId>, ClientError>,
+        cx: &mut Context<Self>,
+    ) {
+        match sent {
+            Ok(Some(started)) => {
+                if let Some(thread) = self.thread_mut(id) {
+                    thread.engine = Some(started.clone());
+                }
+                let followed = engine.follow(started);
+                self.follow_live(id, followed, cx);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                if let Some(thread) = self.thread_mut(id) {
+                    thread.send_failed(error.to_string().into());
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn follow_live(
