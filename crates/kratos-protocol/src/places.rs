@@ -50,6 +50,17 @@ pub enum Ownership {
     Borrowed,
 }
 
+impl Ownership {
+    pub const ALL: [Ownership; 2] = [Ownership::CreatedByKratos, Ownership::Borrowed];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Ownership::CreatedByKratos => "createdByKratos",
+            Ownership::Borrowed => "borrowed",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadDiff {

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 
-use kratos_protocol::{CommandResult, Permission, Provider, TurnChanges};
+use kratos_protocol::{CommandResult, EditActivity, Permission, Provider, TurnChanges};
 use kratos_teams::decisions::{Decision, allowed_decisions};
 use kratos_teams::diff::Diff;
 use kratos_teams::evidence::{Seen, Start, finish_check, rerun, start_check};
@@ -540,24 +540,19 @@ pub fn reported(reported: Reported) -> Ended {
 pub fn checked() -> TurnChanges {
     TurnChanges {
         files: vec!["src/a.rs".to_owned()],
-        edited_since_command: false,
-        ran_command: true,
+        activity: EditActivity::RanCommand,
     }
 }
 
 pub fn edited_after_check() -> TurnChanges {
     TurnChanges {
-        edited_since_command: true,
+        activity: EditActivity::EditedAfterCommand,
         ..checked()
     }
 }
 
 pub fn untouched() -> TurnChanges {
-    TurnChanges {
-        files: Vec::new(),
-        edited_since_command: false,
-        ran_command: false,
-    }
+    TurnChanges::default()
 }
 
 pub fn done() -> ImplementerDone {

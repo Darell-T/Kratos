@@ -397,11 +397,7 @@ mod tests {
         event(ThreadEventBody::TurnCompleted {
             turn_id: TurnId::new("turn".into()),
             outcome: TurnOutcome::Completed,
-            changes: TurnChanges {
-                files: Vec::new(),
-                edited_since_command: false,
-                ran_command: false,
-            },
+            changes: TurnChanges::default(),
             context: None,
         })
     }

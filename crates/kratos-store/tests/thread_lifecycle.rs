@@ -56,11 +56,7 @@ fn text(value: &str) -> Vec<MessageInput> {
 }
 
 fn no_changes() -> TurnChanges {
-    TurnChanges {
-        files: Vec::new(),
-        edited_since_command: false,
-        ran_command: false,
-    }
+    TurnChanges::default()
 }
 
 fn usage_limit(turn_id: &str) -> PauseReason {

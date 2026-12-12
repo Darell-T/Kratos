@@ -4,7 +4,6 @@
 crates/kratos-api-client/src/lib.rs::Client: the token and the acting thread are separate headers, and a request may send either, both, or neither
 crates/kratos-claude-client/src/connection.rs::Exit: the OS exit code and the reason Kratos ended the session are separate facts, and every pair happens
 crates/kratos-engine/src/config.rs::Config: each Option is a separate environment override
-crates/kratos-engine/src/providers/changes.rs::ChangesRecorder: a turn can run a command, edit after its last command, both, or neither
 crates/kratos-engine/src/providers/claude/ends.rs::TurnEnd: the context usage and the parsed report come from separate parts of the result, and either may be missing
 crates/kratos-engine/src/providers/claude/recovery.rs::Settling: the turn the log shows running and whether the process began a turn are separate observations
 crates/kratos-engine/src/providers/claude/recovery.rs::Unfinished: the running turn and the stored session id are separate store facts

@@ -4,7 +4,7 @@ use kratos_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::columns::{decision_name, from_stored_name, required_column, to_column};
+use crate::columns::{from_stored_name, required_column, to_column};
 use crate::{Store, StoreError, ThreadWrite};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,17 +14,9 @@ pub enum Settle<D> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoredApproval {
+pub struct StoredRequest<O> {
     pub thread_id: ThreadId,
-    pub approval: Approval,
-    pub outcome: ApprovalOutcome,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoredQuestion {
-    pub thread_id: ThreadId,
-    pub question: Question,
-    pub outcome: QuestionOutcome,
+    pub outcome: O,
 }
 
 impl ThreadWrite<'_> {
@@ -49,7 +41,7 @@ impl ThreadWrite<'_> {
         settle: Settle<ApprovalDecision>,
     ) -> Result<ApprovalOutcome, StoreError> {
         let (decision, closed_reason) = match &settle {
-            Settle::Decide(decision) => (Some(decision_name(*decision)), None),
+            Settle::Decide(decision) => (Some(decision.as_str()), None),
             Settle::Close(reason) => (None, Some(reason.as_str())),
         };
         let settled = self.transaction.execute(
@@ -151,11 +143,17 @@ impl ThreadWrite<'_> {
 }
 
 impl Store {
-    pub fn approval(&self, id: &ApprovalId) -> Result<Option<StoredApproval>, StoreError> {
+    pub fn approval(
+        &self,
+        id: &ApprovalId,
+    ) -> Result<Option<StoredRequest<ApprovalOutcome>>, StoreError> {
         stored_approval(&self.connection, id)
     }
 
-    pub fn question(&self, id: &QuestionId) -> Result<Option<StoredQuestion>, StoreError> {
+    pub fn question(
+        &self,
+        id: &QuestionId,
+    ) -> Result<Option<StoredRequest<QuestionOutcome>>, StoreError> {
         stored_question(&self.connection, id)
     }
 
@@ -190,10 +188,10 @@ impl Store {
 fn stored_approval(
     connection: &Connection,
     id: &ApprovalId,
-) -> Result<Option<StoredApproval>, StoreError> {
+) -> Result<Option<StoredRequest<ApprovalOutcome>>, StoreError> {
     let stored = connection
         .query_row(
-            "SELECT thread_id, approval, decision, closed_reason FROM approvals WHERE id = ?1",
+            "SELECT thread_id, decision, closed_reason FROM approvals WHERE id = ?1",
             [id.as_str()],
             approval_from_row,
         )
@@ -201,19 +199,24 @@ fn stored_approval(
     Ok(stored)
 }
 
-fn approval_from_row(row: &Row<'_>) -> rusqlite::Result<StoredApproval> {
-    let decision: Option<String> = row.get(2)?;
-    let closed_reason: Option<String> = row.get(3)?;
+fn approval_from_row(row: &Row<'_>) -> rusqlite::Result<StoredRequest<ApprovalOutcome>> {
+    let decision: Option<String> = row.get(1)?;
+    let closed_reason: Option<String> = row.get(2)?;
     let outcome = match (decision, closed_reason) {
         (Some(name), _) => ApprovalOutcome::Decided {
-            decision: from_stored_name(ApprovalDecision::ALL, decision_name, &name, 2, "decision")?,
+            decision: from_stored_name(
+                ApprovalDecision::ALL,
+                ApprovalDecision::as_str,
+                &name,
+                1,
+                "decision",
+            )?,
         },
         (None, Some(reason)) => ApprovalOutcome::Closed { reason },
         (None, None) => ApprovalOutcome::Waiting,
     };
-    Ok(StoredApproval {
+    Ok(StoredRequest {
         thread_id: ThreadId::new(row.get(0)?),
-        approval: required_column(row, 1)?,
         outcome,
     })
 }
@@ -221,22 +224,21 @@ fn approval_from_row(row: &Row<'_>) -> rusqlite::Result<StoredApproval> {
 fn stored_question(
     connection: &Connection,
     id: &QuestionId,
-) -> Result<Option<StoredQuestion>, StoreError> {
+) -> Result<Option<StoredRequest<QuestionOutcome>>, StoreError> {
     let stored = connection
         .query_row(
-            "SELECT thread_id, question, answered, closed_reason FROM questions WHERE id = ?1",
+            "SELECT thread_id, answered, closed_reason FROM questions WHERE id = ?1",
             [id.as_str()],
             |row| {
-                let answered: bool = row.get(2)?;
-                let closed_reason: Option<String> = row.get(3)?;
+                let answered: bool = row.get(1)?;
+                let closed_reason: Option<String> = row.get(2)?;
                 let outcome = match (answered, closed_reason) {
                     (true, _) => QuestionOutcome::Answered,
                     (false, Some(reason)) => QuestionOutcome::Closed { reason },
                     (false, None) => QuestionOutcome::Waiting,
                 };
-                Ok(StoredQuestion {
+                Ok(StoredRequest {
                     thread_id: ThreadId::new(row.get(0)?),
-                    question: required_column(row, 1)?,
                     outcome,
                 })
             },

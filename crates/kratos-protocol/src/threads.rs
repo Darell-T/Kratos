@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 
@@ -42,10 +40,6 @@ impl Provider {
     }
 }
 
-const _: () = match Provider::Codex {
-    Provider::Codex | Provider::Claude => {}
-};
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateThread {
@@ -79,11 +73,15 @@ impl Permission {
         Permission::ApproveForMe,
         Permission::FullAccess,
     ];
-}
 
-const _: () = match Permission::AskMe {
-    Permission::AskMe | Permission::ApproveForMe | Permission::FullAccess => {}
-};
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Permission::AskMe => "askMe",
+            Permission::ApproveForMe => "approveForMe",
+            Permission::FullAccess => "fullAccess",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -202,21 +200,6 @@ impl AccessLimit {
             plan_mode: self.plan_mode || other.plan_mode,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ThreadSandbox {
-    pub extra_writable_roots: Vec<String>,
-    pub outside_writes: OutsideWrites,
-    pub env: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum OutsideWrites {
-    Ask,
-    Deny,
 }
 
 fn trimmed_workspace_id<'de, D: Deserializer<'de>>(

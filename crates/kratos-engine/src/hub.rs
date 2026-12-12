@@ -357,11 +357,7 @@ mod tests {
             ThreadEventBody::TurnCompleted {
                 turn_id: TurnId::new("finished".into()),
                 outcome: kratos_protocol::TurnOutcome::Completed,
-                changes: kratos_protocol::TurnChanges {
-                    files: vec![],
-                    edited_since_command: false,
-                    ran_command: false,
-                },
+                changes: kratos_protocol::TurnChanges::default(),
                 context: None,
             },
         ));

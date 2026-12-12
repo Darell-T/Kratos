@@ -104,14 +104,16 @@ impl ApprovalDecision {
         ApprovalDecision::Decline,
         ApprovalDecision::Cancel,
     ];
-}
 
-const _: () = match ApprovalDecision::Accept {
-    ApprovalDecision::Accept
-    | ApprovalDecision::AcceptForSession
-    | ApprovalDecision::Decline
-    | ApprovalDecision::Cancel => {}
-};
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApprovalDecision::Accept => "accept",
+            ApprovalDecision::AcceptForSession => "acceptForSession",
+            ApprovalDecision::Decline => "decline",
+            ApprovalDecision::Cancel => "cancel",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

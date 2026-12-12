@@ -1,4 +1,4 @@
-use kratos_protocol::TurnChanges;
+use kratos_protocol::{EditActivity, TurnChanges};
 
 use crate::facts::{
     ContinuationId, Declined, Ended, FactSeq, HandoffOutcome, MessageId, StepId, UnixMillis,
@@ -351,9 +351,9 @@ impl TaskView {
 }
 
 fn fold_dirty(dirty: bool, changes: &TurnChanges) -> bool {
-    if changes.ran_command {
-        changes.edited_since_command
-    } else {
-        dirty || changes.edited_since_command
+    match changes.activity {
+        EditActivity::None => dirty,
+        EditActivity::RanCommand => false,
+        EditActivity::EditedOnly | EditActivity::EditedAfterCommand => true,
     }
 }

@@ -5,7 +5,7 @@ use kratos_protocol::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::columns::{
-    from_column, optional_timestamp_column, provider_name, required_column, to_column, unreadable,
+    from_column, optional_timestamp_column, required_column, to_column, unreadable,
 };
 use crate::{ActiveThreadState, Enqueued, QueuePlace, Store, StoreError, ThreadWrite};
 
@@ -230,9 +230,13 @@ impl Store {
             "SELECT id, paused FROM threads
              WHERE provider = ?1 AND paused IS NOT NULL AND running_turn IS NULL
                AND archived_at IS NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM continuations
+                 WHERE thread_id = threads.id AND turn_id = json_extract(threads.paused, '$.turnId')
+               )
              ORDER BY rowid",
         )?;
-        let rows = statement.query_map([provider_name(provider)], |row| {
+        let rows = statement.query_map([provider.as_str()], |row| {
             let pause: Option<PauseReason> = from_column(row, 1)?;
             Ok(match pause {
                 Some(PauseReason::UsageLimit { turn_id, .. }) => {
@@ -241,15 +245,11 @@ impl Store {
                 _ => None,
             })
         })?;
-        let mut stops = Vec::new();
-        for row in rows {
-            if let Some((thread_id, turn_id)) = row?
-                && !has_continuation(&self.connection, &thread_id, &turn_id)?
-            {
-                stops.push((thread_id, turn_id));
-            }
-        }
-        Ok(stops)
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect())
     }
 
     pub fn continuation(
@@ -317,11 +317,6 @@ fn open_continuation(
 }
 
 fn continuation_from_row(row: &Row<'_>) -> rusqlite::Result<(ThreadId, Continuation)> {
-    let state: String = row.get(5)?;
-    let detail: Option<String> = row.get(6)?;
-    let message_id: Option<String> = row.get(7)?;
-    let state = state_from_columns(&state, detail, message_id)
-        .ok_or_else(|| unreadable(5, format!("continuation state {state} without its details")))?;
     Ok((
         ThreadId::new(row.get(0)?),
         Continuation {
@@ -329,9 +324,21 @@ fn continuation_from_row(row: &Row<'_>) -> rusqlite::Result<(ThreadId, Continuat
             turn_id: TurnId::new(row.get(2)?),
             waits_on: required_column(row, 3)?,
             resets_at: optional_timestamp_column(row, 4, "resets_at")?,
-            state,
+            state: state_from_row(row, 5)?,
         },
     ))
+}
+
+fn state_from_row(row: &Row<'_>, first: usize) -> rusqlite::Result<ContinuationState> {
+    let state: String = row.get(first)?;
+    let detail: Option<String> = row.get(first + 1)?;
+    let message_id: Option<String> = row.get(first + 2)?;
+    state_from_columns(&state, detail, message_id).ok_or_else(|| {
+        unreadable(
+            first,
+            format!("continuation state {state} without its details"),
+        )
+    })
 }
 
 fn is_open(state: &ContinuationState) -> bool {

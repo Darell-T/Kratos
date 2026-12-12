@@ -231,7 +231,7 @@ async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_la
         unreachable!()
     };
     assert_eq!(changes.files, ["a.ts", "b.ts"]);
-    assert!(changes.edited_since_command && changes.ran_command);
+    assert!(changes.edited_since_command() && changes.ran_command());
     harness.send(B, B).await;
     harness.wait_written(&launch, &[A, B]).await;
     harness.accept(&launch, B).await;
@@ -270,7 +270,7 @@ async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_la
         unreachable!()
     };
     assert_eq!(changes.files, ["n.ipynb", "m.ts"]);
-    assert!(!changes.edited_since_command);
+    assert!(!changes.edited_since_command());
     harness.send(C, C).await;
     harness.wait_written(&launch, &[A, B, C]).await;
     harness.accept(&launch, C).await;
@@ -291,7 +291,7 @@ async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_la
         unreachable!()
     };
     assert!(changes.files.is_empty());
-    assert!(!changes.edited_since_command && !changes.ran_command);
+    assert!(!changes.edited_since_command() && !changes.ran_command());
     harness.send(D, D).await;
     harness.wait_written(&launch, &[A, B, C, D]).await;
     harness.accept(&launch, D).await;
@@ -312,7 +312,7 @@ async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_la
         unreachable!()
     };
     assert_eq!(changes.files, ["e.ts"]);
-    assert!(changes.edited_since_command && !changes.ran_command);
+    assert!(changes.edited_since_command() && !changes.ran_command());
     harness.send(E, E).await;
     harness.wait_written(&launch, &[A, B, C, D, E]).await;
     harness.accept(&launch, E).await;
@@ -339,7 +339,7 @@ async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_la
         kratos_protocol::TurnOutcome::Failed { .. }
     ));
     assert_eq!(changes.files, ["f.ts"]);
-    assert!(changes.edited_since_command);
+    assert!(changes.edited_since_command());
     harness
         .provider
         .resume(harness.thread_id.clone())
@@ -367,7 +367,7 @@ async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_la
         unreachable!()
     };
     assert!(changes.files.is_empty());
-    assert!(!changes.edited_since_command && !changes.ran_command);
+    assert!(!changes.edited_since_command() && !changes.ran_command());
 }
 
 #[tokio::test]

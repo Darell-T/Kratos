@@ -413,8 +413,8 @@ mod tests {
             Place::Worktree(Worktree {
                 id: WorktreeId::new("wt-1".to_owned()),
                 path: "   ".to_owned(),
-                branch: None,
-                base: None,
+                branch: Some("kratos/wt-1".to_owned()),
+                base: Some("deadbeef".to_owned()),
                 ownership: Ownership::CreatedByKratos,
             }),
             Permission::AskMe,

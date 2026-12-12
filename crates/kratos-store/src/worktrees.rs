@@ -4,7 +4,7 @@ use kratos_protocol::{Ownership, Place, Worktree, WorktreeId};
 use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
-use crate::columns::{from_stored_name, timestamp_now};
+use crate::columns::{enum_column, from_stored_name, timestamp_now};
 use crate::{Store, StoreError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,40 +163,36 @@ impl Store {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let found: Option<(WorktreeState, String, WorktreeClaim)> = transaction
+        let started: Option<(String, WorktreeClaim)> = transaction
             .query_row(
-                "SELECT state, repository,
-                        EXISTS (SELECT 1 FROM threads WHERE worktree_id = ?1)
-                 FROM worktrees
-                 WHERE id = ?1 AND ownership = 'createdByKratos'",
-                [id.as_str()],
-                |row| {
-                    Ok((
-                        WorktreeState::from_column(row, 0)?,
-                        row.get(1)?,
-                        WorktreeClaim::from_column(row, 2)?,
-                    ))
-                },
+                "UPDATE worktrees SET state = ?2
+                 WHERE id = ?1 AND ownership = 'createdByKratos' AND state != ?3
+                   AND NOT EXISTS (SELECT 1 FROM threads
+                                   WHERE worktree_id = ?1 AND archived_at IS NULL)
+                 RETURNING repository, EXISTS (SELECT 1 FROM threads WHERE worktree_id = ?1)",
+                params![
+                    id.as_str(),
+                    WorktreeState::Removing.as_sql_str(),
+                    WorktreeState::Removed.as_sql_str()
+                ],
+                |row| Ok((row.get(0)?, WorktreeClaim::from_column(row, 1)?)),
             )
             .optional()?;
-        let Some((state, repository, claim)) = found else {
-            return Err(StoreError::UnknownWorktree(id.clone()));
-        };
-        if state == WorktreeState::Removed {
-            return Ok(Removal::Done);
+        if let Some((repository, claim)) = started {
+            transaction.commit()?;
+            return Ok(Removal::Started { repository, claim });
         }
-        let started = transaction.execute(
-            "UPDATE worktrees SET state = ?2
-             WHERE id = ?1
-               AND NOT EXISTS (SELECT 1 FROM threads
-                               WHERE worktree_id = ?1 AND archived_at IS NULL)",
-            params![id.as_str(), WorktreeState::Removing.as_sql_str()],
-        )?;
-        transaction.commit()?;
-        if started == 0 {
-            Ok(Removal::InUse)
-        } else {
-            Ok(Removal::Started { repository, claim })
+        let state = transaction
+            .query_row(
+                "SELECT state FROM worktrees WHERE id = ?1 AND ownership = 'createdByKratos'",
+                [id.as_str()],
+                |row| WorktreeState::from_column(row, 0),
+            )
+            .optional()?;
+        match state {
+            Some(WorktreeState::Removed) => Ok(Removal::Done),
+            Some(_) => Ok(Removal::InUse),
+            None => Err(StoreError::UnknownWorktree(id.clone())),
         }
     }
 
@@ -366,25 +362,17 @@ pub(crate) fn place_from_row(row: &Row<'_>, first: usize) -> rusqlite::Result<Pl
     let Some(id) = row.get::<_, Option<String>>(first)? else {
         return Ok(Place::ProjectFolder);
     };
-    let ownership: String = row.get(first + 3)?;
     Ok(Place::Worktree(Worktree {
         id: WorktreeId::new(id),
         path: row.get(first + 1)?,
         branch: row.get(first + 2)?,
-        ownership: from_stored_name(
-            [Ownership::CreatedByKratos, Ownership::Borrowed],
-            ownership_name,
-            &ownership,
+        ownership: enum_column(
+            row,
             first + 3,
+            Ownership::ALL,
+            Ownership::as_str,
             "ownership",
         )?,
         base: row.get(first + 4)?,
     }))
-}
-
-fn ownership_name(ownership: Ownership) -> &'static str {
-    match ownership {
-        Ownership::CreatedByKratos => "createdByKratos",
-        Ownership::Borrowed => "borrowed",
-    }
 }

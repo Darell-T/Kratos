@@ -1,14 +1,9 @@
-use kratos_protocol::{AgentItem, FileChangeKind, ItemStatus, TurnChanges};
+use kratos_protocol::{AgentItem, EditActivity, FileChangeKind, ItemStatus, TurnChanges};
 
 #[derive(Debug, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "a turn can run a command, edit after its last command, both, or neither"
-)]
 pub(crate) struct ChangesRecorder {
     files: Vec<String>,
-    edited_since_command: bool,
-    ran_command: bool,
+    activity: EditActivity,
 }
 
 impl ChangesRecorder {
@@ -33,8 +28,7 @@ impl ChangesRecorder {
                 status: ItemStatus::Completed | ItemStatus::Failed,
                 ..
             } => {
-                self.ran_command = true;
-                self.edited_since_command = false;
+                self.activity = EditActivity::RanCommand;
             }
             _ => {}
         }
@@ -44,14 +38,18 @@ impl ChangesRecorder {
         if !self.files.iter().any(|file| file == path) {
             self.files.push(path.to_owned());
         }
-        self.edited_since_command = true;
+        self.activity = match self.activity {
+            EditActivity::None | EditActivity::EditedOnly => EditActivity::EditedOnly,
+            EditActivity::RanCommand | EditActivity::EditedAfterCommand => {
+                EditActivity::EditedAfterCommand
+            }
+        };
     }
 
     pub(super) fn finish(self) -> TurnChanges {
         TurnChanges {
             files: self.files,
-            edited_since_command: self.edited_since_command,
-            ran_command: self.ran_command,
+            activity: self.activity,
         }
     }
 }
@@ -92,7 +90,7 @@ mod tests {
 
         let finished = changes.finish();
         assert_eq!(finished.files, ["a.rs", "b.rs"]);
-        assert!(!finished.edited_since_command);
-        assert!(finished.ran_command);
+        assert!(!finished.edited_since_command());
+        assert!(finished.ran_command());
     }
 }

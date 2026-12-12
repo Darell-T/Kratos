@@ -337,11 +337,7 @@ mod tests {
         let after = event(ThreadEventBody::TurnCompleted {
             turn_id: turn(),
             outcome: TurnOutcome::Completed,
-            changes: kratos_protocol::TurnChanges {
-                files: Vec::new(),
-                edited_since_command: false,
-                ran_command: false,
-            },
+            changes: kratos_protocol::TurnChanges::default(),
             context: Some(usage(150_000, Some(200_000))),
         });
         let no_window = Followed::Live(LiveUpdate::Context {
@@ -437,11 +433,7 @@ mod tests {
         live.apply(event(ThreadEventBody::TurnCompleted {
             turn_id: turn(),
             outcome: TurnOutcome::Completed,
-            changes: kratos_protocol::TurnChanges {
-                files: Vec::new(),
-                edited_since_command: false,
-                ran_command: false,
-            },
+            changes: kratos_protocol::TurnChanges::default(),
             context: None,
         }));
         assert_eq!(live.end, Some(End::Done));

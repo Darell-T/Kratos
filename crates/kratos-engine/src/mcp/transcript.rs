@@ -132,11 +132,7 @@ mod tests {
         let ended = |outcome| ThreadEventBody::TurnCompleted {
             turn_id: TurnId::new("turn".to_owned()),
             outcome,
-            changes: TurnChanges {
-                files: Vec::new(),
-                edited_since_command: false,
-                ran_command: false,
-            },
+            changes: TurnChanges::default(),
             context: None,
         };
         assert_eq!(

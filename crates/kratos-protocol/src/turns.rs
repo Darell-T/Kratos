@@ -17,16 +17,73 @@ pub enum TurnOutcome {
     Failed { error: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EditActivity {
+    #[default]
+    None,
+    EditedOnly,
+    RanCommand,
+    EditedAfterCommand,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "TurnChangesWire", into = "TurnChangesWire")]
+pub struct TurnChanges {
+    pub files: Vec<String>,
+    pub activity: EditActivity,
+}
+
+impl TurnChanges {
+    pub fn ran_command(&self) -> bool {
+        matches!(
+            self.activity,
+            EditActivity::RanCommand | EditActivity::EditedAfterCommand
+        )
+    }
+
+    pub fn edited_since_command(&self) -> bool {
+        matches!(
+            self.activity,
+            EditActivity::EditedOnly | EditActivity::EditedAfterCommand
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "a turn can run a command, edit after its last command, both, or neither"
+    reason = "wire JSON format keeps separate editedSinceCommand and ranCommand flags"
 )]
-pub struct TurnChanges {
-    pub files: Vec<String>,
-    pub edited_since_command: bool,
-    pub ran_command: bool,
+struct TurnChangesWire {
+    files: Vec<String>,
+    edited_since_command: bool,
+    ran_command: bool,
+}
+
+impl From<TurnChangesWire> for TurnChanges {
+    fn from(wire: TurnChangesWire) -> TurnChanges {
+        let activity = match (wire.ran_command, wire.edited_since_command) {
+            (false, false) => EditActivity::None,
+            (false, true) => EditActivity::EditedOnly,
+            (true, false) => EditActivity::RanCommand,
+            (true, true) => EditActivity::EditedAfterCommand,
+        };
+        TurnChanges {
+            files: wire.files,
+            activity,
+        }
+    }
+}
+
+impl From<TurnChanges> for TurnChangesWire {
+    fn from(changes: TurnChanges) -> TurnChangesWire {
+        TurnChangesWire {
+            edited_since_command: changes.edited_since_command(),
+            ran_command: changes.ran_command(),
+            files: changes.files,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

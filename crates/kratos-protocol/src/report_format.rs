@@ -14,7 +14,7 @@ impl ReportFormat {
         Ok(format)
     }
 
-    pub fn validate(&self) -> Result<(), ReportFormatError> {
+    pub(crate) fn validate(&self) -> Result<(), ReportFormatError> {
         if self.0.get("type").and_then(Value::as_str) != Some("object") {
             return Err(ReportFormatError::at(
                 "",
