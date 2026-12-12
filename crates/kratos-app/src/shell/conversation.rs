@@ -54,6 +54,7 @@ impl Shell {
                 thread.plan = self.plan;
                 let environment = self.environment.read(cx);
                 thread.project = ui::file_name(&environment.folder);
+                thread.folder = environment.folder.clone();
                 thread.worktree = environment.worktree;
                 let runner = self.runner(&thread);
                 let should_send = append_message(&mut thread, text, files, runner);

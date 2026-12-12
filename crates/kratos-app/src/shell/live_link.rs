@@ -101,7 +101,11 @@ impl Shell {
         };
         let existing = thread.engine.clone();
         let title = thread.title.to_string();
-        let folder = self.project.clone();
+        let folder = if thread.folder.as_os_str().is_empty() {
+            self.project.clone()
+        } else {
+            thread.folder.clone()
+        };
         cx.spawn(async move |shell, cx| {
             let sent = cx
                 .background_spawn({

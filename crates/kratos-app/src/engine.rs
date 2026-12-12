@@ -10,9 +10,9 @@ use std::{
 use kratos_api_client::{Client, ClientError, Followed};
 use kratos_protocol::{
     ApprovalDecision, ApprovalId, CreateThread, CreateWorkspace, DEFAULT_PORT, DecideApproval,
-    HOME_VAR, MessageInput, Permission, Place, Provider as EngineProvider, RequiredText,
-    SendMessage, Seq, Thread as EngineThread, ThreadDetails, ThreadId, ThreadSettings, Workspace,
-    engine_home, routes,
+    HOME_VAR, MessageInput, Permission, Place, PlaceRequest, Provider as EngineProvider,
+    RequiredText, SendMessage, Seq, Thread as EngineThread, ThreadDetails, ThreadId,
+    ThreadSettings, Workspace, engine_home, routes,
 };
 
 use crate::{
@@ -32,12 +32,14 @@ pub(crate) struct Engine {
 
 pub(crate) struct Saved {
     pub(crate) project: String,
+    pub(crate) folder: String,
     pub(crate) details: ThreadDetails,
 }
 
 pub(crate) struct Order {
     pub(crate) provider: EngineProvider,
     pub(crate) settings: ThreadSettings,
+    pub(crate) place: PlaceRequest,
 }
 
 impl Engine {
@@ -98,6 +100,7 @@ impl Engine {
                 if details.archived_at.is_none() {
                     saved.push(Saved {
                         project: workspace.name.clone(),
+                        folder: workspace.path.clone(),
                         details,
                     });
                 }
@@ -120,7 +123,7 @@ impl Engine {
             title: required(title, "New thread"),
             provider: order.provider,
             settings: Some(order.settings),
-            place: None,
+            place: Some(order.place),
         })?;
         self.send(&thread.id, text)?;
         Ok(thread.id)
@@ -210,6 +213,11 @@ pub(crate) fn order(thread: &Thread) -> Option<Order> {
             plan_mode: thread.plan,
             ..ThreadSettings::default()
         },
+        place: if thread.worktree {
+            PlaceRequest::NewWorktree
+        } else {
+            PlaceRequest::ProjectFolder
+        },
     })
 }
 
@@ -223,7 +231,11 @@ fn engine_program() -> PathBuf {
 }
 
 pub(crate) fn saved_thread(id: threads::ThreadId, saved: Saved) -> Thread {
-    let Saved { project, details } = saved;
+    let Saved {
+        project,
+        folder,
+        details,
+    } = saved;
     let subscription = match details.thread.provider {
         EngineProvider::Claude => Provider::Claude,
         EngineProvider::Codex => Provider::OpenAi,
@@ -245,6 +257,7 @@ pub(crate) fn saved_thread(id: threads::ThreadId, saved: Saved) -> Thread {
     thread.project = project.into();
     thread.worktree = matches!(details.place, Place::Worktree(_));
     thread.when = "earlier";
+    thread.folder = folder.into();
     thread.engine = Some(details.thread.id);
     thread
 }

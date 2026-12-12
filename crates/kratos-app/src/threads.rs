@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use gpui::SharedString;
 use kratos_api_client::Followed;
 use kratos_protocol::{MessageInput, ThreadEventBody, TurnOrigin};
@@ -29,6 +31,7 @@ pub(crate) struct Thread {
     pub(crate) effort: Effort,
     pub(crate) access: Access,
     pub(crate) project: SharedString,
+    pub(crate) folder: PathBuf,
     pub(crate) worktree: bool,
     pub(crate) context: Option<f32>,
     pub(crate) plan: bool,
@@ -57,6 +60,7 @@ impl Thread {
             effort: Effort::default(),
             access: Access::default(),
             project: SharedString::default(),
+            folder: PathBuf::new(),
             worktree: false,
             context: None,
             plan: false,
