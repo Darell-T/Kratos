@@ -392,9 +392,10 @@ fn thread_and_provider_events_keep_their_stored_shape() {
                 plan_mode: false,
                 context_limit_tokens: ContextLimit::new(200_000),
                 report_format: None,
+                effort: Some(kratos_protocol::Effort::Xhigh),
             },
         },
-        r#"{"kind":"settings.changed","settings":{"model":"gpt-5.4-mini","permission":"approveForMe","planMode":false,"contextLimitTokens":200000}}"#,
+        r#"{"kind":"settings.changed","settings":{"model":"gpt-5.4-mini","permission":"approveForMe","planMode":false,"contextLimitTokens":200000,"effort":"xhigh"}}"#,
     );
     assert_wire(
         ThreadEventBody::ProviderError {

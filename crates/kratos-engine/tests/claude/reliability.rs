@@ -246,6 +246,7 @@ async fn relaunches_an_idle_session_when_its_settings_change_and_never_launches_
         plan_mode,
         context_limit_tokens: None,
         report_format: None,
+        effort: None,
     };
 
     harness

@@ -47,6 +47,30 @@ async fn every_turn_runs_untrusted_with_the_permission_s_own_profile() {
 }
 
 #[tokio::test]
+async fn the_thread_s_effort_rides_on_every_turn_and_none_leaves_the_model_default() {
+    let mut harness = Harness::start(Options {
+        settings: ThreadSettings {
+            effort: Some(kratos_protocol::Effort::Xhigh),
+            ..ThreadSettings::default()
+        },
+        ..Options::default()
+    })
+    .await;
+    harness.send("a", "first").await;
+    let start = &harness.held("turn/start", 1).await[0]["params"];
+    assert_eq!(start["effort"], "xhigh");
+    assert_eq!(
+        start["collaborationMode"]["settings"]["reasoning_effort"],
+        "xhigh"
+    );
+
+    let mut plain = Harness::start(Options::default()).await;
+    plain.send("a", "first").await;
+    let start = &plain.held("turn/start", 1).await[0]["params"];
+    assert!(start["effort"].is_null(), "{start}");
+}
+
+#[tokio::test]
 async fn plan_mode_runs_the_read_only_profile_whatever_the_permission() {
     let mut harness = Harness::start(settings(Permission::FullAccess, true)).await;
 

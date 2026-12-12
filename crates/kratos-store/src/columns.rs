@@ -119,5 +119,9 @@ mod tests {
         reads_back(Provider::ALL, provider_name);
         reads_back(Permission::ALL, permission_name);
         reads_back(ApprovalDecision::ALL, decision_name);
+        reads_back(
+            kratos_protocol::Effort::ALL,
+            kratos_protocol::Effort::as_str,
+        );
     }
 }

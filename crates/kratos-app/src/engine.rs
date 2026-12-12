@@ -10,13 +10,15 @@ use std::{
 use kratos_api_client::{Client, ClientError, Followed};
 use kratos_protocol::{
     ApprovalDecision, ApprovalId, ArchiveThread, CreateThread, CreateWorkspace, DEFAULT_PORT,
-    DecideApproval, HOME_VAR, MessageInput, Permission, Place, PlaceRequest,
-    Provider as EngineProvider, RequiredText, SendMessage, Seq, Thread as EngineThread,
-    ThreadDetails, ThreadId, ThreadSettings, Workspace, engine_home, routes,
+    DecideApproval, Effort as EngineEffort, HOME_VAR, MessageInput, Permission, Place,
+    PlaceRequest, Provider as EngineProvider, RequiredText, SendMessage, Seq,
+    Thread as EngineThread, ThreadDetails, ThreadId, ThreadSettings, Workspace, engine_home,
+    routes,
 };
 
 use crate::{
     access::Access,
+    effort::Effort,
     provider::Provider,
     threads::{self, Thread},
 };
@@ -142,6 +144,21 @@ impl Engine {
             .map(drop)
     }
 
+    pub(crate) fn keep_settings(
+        &self,
+        thread: &ThreadId,
+        settings: &ThreadSettings,
+    ) -> Result<(), ClientError> {
+        let details: ThreadDetails = self.client.get(&routes::thread(thread))?.parse()?;
+        if details.settings == *settings {
+            return Ok(());
+        }
+        self.client
+            .put(&routes::thread_settings(thread), settings)?
+            .parse::<serde_json::Value>()
+            .map(drop)
+    }
+
     pub(crate) fn stop(&self, thread: &ThreadId) -> Result<(), ClientError> {
         self.client
             .post(&routes::thread_stop(thread), &serde_json::json!({}))
@@ -218,6 +235,13 @@ pub(crate) fn order(thread: &Thread) -> Option<Order> {
             model,
             permission,
             plan_mode: thread.plan,
+            effort: Some(match thread.effort {
+                Effort::Low => EngineEffort::Low,
+                Effort::Medium => EngineEffort::Medium,
+                Effort::High => EngineEffort::High,
+                Effort::ExtraHigh => EngineEffort::Xhigh,
+                Effort::Max | Effort::Ultrathink | Effort::Ultracode => EngineEffort::Max,
+            }),
             ..ThreadSettings::default()
         },
         place: if thread.worktree {
@@ -260,6 +284,13 @@ pub(crate) fn saved_thread(id: threads::ThreadId, saved: Saved) -> Thread {
         Permission::FullAccess => Access::Full,
     };
     thread.plan = details.settings.plan_mode;
+    thread.effort = match details.settings.effort {
+        Some(EngineEffort::Low) => Effort::Low,
+        Some(EngineEffort::Medium) => Effort::Medium,
+        Some(EngineEffort::High) | None => Effort::High,
+        Some(EngineEffort::Xhigh) => Effort::ExtraHigh,
+        Some(EngineEffort::Max) => Effort::Max,
+    };
     thread.project = project.into();
     thread.worktree = matches!(details.place, Place::Worktree(_));
     thread.when = "earlier";

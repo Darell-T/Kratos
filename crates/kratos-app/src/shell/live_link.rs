@@ -120,7 +120,10 @@ impl Shell {
                     let engine = engine.clone();
                     async move {
                         match existing {
-                            Some(thread) => engine.send(&thread, &text).map(|()| None),
+                            Some(thread) => engine
+                                .keep_settings(&thread, &order.settings)
+                                .and_then(|()| engine.send(&thread, &text))
+                                .map(|()| None),
                             None => engine.start(&folder, &title, order, &text).map(Some),
                         }
                     }
