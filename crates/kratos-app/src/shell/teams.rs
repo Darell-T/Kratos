@@ -55,28 +55,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match action {
-            TeamAction::Close => return self.close_team(window, cx),
-            TeamAction::Save => return self.save_team(window, cx),
-            TeamAction::ChoosePicture => return self.choose_team_picture(cx),
-            _ => {}
-        }
-        let Some(dialog) = self.team_dialog.as_mut() else {
-            return;
-        };
-        let team = &mut dialog.draft;
-        match action {
-            TeamAction::ClearPicture => team.picture = None,
-            TeamAction::AddOrchestrator => team.add_orchestrator(),
-            TeamAction::RemoveOrchestrator => team.orchestrator = None,
-            TeamAction::OpenMenu(seat) => dialog.menu = Some(seat),
-            TeamAction::CloseMenu => dialog.menu = None,
-            TeamAction::Pick(seat, model) => {
-                team.set_model(seat, model);
-                dialog.menu = None;
+            TeamAction::Close => self.close_team(window, cx),
+            TeamAction::Save => self.save_team(window, cx),
+            TeamAction::ChoosePicture => self.choose_team_picture(cx),
+            TeamAction::Edit(edit) => {
+                if let Some(dialog) = self.team_dialog.as_mut() {
+                    dialog.apply(edit);
+                    cx.notify();
+                }
             }
-            TeamAction::Close | TeamAction::Save | TeamAction::ChoosePicture => {}
         }
-        cx.notify();
     }
 
     fn save_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {

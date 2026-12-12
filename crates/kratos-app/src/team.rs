@@ -154,6 +154,11 @@ pub(crate) enum TeamAction {
     Close,
     Save,
     ChoosePicture,
+    Edit(Edit),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Edit {
     ClearPicture,
     AddOrchestrator,
     RemoveOrchestrator,
@@ -169,6 +174,22 @@ pub(crate) struct TeamDialog {
     pub(crate) draft: Team,
     pub(crate) editing: Option<usize>,
     pub(crate) menu: Option<Seat>,
+}
+
+impl TeamDialog {
+    pub(crate) fn apply(&mut self, edit: Edit) {
+        match edit {
+            Edit::ClearPicture => self.draft.picture = None,
+            Edit::AddOrchestrator => self.draft.add_orchestrator(),
+            Edit::RemoveOrchestrator => self.draft.orchestrator = None,
+            Edit::OpenMenu(seat) => self.menu = Some(seat),
+            Edit::CloseMenu => self.menu = None,
+            Edit::Pick(seat, model) => {
+                self.draft.set_model(seat, model);
+                self.menu = None;
+            }
+        }
+    }
 }
 
 pub(crate) struct Place {
@@ -345,7 +366,9 @@ fn picture(team: &Team, on: &OnTeamAction) -> AnyElement {
                     .border_color(theme::glass_rim())
                     .invisible()
                     .group_hover("team-picture", |style| style.visible())
-                    .on_click(move |_, window, cx| clear(TeamAction::ClearPicture, window, cx))
+                    .on_click(move |_, window, cx| {
+                        clear(TeamAction::Edit(Edit::ClearPicture), window, cx)
+                    })
                     .child(Icon::X.render(10., theme::text_soft())),
             )
         })
@@ -493,7 +516,7 @@ fn add_row(on: &OnTeamAction) -> AnyElement {
     row("team-add-orchestrator", true)
         .cursor_pointer()
         .hover(|style| style.bg(theme::ink(0.025)))
-        .on_click(move |_, window, cx| add(TeamAction::AddOrchestrator, window, cx))
+        .on_click(move |_, window, cx| add(TeamAction::Edit(Edit::AddOrchestrator), window, cx))
         .child(
             tile(false)
                 .bg(gpui::transparent_black())
@@ -539,7 +562,7 @@ fn member_row(
                     .invisible()
                     .group_hover("team-seat", |style| style.visible())
                     .on_click(move |_, window, cx| {
-                        remove(TeamAction::RemoveOrchestrator, window, cx)
+                        remove(TeamAction::Edit(Edit::RemoveOrchestrator), window, cx)
                     })
                     .child(Icon::X.render(12., theme::text_faint())),
             )
@@ -583,7 +606,7 @@ fn model_control(dialog: &TeamDialog, seat: Seat, model: Model, on: &OnTeamActio
                 .when(open, |control| control.bg(theme::ink(0.08)))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     if !open {
-                        toggle(TeamAction::OpenMenu(seat), window, cx);
+                        toggle(TeamAction::Edit(Edit::OpenMenu(seat)), window, cx);
                     }
                 })
                 .child(model.maker.mark().render(13., model.maker.tint()))
@@ -610,7 +633,9 @@ fn model_menu(seat: Seat, current: Model, on: &OnTeamAction) -> impl IntoElement
                     model.name,
                     model == current,
                 )
-                .on_click(move |_, window, cx| pick(TeamAction::Pick(seat, model), window, cx))
+                .on_click(move |_, window, cx| {
+                    pick(TeamAction::Edit(Edit::Pick(seat, model)), window, cx)
+                })
                 .into_any_element()
             });
         std::iter::once(heading).chain(choices).collect::<Vec<_>>()
@@ -620,7 +645,7 @@ fn model_menu(seat: Seat, current: Model, on: &OnTeamAction) -> impl IntoElement
         Anchor::TopRight,
         point(px(CONTROL_WIDTH), px(CONTROL_HEIGHT + 6.)),
         MENU_WIDTH,
-        move |_, window, cx| dismiss(TeamAction::CloseMenu, window, cx),
+        move |_, window, cx| dismiss(TeamAction::Edit(Edit::CloseMenu), window, cx),
         [div()
             .id("team-model-list")
             .max_h(px(MENU_HEIGHT))
