@@ -475,18 +475,22 @@ fn starts(header: &str) -> Option<(u32, u32)> {
     Some((old, new))
 }
 
+#[cfg(test)]
 const fn same(text: &'static str) -> Line {
     Line::Same(Cow::Borrowed(text))
 }
 
+#[cfg(test)]
 const fn removed(text: &'static str) -> Line {
     Line::Removed(Cow::Borrowed(text))
 }
 
+#[cfg(test)]
 const fn added(text: &'static str) -> Line {
     Line::Added(Cow::Borrowed(text))
 }
 
+#[cfg(test)]
 pub(crate) const SAMPLE: Diff = Diff {
     path: Cow::Borrowed("crates/kratos-app/src/sidebar.rs"),
     hunks: Cow::Borrowed(&[

@@ -3,7 +3,6 @@
     reason = "test code may stop with unreachable! on a variant it already ruled out"
 )]
 
-mod clock;
 #[path = "../common/mod.rs"]
 mod common;
 mod context;

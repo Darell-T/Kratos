@@ -8,7 +8,7 @@ use kratos_protocol::{
 };
 use serde_json::{Value, json};
 
-use crate::clock::{HOUR, MINUTE, ManualClock, RESET, at};
+use crate::common::{HOUR, MINUTE, ManualClock, RESET, at, poll_until};
 use crate::harness::{A, B, C, Harness, Launch, Options, message_id, text_input};
 
 fn measured(seconds: u64) -> String {
@@ -61,20 +61,13 @@ fn unified_percents(usage: &AccountUsage) -> (Option<i32>, Option<i32>) {
 }
 
 async fn wait_for_usage(harness: &Harness, wanted: impl Fn(&AccountUsage) -> bool) -> AccountUsage {
-    let deadline = tokio::time::Instant::now() + crate::harness::WAIT;
-    loop {
-        if let Some(usage) = harness.usage.account(Provider::Claude)
-            && wanted(&usage)
-        {
-            return usage;
+    poll_until(|| async {
+        match harness.usage.account(Provider::Claude) {
+            Some(usage) if wanted(&usage) => Ok(usage),
+            other => Err(format!("Claude's usage is {other:?}")),
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "Claude's usage is {:?}",
-            harness.usage.account(Provider::Claude)
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    })
+    .await
 }
 
 async fn read_says(harness: &Harness, launch: &Launch, five: u64, resets_at: u64) {
@@ -89,13 +82,7 @@ async fn read_says(harness: &Harness, launch: &Launch, five: u64, resets_at: u64
 }
 
 pub(crate) async fn next_continuation(harness: &mut Harness) -> Continuation {
-    let changed = harness
-        .wait_for(|event| matches!(event, ThreadEventBody::ContinuationChanged { .. }))
-        .await;
-    let ThreadEventBody::ContinuationChanged { continuation } = changed else {
-        unreachable!("wait_for picked a continuation change");
-    };
-    continuation
+    harness.next_continuation().await
 }
 
 pub(crate) async fn open_continuations(harness: &Harness) -> Vec<Continuation> {

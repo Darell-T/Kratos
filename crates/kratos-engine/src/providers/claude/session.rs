@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use kratos_claude_client::{Incoming, Launch, SessionId, SessionStart, SettingSource, connect};
+use kratos_claude_client::{Launch, SessionId, SessionStart, SettingSource, connect};
 use kratos_protocol::{Provider, ThreadId};
 use tokio::sync::{mpsc, oneshot};
 
@@ -12,7 +12,10 @@ use super::threads::{
 };
 use super::{ClaudeSettings, ProviderError, hooks, permissions, release, wire};
 
+use crate::providers::commands::forward_frames;
+use crate::providers::load_stored_thread;
 use crate::providers::queue::QueueHost;
+use crate::providers::stops::answer_stops;
 
 const DISALLOWED_TOOLS: [&str; 1] = ["Monitor"];
 
@@ -21,22 +24,7 @@ impl Actor {
         if self.threads.contains_key(thread_id) {
             return Ok(());
         }
-        let stored = self
-            .store
-            .call({
-                let thread_id = thread_id.clone();
-                move |store| store.provider_thread(&thread_id)
-            })
-            .await
-            .map_err(|error| match error {
-                kratos_store::StoreError::UnknownThread(id) => ProviderError::UnknownThread(id),
-                other => ProviderError::Store(other),
-            })?;
-        if stored.thread.provider != Provider::Claude {
-            return Err(ProviderError::Conflict(format!(
-                "Thread {thread_id} is not a Claude thread"
-            )));
-        }
+        let stored = load_stored_thread(&self.store, thread_id, Provider::Claude, "Claude").await?;
         let session_id = stored
             .native_id
             .as_deref()
@@ -280,12 +268,14 @@ impl Actor {
             plan,
             initialized.commands,
         )));
-        tokio::spawn(forward(
-            thread_id.clone(),
-            epoch,
-            incoming,
-            self.frames.clone(),
-        ));
+        tokio::spawn(forward_frames(incoming, self.frames.clone(), {
+            let thread_id = thread_id.clone();
+            move |incoming| SessionEvent {
+                thread_id: thread_id.clone(),
+                epoch,
+                incoming,
+            }
+        }));
         self.read_usage(&thread_id, None);
         for waiter in waiters {
             self.serve(&thread_id, waiter);
@@ -455,12 +445,6 @@ impl Actor {
     }
 }
 
-pub(super) fn answer_stops(waiters: Vec<Reply<()>>) {
-    for waiter in waiters {
-        let _ = waiter.send(Ok(()));
-    }
-}
-
 pub(super) fn fail_all(waiters: Vec<Waiter>, why: &str) {
     for waiter in waiters {
         waiter.fail(why);
@@ -494,22 +478,4 @@ fn launch(
     launch.control_timeout = settings.control_timeout;
     launch.max_line_bytes = settings.max_line_bytes;
     Ok(launch)
-}
-
-async fn forward(
-    thread_id: ThreadId,
-    epoch: u64,
-    mut incoming: mpsc::Receiver<Incoming>,
-    frames: mpsc::Sender<SessionEvent>,
-) {
-    while let Some(incoming) = incoming.recv().await {
-        let event = SessionEvent {
-            thread_id: thread_id.clone(),
-            epoch,
-            incoming,
-        };
-        if frames.send(event).await.is_err() {
-            return;
-        }
-    }
 }

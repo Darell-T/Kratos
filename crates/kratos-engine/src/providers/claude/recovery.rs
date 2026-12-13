@@ -13,13 +13,13 @@ use tokio::sync::mpsc;
 
 use super::actor::{Actor, Done, TranscriptWork};
 use super::ends::{TurnEnd, end_turn};
-use super::session::answer_stops;
 use super::threads::{EndedTurn, EndedWork, OpenSession, ProcessProgress};
 use super::{ClaudeSettings, wire};
 use crate::hub::Hub;
 use crate::providers::changes::ChangesRecorder;
 use crate::providers::queue::{mark_refused, mark_uncertain, pause_if_waiting};
 use crate::providers::recovery::{ThreadRecovery, settle_closed, unfinished_threads};
+use crate::providers::stops::answer_stops;
 use crate::store_thread::StoreThread;
 use crate::usage::{LimitStop, UsageTracker};
 

@@ -1,6 +1,6 @@
 use kratos_protocol::{
     ContinuationId, ContinuationState, Message, MessageId, MessageInput, MessageOrigin,
-    MessageStatus, PauseReason, RequiredText, ThreadId, TurnId,
+    MessageStatus, PauseReason, Place, RequiredText, ThreadId, ThreadSettings, TurnId,
 };
 use kratos_store::{ContinuationNotSendable, Enqueued, QueuePlace, StoreError, ThreadWrite};
 use uuid::Uuid;
@@ -28,12 +28,115 @@ pub(crate) trait QueueHost {
         lookup_message(self.store(), thread_id, message_id).await
     }
 
+    async fn set_message_status(
+        &mut self,
+        thread_id: &ThreadId,
+        message_id: &MessageId,
+        status: MessageStatus,
+    ) -> Result<Message, ProviderError> {
+        let message_id = message_id.clone();
+        self.write(thread_id, move |write| {
+            write.set_message_status(&message_id, status)
+        })
+        .await
+    }
+
     async fn pause_unavailable_if_waiting(&mut self, thread_id: &ThreadId, error: String)
     where
         Self: Sized,
     {
         pause_unavailable_if_waiting(self, thread_id, error).await;
     }
+}
+
+pub(crate) async fn next_ready_message(
+    store: &StoreThread,
+    thread_id: &ThreadId,
+) -> Option<(Message, Place)> {
+    let thread_id = thread_id.clone();
+    let next = store
+        .call(move |store| {
+            let thread = store.provider_thread(&thread_id)?;
+            let first = store.pending_messages(&thread_id)?.into_iter().next();
+            let pause_reason = thread.lifecycle.pause_reason().cloned();
+            Ok::<_, StoreError>((pause_reason, thread.place, first))
+        })
+        .await;
+    match next {
+        Ok((None, place, Some(next))) if next.status == MessageStatus::Queued => {
+            Some((next, place))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn check_report_format(settings: &ThreadSettings) -> Result<(), ProviderError> {
+    settings
+        .validate_report_format()
+        .map_err(|error| ProviderError::Unsupported(error.to_string()))
+}
+
+pub(crate) fn report_format_pause_message(error: &impl std::fmt::Display) -> String {
+    format!("{error}. Replace or clear the report format, then resume the thread.")
+}
+
+pub(crate) fn lowered_settings(
+    settings: &ThreadSettings,
+    origin: &MessageOrigin,
+) -> Option<ThreadSettings> {
+    origin
+        .limit()
+        .map(|limit| settings.limited_to(limit))
+        .filter(|lowered| lowered != settings)
+}
+
+pub(crate) async fn begin_submission<H: QueueHost>(
+    host: &mut H,
+    thread_id: &ThreadId,
+    message_id: MessageId,
+    lowered: Option<ThreadSettings>,
+) -> Result<(), ProviderError> {
+    host.write(thread_id, move |write| {
+        write.set_message_status(&message_id, MessageStatus::Submitting)?;
+        lowered.map_or(Ok(()), |settings| write.set_settings(settings))
+    })
+    .await
+}
+
+pub(crate) fn check_steerable(message: &Message) -> Result<(), ProviderError> {
+    if message.status != MessageStatus::Queued {
+        return Err(ProviderError::Conflict(format!(
+            "Only a queued message can steer the turn; message {} is not queued",
+            message.id
+        )));
+    }
+    if message.origin.limit().is_some() {
+        return Err(ProviderError::Conflict(
+            "A message from another thread runs in a turn of its own, with no more than that thread's permission".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn check_discardable<H: QueueHost>(
+    host: &mut H,
+    thread_id: &ThreadId,
+    message_id: &MessageId,
+    is_busy: impl FnOnce(&H) -> bool,
+) -> Result<(), ProviderError> {
+    host.prepare_thread(thread_id).await?;
+    let message = host.message(thread_id, message_id).await?;
+    if !matches!(message.status, MessageStatus::Unknown { .. }) {
+        return Err(ProviderError::Conflict(
+            "Only a message whose delivery is uncertain can be discarded".into(),
+        ));
+    }
+    if is_busy(host) {
+        return Err(ProviderError::Conflict(
+            "Stop the turn before discarding a message".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) async fn send<H: QueueHost>(

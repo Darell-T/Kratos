@@ -462,7 +462,6 @@ fn required(text: &str, fallback: &str) -> RequiredText {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::threads::ThreadBackend;
     use kratos_api_client::Followed;
 
     #[test]
@@ -624,10 +623,7 @@ mod tests {
         thread.sent_to_engine();
         engine.send(&id, slow).expect("the second message is sent");
         settle(&mut thread, &followed, |thread| {
-            matches!(
-                thread.backend,
-                ThreadBackend::Live { unechoed, .. } if unechoed.turns == 0
-            )
+            thread.backend.unechoed.turns == 0
         });
         engine.stop(&id).expect("the stop is sent");
         settle(&mut thread, &followed, |thread| !thread.is_busy());

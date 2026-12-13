@@ -90,7 +90,7 @@ impl Render for ContextMeter {
                     .child(context_ring(used.unwrap_or(0.))),
             )
             .when(self.open, |meter| {
-                meter.child(div().absolute().top_0().right_0().child(menu::popover(
+                meter.child(menu::corner_popover(
                     "context-menu",
                     Anchor::BottomRight,
                     point(px(0.), px(-6.)),
@@ -106,7 +106,7 @@ impl Render for ContextMeter {
                             |used| breakdown(used).into_any_element(),
                         ),
                     ],
-                )))
+                ))
             })
     }
 }

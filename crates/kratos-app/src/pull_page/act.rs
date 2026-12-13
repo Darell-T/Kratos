@@ -255,7 +255,7 @@ impl PullPage {
                             })),
                     )
                     .when(matches!(self.prompt, Prompt::MergeMenu), |wrap| {
-                        wrap.child(div().absolute().top_0().right_0().child(menu::popover(
+                        wrap.child(menu::corner_popover(
                             "merge-menu",
                             Anchor::TopRight,
                             point(px(0.), px(36.)),
@@ -265,7 +265,7 @@ impl PullPage {
                                 cx.notify();
                             }),
                             ways,
-                        )))
+                        ))
                     }),
             );
         Some(control)

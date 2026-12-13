@@ -1,7 +1,49 @@
 use std::collections::BTreeMap;
 
-use kratos_protocol::{ApprovalId, MessageId, Provider, QuestionId, ThreadId, TurnId};
+use kratos_protocol::{
+    ApprovalId, ContextUsage, MessageId, PauseReason, Provider, QuestionId, ThreadEventBody,
+    ThreadId, TurnChanges, TurnId, TurnOutcome,
+};
 use kratos_store::{ProviderThread, Settle, Store, StoreError, ThreadWrite};
+
+use super::queue::pause_if_waiting;
+use super::report_item;
+
+#[derive(Clone)]
+pub(crate) enum TurnPause {
+    Continue,
+    PauseIfWaiting(PauseReason),
+    Pause(PauseReason),
+}
+
+impl TurnPause {
+    pub(crate) fn record(self, write: &mut ThreadWrite<'_>) -> Result<(), StoreError> {
+        match self {
+            Self::Continue => Ok(()),
+            Self::PauseIfWaiting(reason) => pause_if_waiting(write, reason),
+            Self::Pause(reason) => write.pause(reason).map(drop),
+        }
+    }
+}
+
+pub(crate) fn write_completed_turn(
+    write: &mut ThreadWrite<'_>,
+    turn_id: TurnId,
+    outcome: TurnOutcome,
+    report: Option<serde_json::Value>,
+    changes: TurnChanges,
+    context: Option<ContextUsage>,
+    after: TurnPause,
+) -> Result<(), StoreError> {
+    if let Some(report) = report {
+        write.append(ThreadEventBody::ItemCompleted {
+            item: report_item(&turn_id, report),
+            turn_id: turn_id.clone(),
+        })?;
+    }
+    write.complete_turn(turn_id, outcome, changes, context)?;
+    after.record(write)
+}
 
 #[derive(Default)]
 pub(crate) struct Closed {

@@ -4,6 +4,8 @@ use std::io;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::ChildStdin;
 
+pub const MAX_LINE_BYTES: usize = 256 * 1024 * 1024;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Line {
     Data(Vec<u8>),

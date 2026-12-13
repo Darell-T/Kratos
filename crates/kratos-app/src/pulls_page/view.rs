@@ -16,12 +16,10 @@ impl Render for PullsPage {
     }
 }
 
+pub(crate) use crate::ui::pill_button as button;
+
 pub(crate) fn panel() -> Div {
-    div()
-        .rounded(px(12.))
-        .border_1()
-        .border_color(theme::glass_rim())
-        .bg(theme::card())
+    crate::ui::card()
 }
 
 pub(crate) fn notice(text: impl Into<SharedString>) -> Div {
@@ -32,26 +30,6 @@ pub(crate) fn notice(text: impl Into<SharedString>) -> Div {
         .gap(px(12.))
         .text_color(theme::text_muted())
         .child(text.into())
-}
-
-pub(crate) fn button(id: &'static str, icon: Option<Icon>, label: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .h(px(30.))
-        .px(px(12.))
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(6.))
-        .rounded(px(8.))
-        .cursor_pointer()
-        .bg(theme::on_glass())
-        .text_color(theme::text_soft())
-        .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
-        .when_some(icon, |button, icon| {
-            button.child(icon.render(13., theme::text_muted()))
-        })
-        .child(label)
 }
 
 pub(super) fn code_card(code: SharedString, url: String, cx: &mut Context<PullsPage>) -> Div {

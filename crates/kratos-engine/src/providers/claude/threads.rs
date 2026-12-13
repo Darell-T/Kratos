@@ -8,6 +8,8 @@ use tokio::task::AbortHandle;
 use super::actor::Reply;
 use super::requests::WaitingRequests;
 use crate::providers::changes::ChangesRecorder;
+use crate::providers::restarts::backoff_wait;
+pub(super) use crate::providers::stops::StopId;
 
 const LONGEST_RESTART_WAIT: Duration = Duration::from_secs(60);
 
@@ -89,9 +91,6 @@ impl Waiter {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ReportId(pub uuid::Uuid);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct StopId(pub uuid::Uuid);
 
 #[derive(Default)]
 enum StopState {
@@ -536,9 +535,7 @@ impl Restarts {
                 failures, timer, ..
             } => (failures, timer),
         };
-        let wait = first_wait
-            .saturating_mul(1 << failures.min(6))
-            .min(LONGEST_RESTART_WAIT);
+        let wait = backoff_wait(first_wait, LONGEST_RESTART_WAIT, failures);
         *self = Restarts::Failing {
             failures: failures + 1,
             not_before: now + wait,

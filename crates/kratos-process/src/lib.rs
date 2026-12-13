@@ -1,4 +1,8 @@
 pub mod output;
+pub mod transport;
+
+pub use output::MAX_LINE_BYTES;
+pub use transport::{ChildExit, StdoutReader, Transport, TransportLease, WriteQueue};
 
 use std::future::Future;
 use std::io;

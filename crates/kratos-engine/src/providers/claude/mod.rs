@@ -20,23 +20,18 @@ mod threads;
 mod turns;
 mod wire;
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kratos_protocol::{
-    AccessLimit, ApprovalDecision, ApprovalId, ApprovalOutcome, CliRelease, ContinuationId,
-    Message, MessageId, MessageInput, MessageOrigin, QuestionId, QuestionOutcome, SlashCommand,
-    ThreadId, ThreadSettings,
-};
+use kratos_protocol::{CliRelease, Message, MessageId, SlashCommand, ThreadId};
 use kratos_store::StoreError;
 use tokio::sync::mpsc;
 
 use crate::hub::Hub;
-use crate::providers::commands::CommandClient;
-use crate::providers::{Continued, ProviderError, Sent};
+use crate::providers::ProviderError;
+use crate::providers::commands::{CommandClient, forward_common_methods};
 use crate::store_thread::StoreThread;
 use crate::usage::{LimitStop, UsageTracker};
 use threads::Waiter;
@@ -90,58 +85,7 @@ pub async fn start(
 }
 
 impl ClaudeProvider {
-    pub async fn decide(
-        &self,
-        approval_id: ApprovalId,
-        decision: ApprovalDecision,
-    ) -> Result<ApprovalOutcome, ProviderError> {
-        self.commands.decide(approval_id, decision).await
-    }
-
-    pub async fn answer(
-        &self,
-        question_id: QuestionId,
-        answers: BTreeMap<String, Vec<String>>,
-        limit: Option<AccessLimit>,
-    ) -> Result<QuestionOutcome, ProviderError> {
-        self.commands.answer(question_id, answers, limit).await
-    }
-
-    pub async fn send(
-        &self,
-        thread_id: ThreadId,
-        message_id: MessageId,
-        input: Vec<MessageInput>,
-        origin: MessageOrigin,
-    ) -> Result<Sent, ProviderError> {
-        self.commands
-            .send(thread_id, message_id, input, origin)
-            .await
-    }
-
-    pub async fn steer(
-        &self,
-        thread_id: ThreadId,
-        message_id: MessageId,
-    ) -> Result<Message, ProviderError> {
-        self.commands.steer(thread_id, message_id).await
-    }
-
-    pub async fn remove(
-        &self,
-        thread_id: ThreadId,
-        message_id: MessageId,
-    ) -> Result<Message, ProviderError> {
-        self.commands.remove(thread_id, message_id).await
-    }
-
-    pub async fn retry(
-        &self,
-        thread_id: ThreadId,
-        message_id: MessageId,
-    ) -> Result<Message, ProviderError> {
-        self.commands.retry(thread_id, message_id).await
-    }
+    forward_common_methods!();
 
     pub async fn discard(
         &self,
@@ -154,39 +98,6 @@ impl ClaudeProvider {
                 message_id,
                 reply,
             })
-            .await
-    }
-
-    pub async fn stop(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        self.commands.stop(thread_id).await
-    }
-
-    pub async fn resume(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        self.commands.resume(thread_id).await
-    }
-
-    pub async fn set_settings(
-        &self,
-        thread_id: ThreadId,
-        settings: ThreadSettings,
-    ) -> Result<(), ProviderError> {
-        self.commands.set_settings(thread_id, settings).await
-    }
-
-    pub(crate) async fn check_settings(
-        &self,
-        settings: ThreadSettings,
-    ) -> Result<(), ProviderError> {
-        self.commands.check_settings(settings).await
-    }
-
-    pub(crate) async fn continue_thread(
-        &self,
-        thread_id: ThreadId,
-        continuation_id: ContinuationId,
-    ) -> Result<Continued, ProviderError> {
-        self.commands
-            .continue_thread(thread_id, continuation_id)
             .await
     }
 
@@ -242,18 +153,6 @@ impl ClaudeProvider {
                 waiter: Waiter::Commands(reply),
             })
             .await
-    }
-
-    pub async fn access(&self, thread_id: ThreadId) -> Result<AccessLimit, ProviderError> {
-        self.commands.access(thread_id).await
-    }
-
-    pub async fn runs_background_work(&self, thread_id: ThreadId) -> Result<bool, ProviderError> {
-        self.commands.runs_background_work(thread_id).await
-    }
-
-    pub async fn close_archived(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        self.commands.close_archived(thread_id).await
     }
 
     pub async fn shutdown(&self) {

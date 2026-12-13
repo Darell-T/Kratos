@@ -7,10 +7,7 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task,
     Window, div, px,
 };
-use gpui_base::{
-    Textarea,
-    input::{InputEvent, TextareaState},
-};
+use gpui_base::input::{InputEvent, TextareaState};
 
 use crate::{
     assets::Icon,
@@ -20,7 +17,7 @@ use crate::{
     github::{self, Account, Gh, SignIn},
     menu,
     pulls::{self, Group, Outcome, PullRequest, Review, State},
-    theme,
+    theme, ui,
 };
 
 const CHECKS_WIDTH: f32 = 128.;
@@ -416,20 +413,7 @@ impl PullsPage {
             })
             .child(div().flex_1())
             .when(self.listed().is_some(), |header| {
-                header.child(
-                    div()
-                        .w(px(220.))
-                        .h(px(30.))
-                        .mr(px(8.))
-                        .px(px(10.))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .rounded(px(8.))
-                        .bg(theme::on_glass())
-                        .child(Icon::SEARCH.render(13., theme::text_muted()))
-                        .child(div().flex_1().min_w_0().child(Textarea::new(&self.search))),
-                )
+                header.child(ui::search_box(&self.search).w(px(220.)).mr(px(8.)))
             })
             .child(
                 button("refresh", Some(Icon::RETRY), "Refresh")

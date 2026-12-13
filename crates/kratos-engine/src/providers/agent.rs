@@ -93,12 +93,16 @@ pub(crate) enum Agent<'a> {
     Claude(&'a ClaudeProvider),
 }
 
-macro_rules! delegate {
-    ($self:ident, $method:ident($($arg:expr),* $(,)?)) => {
-        match $self {
-            Agent::Codex(provider) => provider.$method($($arg),*).await,
-            Agent::Claude(provider) => provider.$method($($arg),*).await,
-        }
+macro_rules! delegate_methods {
+    ($($vis:vis async fn $method:ident($($arg:ident : $ty:ty),* $(,)?) -> Result<$ret:ty, ProviderError>;)*) => {
+        $(
+            $vis async fn $method(&self, $($arg: $ty),*) -> Result<$ret, ProviderError> {
+                match self {
+                    Agent::Codex(provider) => provider.$method($($arg),*).await,
+                    Agent::Claude(provider) => provider.$method($($arg),*).await,
+                }
+            }
+        )*
     };
 }
 
@@ -129,7 +133,11 @@ impl Agent<'_> {
         &self,
         thread_id: ThreadId,
     ) -> Result<(), ProviderError> {
-        if delegate!(self, runs_background_work(thread_id.clone()))? {
+        let running = match self {
+            Agent::Codex(provider) => provider.runs_background_work(thread_id.clone()).await?,
+            Agent::Claude(provider) => provider.runs_background_work(thread_id.clone()).await?,
+        };
+        if running {
             return Err(ProviderError::Conflict(format!(
                 "Thread {thread_id} cannot be archived while it runs a background command, such \
                  as a dev server. Ask its agent to stop the command, then archive the thread"
@@ -138,101 +146,20 @@ impl Agent<'_> {
         Ok(())
     }
 
-    pub(crate) async fn close_archived(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        delegate!(self, close_archived(thread_id))
-    }
-
-    pub(crate) async fn continue_thread(
-        &self,
-        thread_id: ThreadId,
-        continuation_id: ContinuationId,
-    ) -> Result<Continued, ProviderError> {
-        delegate!(self, continue_thread(thread_id, continuation_id))
-    }
-
-    pub(crate) async fn decide(
-        &self,
-        id: ApprovalId,
-        decision: ApprovalDecision,
-    ) -> Result<ApprovalOutcome, ProviderError> {
-        delegate!(self, decide(id, decision))
-    }
-
-    pub(crate) async fn answer(
-        &self,
-        id: QuestionId,
-        answers: BTreeMap<String, Vec<String>>,
-        limit: Option<AccessLimit>,
-    ) -> Result<QuestionOutcome, ProviderError> {
-        delegate!(self, answer(id, answers, limit))
-    }
-
-    pub(crate) async fn send(
-        &self,
-        thread_id: ThreadId,
-        message_id: MessageId,
-        input: Vec<MessageInput>,
-        origin: MessageOrigin,
-    ) -> Result<Sent, ProviderError> {
-        delegate!(self, send(thread_id, message_id, input, origin))
-    }
-
-    pub(crate) async fn steer(
-        &self,
-        thread_id: ThreadId,
-        message_id: MessageId,
-    ) -> Result<Message, ProviderError> {
-        delegate!(self, steer(thread_id, message_id))
-    }
-
-    pub(crate) async fn remove(
-        &self,
-        thread_id: ThreadId,
-        message_id: MessageId,
-    ) -> Result<Message, ProviderError> {
-        delegate!(self, remove(thread_id, message_id))
-    }
-
-    pub(crate) async fn retry(
-        &self,
-        thread_id: ThreadId,
-        message_id: MessageId,
-    ) -> Result<Message, ProviderError> {
-        delegate!(self, retry(thread_id, message_id))
-    }
-
-    pub(crate) async fn discard(
-        &self,
-        thread_id: ThreadId,
-        message_id: MessageId,
-    ) -> Result<Message, ProviderError> {
-        delegate!(self, discard(thread_id, message_id))
-    }
-
-    pub(crate) async fn check_settings(
-        &self,
-        settings: ThreadSettings,
-    ) -> Result<(), ProviderError> {
-        delegate!(self, check_settings(settings))
-    }
-
-    pub(crate) async fn stop(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        delegate!(self, stop(thread_id))
-    }
-
-    pub(crate) async fn resume(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        delegate!(self, resume(thread_id))
-    }
-
-    pub(crate) async fn set_settings(
-        &self,
-        thread_id: ThreadId,
-        settings: ThreadSettings,
-    ) -> Result<(), ProviderError> {
-        delegate!(self, set_settings(thread_id, settings))
-    }
-
-    pub(crate) async fn access(&self, thread_id: ThreadId) -> Result<AccessLimit, ProviderError> {
-        delegate!(self, access(thread_id))
+    delegate_methods! {
+        pub(crate) async fn close_archived(thread_id: ThreadId) -> Result<(), ProviderError>;
+        pub(crate) async fn continue_thread(thread_id: ThreadId, continuation_id: ContinuationId) -> Result<Continued, ProviderError>;
+        pub(crate) async fn decide(id: ApprovalId, decision: ApprovalDecision) -> Result<ApprovalOutcome, ProviderError>;
+        pub(crate) async fn answer(id: QuestionId, answers: BTreeMap<String, Vec<String>>, limit: Option<AccessLimit>) -> Result<QuestionOutcome, ProviderError>;
+        pub(crate) async fn send(thread_id: ThreadId, message_id: MessageId, input: Vec<MessageInput>, origin: MessageOrigin) -> Result<Sent, ProviderError>;
+        pub(crate) async fn steer(thread_id: ThreadId, message_id: MessageId) -> Result<Message, ProviderError>;
+        pub(crate) async fn remove(thread_id: ThreadId, message_id: MessageId) -> Result<Message, ProviderError>;
+        pub(crate) async fn retry(thread_id: ThreadId, message_id: MessageId) -> Result<Message, ProviderError>;
+        pub(crate) async fn discard(thread_id: ThreadId, message_id: MessageId) -> Result<Message, ProviderError>;
+        pub(crate) async fn check_settings(settings: ThreadSettings) -> Result<(), ProviderError>;
+        pub(crate) async fn stop(thread_id: ThreadId) -> Result<(), ProviderError>;
+        pub(crate) async fn resume(thread_id: ThreadId) -> Result<(), ProviderError>;
+        pub(crate) async fn set_settings(thread_id: ThreadId, settings: ThreadSettings) -> Result<(), ProviderError>;
+        pub(crate) async fn access(thread_id: ThreadId) -> Result<AccessLimit, ProviderError>;
     }
 }

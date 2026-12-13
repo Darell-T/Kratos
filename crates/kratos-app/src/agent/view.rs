@@ -48,7 +48,7 @@ pub(crate) fn turn(turn: &Turn, entry: usize, last: bool, scope: &Scope) -> impl
             }
         })
         .collect();
-    let over = matches!(status, Status::Done | Status::Stopped | Status::Denied);
+    let over = matches!(status, Status::Done | Status::Stopped);
     div()
         .id(("turn", entry))
         .group(group.clone())
@@ -332,7 +332,7 @@ fn call(
         } => {
             let look = match tool {
                 Tool::Search | Tool::Read => Look::Searching,
-                Tool::Edit(_) | Tool::Changed | Tool::Run => Look::Working,
+                Tool::Changed | Tool::Run => Look::Working,
             };
             status_row(orb(look, ORB_SIDE)).child(shimmer(running, color))
         }
@@ -347,7 +347,7 @@ fn call(
         .text_size(px(12.5))
         .text_color(theme::text_soft())
         .child(target.clone())
-        .when(matches!(tool, Tool::Read | Tool::Edit(_)), |name| {
+        .when(tool == Tool::Read, |name| {
             let act = act.clone();
             name.cursor_pointer()
                 .hover(|style| style.text_color(theme::text()).underline())
@@ -356,14 +356,9 @@ fn call(
                     act(entry, Act::Open(target.clone()), window, cx);
                 })
         });
-    let (edit, toggle_output) = match (tool, state) {
-        (Tool::Edit(diff), CallState::Done { output, open }) => {
-            (Some(diff), (!output.is_empty()).then_some((output, open)))
-        }
-        (_, CallState::Done { output, open }) => {
-            (None, (!output.is_empty()).then_some((output, open)))
-        }
-        (_, CallState::Running { .. }) => (None, None),
+    let toggle_output = match state {
+        CallState::Done { output, open } if !output.is_empty() => Some((output, open)),
+        CallState::Done { .. } | CallState::Running { .. } => None,
     };
     let toggle = act.clone();
     let expanded = toggle_output
@@ -377,7 +372,6 @@ fn call(
             row.id((SharedString::from(format!("call-{entry}")), step))
                 .text_color(theme::text_muted())
                 .child(name)
-                .children(edit.map(diff::counts))
                 .when_some(toggle_output, |row, (_, open)| {
                     row.cursor_pointer()
                         .hover(|style| style.text_color(theme::text_soft()))

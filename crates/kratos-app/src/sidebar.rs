@@ -16,10 +16,9 @@ use crate::{
     frost::drop_shadow,
     keys, menu,
     motion::{self, Glide},
-    team::{self, Team, TeamTarget},
     theme,
     threads::{Place, ThreadId},
-    ui::{file_name, icon_button},
+    ui::{file_name, icon_button, key_chip},
     working::grid,
 };
 
@@ -104,12 +103,6 @@ impl Render for Peek {
 const PEEK_DELAY: Duration = Duration::from_millis(600);
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum TeamSidebarAction {
-    OpenDialog(TeamTarget),
-    Toggle(usize),
-}
-
-#[derive(Clone, Copy, Debug)]
 pub(crate) enum ThreadAction {
     OpenMenu(ThreadId),
     CloseMenu,
@@ -125,13 +118,11 @@ pub(crate) enum SidebarAction {
     Go(Place),
     ToggleSection(Section),
     NewThreadInProject(PathBuf),
-    Team(TeamSidebarAction),
     Thread(ThreadAction),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Section {
-    Teams,
     Pinned,
     Threads,
     Project(PathBuf),
@@ -140,7 +131,6 @@ pub(crate) enum Section {
 impl Section {
     fn key(&self) -> SharedString {
         match self {
-            Self::Teams => "section-teams".into(),
             Self::Pinned => "section-pinned".into(),
             Self::Threads => "section-threads".into(),
             Self::Project(path) => format!("section-project-{}", path.display()).into(),
@@ -163,8 +153,6 @@ pub(crate) struct SidebarProps<'a> {
     pub(crate) scroll: &'a Glide,
     pub(crate) engine: EngineLink,
     pub(crate) folded: &'a [Section],
-    pub(crate) teams: &'a [Team],
-    pub(crate) open_team: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,7 +180,7 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
     };
     let nav_button = |icon, label, shortcut: &'static str, action: SidebarAction| {
         let on_action = on_action.clone();
-        nav_item(icon, label, shortcut_chip(shortcut))
+        nav_item(icon, label, key_chip(shortcut))
             .id(label)
             .cursor_pointer()
             .hover(|style| style.bg(theme::hover()))
@@ -280,12 +268,6 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
-                                .child(team::sidebar_section(
-                                    props.teams,
-                                    props.open_team,
-                                    props.folded.contains(&Section::Teams),
-                                    on_action,
-                                ))
                                 .when(!pinned.is_empty(), |threads| {
                                     threads.child(section(
                                         Section::Pinned,
@@ -375,7 +357,7 @@ fn new_thread_button(folder: PathBuf, on_action: &OnSidebarAction) -> Stateful<D
         .child(Icon::PLUS.render(13., theme::text_faint()))
 }
 
-pub(crate) fn section_heading(
+fn section_heading(
     section: Section,
     icon: Option<Icon>,
     title: SharedString,
@@ -429,26 +411,7 @@ pub(crate) fn section_heading(
         )
 }
 
-fn shortcut_chip(keys: &'static str) -> Div {
-    if keys.is_empty() {
-        return div();
-    }
-    div()
-        .px(px(5.))
-        .h(px(18.))
-        .flex()
-        .items_center()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(theme::ink(0.08))
-        .bg(theme::ink(0.03))
-        .font_family(theme::MONO_FONT)
-        .text_size(px(10.))
-        .text_color(theme::text_muted())
-        .child(keys)
-}
-
-pub(crate) fn list_row() -> Div {
+fn list_row() -> Div {
     div()
         .h(px(30.))
         .flex()
@@ -693,7 +656,7 @@ fn thread_menu(thread: &ThreadRow, on_action: &OnSidebarAction) -> impl IntoElem
                 .into_any_element()
         };
     let dismiss = on_action.clone();
-    div().absolute().top_0().right_0().child(menu::popover(
+    menu::corner_popover(
         "thread-menu",
         Anchor::TopRight,
         point(px(-4.), px(32.)),
@@ -715,7 +678,7 @@ fn thread_menu(thread: &ThreadRow, on_action: &OnSidebarAction) -> impl IntoElem
                 Some(theme::coral()),
             ),
         ],
-    ))
+    )
 }
 
 fn machine_footer(engine: EngineLink, on_action: OnSidebarAction) -> impl IntoElement {
@@ -773,7 +736,6 @@ mod tests {
     use super::*;
 
     struct Host {
-        open_team: Option<usize>,
         scroll: Glide,
         answered: Rc<std::cell::RefCell<Vec<(ThreadId, Answer)>>>,
         new_threads: Rc<std::cell::Cell<usize>>,
@@ -783,7 +745,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let row = |id, question: Option<&'static str>| ThreadRow {
                 id,
-                title: "Port the team popup".into(),
+                title: "Port the thread list".into(),
                 activity: match question {
                     Some(text) => RowActivity::Waiting(SharedString::from(text)),
                     None => RowActivity::Idle,
@@ -807,12 +769,6 @@ mod tests {
                 SidebarAction::NewThreadInProject(_) => new_threads.set(new_threads.get() + 1),
                 _ => {}
             });
-            let teams: Vec<Team> = (0..6)
-                .map(|_| Team {
-                    name: "Night shift".into(),
-                    ..Team::default()
-                })
-                .collect();
             sidebar(
                 &SidebarProps {
                     rows: vec![row(1, Some("git push origin main")), row(2, None)],
@@ -821,8 +777,6 @@ mod tests {
                     scroll: &self.scroll,
                     engine: EngineLink::On,
                     folded: &[],
-                    teams: &teams,
-                    open_team: self.open_team,
                 },
                 &on_action,
             )
@@ -879,19 +833,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_team_tile_opens_its_crew_and_a_waiting_thread_shows_its_question(cx: &mut TestAppContext) {
+    fn a_waiting_thread_shows_its_question(cx: &mut TestAppContext) {
         cx.update(gpui_base::init);
-        let (host, cx) = cx.add_window_view(|_, _| Host {
-            open_team: None,
+        let (_, cx) = cx.add_window_view(|_, _| Host {
             scroll: Glide::new(),
             answered: Rc::default(),
             new_threads: Rc::default(),
         });
         cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("crew-Builder").is_none(),
-            "a closed team hides its crew"
-        );
         let thread = cx
             .debug_bounds("thread-1")
             .expect("the waiting thread is drawn");
@@ -910,31 +859,12 @@ mod tests {
             cx.debug_bounds("question-2").is_none(),
             "a resting thread asks nothing"
         );
-        host.update(cx, |host, cx| {
-            host.open_team = Some(0);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let builder = cx
-            .debug_bounds("crew-Builder")
-            .expect("the open team shows its builder");
-        let reviewer = cx.debug_bounds("crew-Reviewer").expect("and its reviewer");
-        assert!(
-            reviewer.top() > builder.top(),
-            "members follow the order of work"
-        );
-        let next_row = cx.debug_bounds("team-3").expect("the second row of tiles");
-        assert!(
-            reviewer.top() < next_row.top(),
-            "the members open right under their own row of tiles"
-        );
     }
 
     #[gpui::test]
     fn a_waiting_thread_is_answered_from_its_row(cx: &mut TestAppContext) {
         cx.update(gpui_base::init);
         let (host, cx) = cx.add_window_view(|_, _| Host {
-            open_team: None,
             scroll: Glide::new(),
             answered: Rc::default(),
             new_threads: Rc::default(),
@@ -962,7 +892,6 @@ mod tests {
     fn the_plus_on_the_project_heading_starts_a_thread_there(cx: &mut TestAppContext) {
         cx.update(gpui_base::init);
         let (host, cx) = cx.add_window_view(|_, _| Host {
-            open_team: None,
             scroll: Glide::new(),
             answered: Rc::default(),
             new_threads: Rc::default(),

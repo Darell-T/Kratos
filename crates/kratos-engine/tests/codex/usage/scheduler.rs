@@ -1,9 +1,6 @@
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
-use kratos_engine::clock::Clock;
 use kratos_engine::scheduler::{SchedulerError, SchedulerHandle};
 use kratos_engine::usage::LimitStop;
 use kratos_protocol::{
@@ -11,113 +8,12 @@ use kratos_protocol::{
     MessageStatus, PauseReason, Permission, Provider, ThreadEventBody, ThreadSettings, TurnId,
 };
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 
+use crate::common::{HOUR, ManualClock, RESET, at};
 use crate::harness::{Harness, Options, WAIT};
 
 const THREAD: &str = "thread-A";
-const RESET: u64 = 4_102_444_800;
-const HOUR: u64 = 3_600;
-
-fn at(seconds: u64) -> SystemTime {
-    SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
-}
-
-struct ManualClock {
-    now: watch::Sender<SystemTime>,
-    asked: Mutex<Vec<SystemTime>>,
-    waiting: Arc<Mutex<Vec<SystemTime>>>,
-}
-
-struct Waiting {
-    waiting: Arc<Mutex<Vec<SystemTime>>>,
-    wake: SystemTime,
-}
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(index) = waiting.iter().position(|wake| *wake == self.wake) {
-            waiting.swap_remove(index);
-        }
-    }
-}
-
-impl ManualClock {
-    fn starting_at(now: SystemTime) -> Arc<ManualClock> {
-        Arc::new(ManualClock {
-            now: watch::channel(now).0,
-            asked: Mutex::default(),
-            waiting: Arc::default(),
-        })
-    }
-
-    async fn wait_until_nothing_waits_for(&self, wake: SystemTime) {
-        let deadline = tokio::time::Instant::now() + WAIT;
-        while self
-            .waiting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&wake)
-        {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "a timer still waits for {wake:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-
-    fn advance_to(&self, now: SystemTime) {
-        self.now.send_replace(now);
-    }
-
-    async fn wait_for_wake_up_at(&self, wake: SystemTime) {
-        let deadline = tokio::time::Instant::now() + WAIT;
-        while !self
-            .asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&wake)
-        {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the scheduler never asked to wake at {wake:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-}
-
-impl Clock for ManualClock {
-    fn now(&self) -> SystemTime {
-        *self.now.borrow()
-    }
-
-    fn sleep_until(&self, wake: SystemTime) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        self.asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(wake);
-        self.waiting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(wake);
-        let waiting = Waiting {
-            waiting: self.waiting.clone(),
-            wake,
-        };
-        let mut now = self.now.subscribe();
-        Box::pin(async move {
-            let _waiting = waiting;
-            while *now.borrow_and_update() < wake {
-                if now.changed().await.is_err() {
-                    std::future::pending::<()>().await;
-                }
-            }
-        })
-    }
-}
 
 fn read(account: &str, allowed: bool, bucket: Value) -> Value {
     json!({ "accountId": account, "ordinaryUsageAllowed": allowed, "rateLimits": bucket })
@@ -153,13 +49,7 @@ async fn stop_at_the_limit_as(harness: &mut Harness, usage: Value, origin: Messa
 }
 
 async fn next_continuation(harness: &mut Harness) -> Continuation {
-    let changed = harness
-        .wait_for(|event| matches!(event, ThreadEventBody::ContinuationChanged { .. }))
-        .await;
-    let ThreadEventBody::ContinuationChanged { continuation } = changed else {
-        unreachable!("wait_for picked a continuation change");
-    };
-    continuation
+    harness.next_continuation().await
 }
 
 async fn continuation_starts(harness: &mut Harness) {

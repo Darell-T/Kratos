@@ -1,31 +1,32 @@
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use kratos_claude_client::{SessionId, transcript_path};
 use kratos_engine::clock::Clock;
-use kratos_engine::hub::{EventPages, Hub};
+use kratos_engine::hub::Hub;
 use kratos_engine::providers::Providers;
 use kratos_engine::providers::Sent;
 use kratos_engine::providers::claude::{self, ClaudeProvider, ClaudeSettings};
 use kratos_engine::providers::codex::ProtectedFolders;
 use kratos_engine::scheduler::SchedulerHandle;
-use kratos_engine::store_thread::{self, StoreThread};
+use kratos_engine::store_thread::StoreThread;
 use kratos_engine::usage::UsageTracker;
 use kratos_protocol::{
-    Message, MessageOrigin, Seq, ThreadDetails, ThreadEvent, ThreadEventBody, ThreadId,
-    ThreadSettings,
+    Continuation, Message, MessageOrigin, Seq, ThreadDetails, ThreadEvent, ThreadEventBody,
+    ThreadId, ThreadSettings,
 };
-use kratos_store::Store;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
-use super::common::{SchedulerState, create_thread as create_test_thread, wait_store_stopped};
+use super::common::{
+    EventFeed, SchedulerState, TestEnv, another_thread as create_another_thread, fake_rpc,
+    poll_until, stored_message, thread_details, wait_store_stopped,
+};
 pub use super::common::{WAIT, message_id, text_input};
 
 pub const A: &str = "00000000-0000-4000-8000-00000000000a";
@@ -133,8 +134,7 @@ pub struct Harness {
     pub scheduler: SchedulerState,
     pub thread_id: ThreadId,
     store_runner: std::thread::JoinHandle<()>,
-    events: EventPages,
-    seen: Vec<ThreadEvent>,
+    events: EventFeed,
     log: PathBuf,
     fail_start: PathBuf,
 }
@@ -146,30 +146,19 @@ impl Harness {
     }
 
     pub async fn start_in(root: TempDir, options: Options, thread_id: Option<ThreadId>) -> Harness {
-        #[cfg(windows)]
-        kratos_process::contain_current_process().unwrap();
-        let folder = root.path().join("project");
-        std::fs::create_dir_all(&folder).unwrap();
-        let mut store = Store::open(&root.path().join("kratos")).unwrap();
-        let thread_id = match thread_id {
-            Some(thread_id) => thread_id,
-            None => create_thread(&mut store, &folder, options.settings.clone()),
-        };
-        let (store_thread, jobs) = store_thread::channel();
-        let store_runner = std::thread::spawn(move || jobs.run(store));
-        let hub = Hub::new(store_thread.clone());
-        let log = root.path().join("fake-claude.log");
-        let fail_start = root.path().join("fail-start");
+        let env = TestEnv::open(root, thread_id, "claude", options.settings.clone());
+        let log = env.root.path().join("fake-claude.log");
+        let fail_start = env.root.path().join("fail-start");
         let env_set: Vec<(OsString, OsString)> = vec![
             ("FAKE_CLAUDE_LOG".into(), log.clone().into()),
             ("FAKE_CLAUDE_FAIL_START".into(), fail_start.clone().into()),
             (
                 "FAKE_CLAUDE_PLAN".into(),
-                root.path().join("plan").into_os_string(),
+                env.root.path().join("plan").into_os_string(),
             ),
             (
                 "FAKE_CLAUDE_RELEASE".into(),
-                root.path().join("release").into_os_string(),
+                env.root.path().join("release").into_os_string(),
             ),
             ("FAKE_CLAUDE_UPDATE_TO".into(), options.update_to.into()),
             ("FAKE_CLAUDE_INSTALL".into(), options.install.into()),
@@ -184,13 +173,13 @@ impl Harness {
         ];
         let settings = ClaudeSettings {
             protected: ProtectedFolders::new(
-                root.path().join("kratos"),
-                Some(root.path().join("home/.codex")),
-                Some(root.path().join("home")),
+                env.root.path().join("kratos"),
+                Some(env.root.path().join("home/.codex")),
+                Some(env.root.path().join("home")),
             ),
             program: fake_agents::executable("fake-claude"),
-            release_feed: release_feed(root.path()),
-            claude_home: root.path().join("home"),
+            release_feed: release_feed(env.root.path()),
+            claude_home: env.root.path().join("home"),
             env_set,
             stop_timeout: options.stop_timeout,
             idle_close: options.idle_close,
@@ -206,28 +195,29 @@ impl Harness {
         let (limit_stops, stops) = mpsc::unbounded_channel();
         let provider = claude::start(
             settings,
-            hub.clone(),
-            store_thread.clone(),
+            env.hub.clone(),
+            env.store.clone(),
             usage.clone(),
             limit_stops,
         )
         .await
         .unwrap();
-        let events = hub
-            .follow(thread_id.clone(), Seq::BEFORE_FIRST)
-            .await
-            .unwrap();
+        let events = EventFeed::new(
+            env.hub
+                .follow(env.thread_id.clone(), Seq::BEFORE_FIRST)
+                .await
+                .unwrap(),
+        );
         Harness {
-            root,
-            hub,
-            store: store_thread,
+            root: env.root,
+            hub: env.hub,
+            store: env.store,
             provider,
             usage,
             scheduler: SchedulerState::Stopped(stops),
-            thread_id,
-            store_runner,
+            thread_id: env.thread_id,
+            store_runner: env.store_runner,
             events,
-            seen: Vec::new(),
             log,
             fail_start,
         }
@@ -283,11 +273,7 @@ impl Harness {
     }
 
     pub async fn another_thread(&self, name: &str) -> ThreadId {
-        let folder = self.root.path().join(name);
-        std::fs::create_dir_all(&folder).unwrap();
-        self.store
-            .call(move |store| create_thread(store, &folder, ThreadSettings::default()))
-            .await
+        create_another_thread(&self.store, self.root.path(), "claude", name).await
     }
 
     pub fn start_failing(&self, code: i32) {
@@ -328,36 +314,19 @@ impl Harness {
     }
 
     pub async fn launch(&self, n: usize) -> Launch {
-        let deadline = tokio::time::Instant::now() + WAIT;
-        loop {
-            if let Some(launch) = self.launches().get(n - 1) {
-                return launch.clone();
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the provider never started process {n}"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        poll_until(|| async {
+            self.launches()
+                .get(n - 1)
+                .cloned()
+                .ok_or_else(|| format!("the provider never started process {n}"))
+        })
+        .await
     }
 
     pub async fn call(&self, launch: &Launch, method: &str, params: Value) -> Value {
-        let stream = TcpStream::connect(("127.0.0.1", launch.port))
-            .await
-            .unwrap();
-        let (reader, mut writer) = stream.into_split();
-        let line = format!(
-            "{}\n",
-            json!({ "id": 1, "method": method, "params": params })
-        );
-        writer.write_all(line.as_bytes()).await.unwrap();
-        let mut answer = String::new();
-        tokio::time::timeout(WAIT, BufReader::new(reader).read_line(&mut answer))
+        fake_rpc(launch.port, method, params)
             .await
             .expect("the fake answers its control requests")
-            .unwrap();
-        let answer: Value = serde_json::from_str(&answer).unwrap();
-        answer["result"].clone()
     }
 
     pub async fn received(&self, launch: &Launch) -> Vec<Value> {
@@ -386,18 +355,15 @@ impl Harness {
     }
 
     pub async fn wait_written(&self, launch: &Launch, expected: &[&str]) {
-        let deadline = tokio::time::Instant::now() + WAIT;
-        loop {
+        poll_until(|| async {
             let written = self.written(launch).await;
             if written == expected {
-                return;
+                Ok(())
+            } else {
+                Err(format!("written {written:?}, not {expected:?}"))
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "written {written:?}, not {expected:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        })
+        .await;
     }
 
     pub async fn assert_written(&self, launch: &Launch, expected: &[&str]) {
@@ -485,15 +451,14 @@ impl Harness {
     }
 
     pub async fn wait_ended(&self, launch: &Launch) {
-        let deadline = tokio::time::Instant::now() + WAIT;
-        while fake_agents::process_is_running(launch.pid) {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "process {} never ended",
-                launch.pid
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        poll_until(|| async {
+            if !fake_agents::process_is_running(launch.pid) {
+                Ok(())
+            } else {
+                Err(format!("process {} never ended", launch.pid))
+            }
+        })
+        .await;
     }
 
     pub fn is_running(&self, launch: &Launch) -> bool {
@@ -501,27 +466,18 @@ impl Harness {
     }
 
     pub async fn next_event(&mut self) -> ThreadEvent {
-        if self.seen.is_empty() {
-            let page = tokio::time::timeout(WAIT, self.events.next())
-                .await
-                .expect("an event arrives")
-                .expect("a follow never ends")
-                .unwrap();
-            self.seen = page;
-        }
-        self.seen.remove(0)
+        self.events.next_event().await
     }
 
     pub async fn wait_for(
         &mut self,
-        mut wanted: impl FnMut(&ThreadEventBody) -> bool,
+        wanted: impl FnMut(&ThreadEventBody) -> bool,
     ) -> ThreadEventBody {
-        loop {
-            let event = self.next_event().await;
-            if wanted(&event.event) {
-                return event.event;
-            }
-        }
+        self.events.wait_for(wanted).await
+    }
+
+    pub async fn next_continuation(&mut self) -> Continuation {
+        self.events.next_continuation().await
     }
 
     pub async fn log(&self) -> Vec<ThreadEventBody> {
@@ -536,20 +492,11 @@ impl Harness {
     }
 
     pub async fn details(&self) -> ThreadDetails {
-        let thread_id = self.thread_id.clone();
-        self.store
-            .call(move |store| store.thread_details(&thread_id))
-            .await
-            .unwrap()
+        thread_details(&self.store, &self.thread_id).await
     }
 
     pub async fn message(&self, id: &str) -> Message {
-        let (thread_id, id) = (self.thread_id.clone(), message_id(id));
-        self.store
-            .call(move |store| store.message(&thread_id, &id))
-            .await
-            .unwrap()
-            .expect("the message is stored")
+        stored_message(&self.store, &self.thread_id, id).await
     }
 
     pub async fn message_becomes(
@@ -557,41 +504,27 @@ impl Harness {
         id: &str,
         wanted: impl Fn(&kratos_protocol::MessageStatus) -> bool,
     ) -> Message {
-        let deadline = tokio::time::Instant::now() + WAIT;
-        loop {
+        poll_until(|| async {
             let message = self.message(id).await;
             if wanted(&message.status) {
-                return message;
+                Ok(message)
+            } else {
+                Err(format!("message {id} stays {:?}", message.status))
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "message {id} stays {:?}",
-                message.status
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        })
+        .await
     }
 
     pub async fn paused_for(
         &self,
         wanted: impl Fn(&kratos_protocol::PauseReason) -> bool,
     ) -> kratos_protocol::PauseReason {
-        let deadline = tokio::time::Instant::now() + WAIT;
-        loop {
-            let details = self.details().await;
-            if let Some(reason) = details.paused.filter(|reason| wanted(reason)) {
-                return reason;
+        poll_until(|| async {
+            match self.details().await.paused {
+                Some(reason) if wanted(&reason) => Ok(reason),
+                other => Err(format!("the thread is paused for {other:?}")),
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the thread is paused for {:?}",
-                self.details().await.paused
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        })
+        .await
     }
-}
-
-fn create_thread(store: &mut Store, folder: &Path, settings: ThreadSettings) -> ThreadId {
-    create_test_thread(store, folder, "claude", settings)
 }

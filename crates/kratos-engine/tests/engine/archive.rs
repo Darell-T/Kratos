@@ -6,13 +6,15 @@ use kratos_api_client::Client;
 use kratos_engine::worktrees::lock_reason;
 use kratos_protocol::{
     ArchiveThread, ArchivedThread, Cleanup, CreatePullRequest, LeftFiles, Ownership, PlaceRequest,
-    ProjectWorktree, RequiredText, Thread, ThreadDetails, Workspace, WorktreeId, routes,
+    ProjectWorktree, RequiredText, Thread, Workspace, WorktreeId, routes,
 };
 use kratos_store::{Store, WorktreeReservation};
 use serde_json::json;
 use tempfile::TempDir;
 
-use super::running_engine::{Gate, RunningEngine, WAIT, fake_codex_at, post};
+use super::running_engine::{
+    Gate, RunningEngine, WAIT, fake_codex_at, post, thread_details, wait_for_turn,
+};
 use super::thread_places::{
     create, existing, git, new_repository, refusal, request, resolved, take_place, workspace_at,
     worktree_count, worktree_of,
@@ -27,22 +29,6 @@ fn archive(client: &Client, thread: &Thread, files: LeftFiles) -> Cleanup {
         .unwrap();
     assert_eq!(reply.status, 200, "{}", reply.body);
     reply.parse::<ArchivedThread>().unwrap().cleanup
-}
-
-fn details(client: &Client, thread: &Thread) -> ThreadDetails {
-    client
-        .get(&routes::thread(&thread.id))
-        .unwrap()
-        .parse()
-        .unwrap()
-}
-
-fn wait_for_turn(client: &Client, thread: &Thread, running: bool) {
-    let deadline = Instant::now() + WAIT;
-    while details(client, thread).running_turn.is_some() != running {
-        assert!(Instant::now() < deadline, "running stayed {}", !running);
-        std::thread::yield_now();
-    }
 }
 
 fn branch_exists(repository: &Path, branch: &str) -> bool {
@@ -84,7 +70,7 @@ fn archiving_waits_for_the_turn_then_ends_the_threads_process_and_refuses_new_me
         fake_codex_at(port, "test/answers", json!({})).is_none(),
         "the thread's Codex still runs"
     );
-    assert!(details(&client, &thread).archived_at.is_some());
+    assert!(thread_details(&client, &thread).archived_at.is_some());
     let again = client
         .post(
             &routes::thread_messages(&thread.id),
@@ -139,7 +125,7 @@ fn a_thread_running_a_background_command_cannot_be_archived_until_it_ends() {
     assert_eq!(refused.status, 409, "{}", refused.body);
     let message = refused.body["error"].as_str().unwrap();
     assert!(message.contains("background command"), "{message}");
-    assert!(details(&client, &thread).archived_at.is_none());
+    assert!(thread_details(&client, &thread).archived_at.is_none());
     assert!(Path::new(&path).exists());
     engine.fake_codex("test/backgroundTerminals", json!({ "terminals": [] }));
     assert_eq!(archive(&client, &thread, LeftFiles::Keep), Cleanup::Removed);

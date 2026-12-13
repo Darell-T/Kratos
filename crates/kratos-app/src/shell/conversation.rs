@@ -7,13 +7,10 @@ use gpui::{
 };
 use gpui_base::input::{InputEvent, TextareaState};
 
-use super::{
-    CopyFeedback, Playback, Shell,
-    live_link::{self, Runner},
-};
+use super::{CopyFeedback, Shell, live_link::Runner};
 use crate::{
     access::Access,
-    agent::{self, Act, Answer, Status, Turn},
+    agent::{self, Act, Answer, Turn},
     assets::Icon,
     attached,
     composer::{ComposerControls, SendButton, attachment},
@@ -42,7 +39,6 @@ impl Shell {
             }
         }
         self.transcript.scroll_to_bottom();
-        self.start_playback(cx);
         cx.notify();
     }
 
@@ -94,51 +90,6 @@ impl Shell {
         }
     }
 
-    pub(super) fn start_playback(&mut self, cx: &mut Context<Self>) {
-        let task = cx.spawn(async move |shell, cx| {
-            loop {
-                cx.background_executor().timer(agent::TICK).await;
-                let active = shell.update(cx, |shell, cx| {
-                    let (active, due_sends) = shell.advance_turns();
-                    for id in due_sends {
-                        shell.send_live(id, cx);
-                    }
-                    if shell.current().is_some_and(Thread::is_working) {
-                        shell.transcript.scroll_to_bottom();
-                    }
-                    if !active {
-                        shell.playback = Playback::Idle;
-                    }
-                    cx.notify();
-                    active
-                });
-                if !matches!(active, Ok(true)) {
-                    break;
-                }
-            }
-        });
-        self.playback = Playback::Running { _task: task };
-    }
-
-    fn advance_turns(&mut self) -> (bool, Vec<ThreadId>) {
-        let engine = &self.engine;
-        let mut due_sends = Vec::new();
-        let any_active = self.threads.iter_mut().fold(false, |any_active, thread| {
-            let moving = thread.advance();
-            if thread.status() == Status::Done
-                && let Some((text, files)) = thread.reply_mode.pop_queued(0)
-            {
-                let runner = live_link::runner(engine, thread);
-                if append_message(thread, text, files, runner) {
-                    due_sends.push(thread.id);
-                }
-                return true;
-            }
-            moving | any_active
-        });
-        (any_active, due_sends)
-    }
-
     fn stop_active_turn(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.current().map(|thread| thread.id) {
             self.stop_live(id, cx);
@@ -162,7 +113,6 @@ impl Shell {
         self.stop_live(id, cx);
         self.send_to_thread(id, text, files, cx);
         self.transcript.scroll_to_bottom();
-        self.start_playback(cx);
     }
 
     pub(super) fn handle_entry_action(
@@ -200,24 +150,27 @@ impl Shell {
     }
 
     fn retry_turn(&mut self, entry_index: usize, cx: &mut Context<Self>) {
-        let Some(thread) = self.current_mut() else {
+        let Some(id) = self.current().map(|thread| thread.id) else {
+            return;
+        };
+        let Some(runner) = self.thread(id).map(|thread| self.runner(thread)) else {
+            return;
+        };
+        let Some(thread) = self.thread_mut(id) else {
             return;
         };
         thread.reply_mode.clear_editing();
         let has_prompt = entry_index
             .checked_sub(1)
             .is_some_and(|prev| matches!(thread.entries.get(prev), Some(Entry::You { .. })));
-        thread.entries.truncate(entry_index);
-        if thread.is_live() && has_prompt {
-            thread.entries.push(Entry::Agent(Turn::live()));
-            let id = thread.id;
-            self.send_live(id, cx);
-            self.start_playback(cx);
+        if !has_prompt {
             return;
         }
-        let turn = thread.turn(agent::SAMPLE);
-        thread.entries.push(Entry::Agent(turn));
-        self.start_playback(cx);
+        thread.entries.truncate(entry_index);
+        let sends = push_agent_turn(thread, runner);
+        if sends {
+            self.send_live(id, cx);
+        }
     }
 
     pub(super) fn answer_waiting(&mut self, id: ThreadId, answer: Answer, cx: &mut Context<Self>) {
@@ -248,14 +201,9 @@ impl Shell {
         match action {
             Act::Toggle(step) => turn.toggle(step),
             Act::Fold(run, open) => turn.set_open(run, open),
-            Act::Answer(answer) if turn.live_state().is_some() => {
+            Act::Answer(answer) => {
                 let request = turn.live_request();
                 self.answer_live(request, answer, cx);
-            }
-            Act::Answer(answer) => {
-                turn.answer(answer);
-                thread.allowed = turn.allowed();
-                self.start_playback(cx);
             }
             _ => {}
         }
@@ -330,9 +278,6 @@ impl Shell {
             return;
         };
         thread.defaults.access = access;
-        if let Some(turn) = thread.last_turn() {
-            turn.set_allow_all(access == Access::Full);
-        }
     }
 
     pub(super) fn set_plan(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -408,10 +353,6 @@ impl Shell {
             ReplyMode::Normal | ReplyMode::Queue(_) => None,
         }
     }
-
-    pub(super) fn current_changes(&self) -> Vec<&'static crate::diff::Diff> {
-        self.current().map(Thread::changes).unwrap_or_default()
-    }
 }
 
 fn edit_banner(cx: &Context<Shell>) -> AnyElement {
@@ -486,7 +427,7 @@ pub(super) fn composer_input(
     input
 }
 
-fn append_message(
+pub(super) fn append_message(
     thread: &mut Thread,
     text: SharedString,
     files: Vec<SharedString>,
@@ -500,19 +441,22 @@ fn append_message(
     }
     thread.when = "now";
     thread.entries.push(Entry::You { text, files });
-    let (turn, sends) = match runner {
-        Runner::Engine => (Turn::live(), true),
-        Runner::Samples => (thread.turn(agent::SAMPLE), false),
-        Runner::Missing(reason) => {
-            let mut turn = Turn::live();
-            if let Some(live) = turn.live_state_mut() {
-                live.fail(reason);
-            }
-            (turn, false)
+    push_agent_turn(thread, runner)
+}
+
+fn push_agent_turn(thread: &mut Thread, runner: Runner) -> bool {
+    let mut turn = Turn::live();
+    match runner {
+        Runner::Engine => {
+            thread.entries.push(Entry::Agent(turn));
+            true
         }
-    };
-    thread.entries.push(Entry::Agent(turn));
-    sends
+        Runner::Missing(reason) => {
+            turn.live.fail(reason);
+            thread.entries.push(Entry::Agent(turn));
+            false
+        }
+    }
 }
 
 fn banner_row() -> Div {

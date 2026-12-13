@@ -7,11 +7,10 @@ use gpui::{AppContext as _, AsyncApp, Context, SharedString, WeakEntity};
 use kratos_api_client::{ClientError, EventSocket, Followed};
 use kratos_protocol::{ApprovalDecision, ApprovalId, UsageReport};
 
-use super::{EngineState, Shell};
+use super::{EngineState, Shell, conversation::append_message};
 use crate::{
-    agent::Answer,
+    agent::{Answer, Status},
     engine::{self, Engine},
-    sample_data,
     threads::{Thread, ThreadId},
     usage,
 };
@@ -38,10 +37,9 @@ impl Shell {
                             shell.watch_usage(engine.clone(), cx);
                             shell.engine = EngineState::Connected(engine);
                             match saved {
-                                Ok(saved) if sample_data::uses_engine() => {
+                                Ok(saved) => {
                                     shell.show_saved_threads(saved, cx);
                                 }
-                                Ok(_) => {}
                                 Err(error) => {
                                     eprintln!(
                                         "kratos: the engine's threads were not loaded: {error}"
@@ -89,18 +87,6 @@ impl Shell {
         let Some(engine) = self.engine.connected().cloned() else {
             return;
         };
-        let samples: Vec<ThreadId> = self
-            .threads
-            .iter()
-            .filter(|thread| thread.is_sample())
-            .map(|thread| thread.id)
-            .collect();
-        self.threads.retain(|thread| !thread.is_sample());
-        for tab in &mut self.tabs {
-            for &id in &samples {
-                tab.forget(id);
-            }
-        }
         for saved in saved {
             if self
                 .threads
@@ -214,7 +200,7 @@ impl Shell {
                     batch.push(more);
                 }
                 let updated = shell.update(cx, |shell, cx| {
-                    shell.apply_live_events(id, batch);
+                    shell.apply_live_events(id, batch, cx);
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -225,7 +211,7 @@ impl Shell {
         self.following.insert(id, task);
     }
 
-    fn apply_live_events(&mut self, id: ThreadId, batch: Vec<Followed>) {
+    fn apply_live_events(&mut self, id: ThreadId, batch: Vec<Followed>, cx: &mut Context<Self>) {
         let on_screen = self.current().is_some_and(|thread| thread.id == id);
         let Some(thread) = self.thread_mut(id) else {
             return;
@@ -233,8 +219,30 @@ impl Shell {
         let changed = batch
             .into_iter()
             .fold(false, |changed, event| thread.follow(event) | changed);
+        let done = thread.status() == Status::Done;
         if changed && on_screen {
             self.transcript.scroll_to_bottom();
+        }
+        if done {
+            self.drain_queued(id, cx);
+        }
+    }
+
+    fn drain_queued(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(runner) = self.thread(id).map(|thread| self.runner(thread)) else {
+            return;
+        };
+        let Some((text, files)) = self
+            .thread_mut(id)
+            .and_then(|thread| thread.reply_mode.pop_queued(0))
+        else {
+            return;
+        };
+        let should_send = self
+            .thread_mut(id)
+            .is_some_and(|thread| append_message(thread, text, files, runner));
+        if should_send {
+            self.send_live(id, cx);
         }
     }
 
@@ -274,7 +282,6 @@ impl Shell {
 
 pub(super) enum Runner {
     Engine,
-    Samples,
     Missing(SharedString),
 }
 
@@ -363,9 +370,6 @@ fn apply_usage_report(
 }
 
 pub(super) fn runner(engine: &EngineState, thread: &Thread) -> Runner {
-    if !sample_data::uses_engine() {
-        return Runner::Samples;
-    }
     if engine::order(thread).is_none() {
         let provider = thread.defaults.model.subscription.name();
         return Runner::Missing(
@@ -393,8 +397,37 @@ mod tests {
         let thread = Thread::new(0, "t".into(), model);
         match runner(engine, &thread) {
             Runner::Missing(reason) => Some(reason.to_string()),
-            Runner::Engine | Runner::Samples => None,
+            Runner::Engine => None,
         }
+    }
+
+    #[test]
+    fn queued_message_drains_when_live_turn_finishes() {
+        let mut thread = Thread::new(0, "t".into(), Provider::Claude.default_model());
+        thread
+            .entries
+            .push(crate::threads::Entry::Agent(crate::agent::Turn::live()));
+        thread.reply_mode.enqueue(("follow-up".into(), Vec::new()));
+        let finished = Followed::Event(kratos_protocol::ThreadEvent {
+            thread_id: kratos_protocol::ThreadId::new("r1".into()),
+            seq: kratos_protocol::Seq::new(1),
+            at: kratos_protocol::Timestamp::now().unwrap(),
+            event: kratos_protocol::ThreadEventBody::TurnCompleted {
+                turn_id: kratos_protocol::TurnId::new("u1".into()),
+                outcome: kratos_protocol::TurnOutcome::Completed,
+                changes: kratos_protocol::TurnChanges::default(),
+                context: None,
+            },
+        });
+        thread.follow(finished);
+        assert_eq!(thread.status(), Status::Done);
+        let (text, files) = thread
+            .reply_mode
+            .pop_queued(0)
+            .expect("queued item present");
+        assert!(append_message(&mut thread, text, files, Runner::Engine));
+        assert!(thread.reply_mode.queued().is_empty());
+        assert_eq!(thread.entries.len(), 3);
     }
 
     #[test]

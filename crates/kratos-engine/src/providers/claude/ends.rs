@@ -1,12 +1,11 @@
 use kratos_claude_client::{
     IterationTokens, TurnContext, TurnOutcome as ClaudeOutcome, TurnResult,
 };
-use kratos_protocol::{ContextUsage, PauseReason, ThreadEventBody, Timestamp, TurnId, TurnOutcome};
+use kratos_protocol::{ContextUsage, PauseReason, Timestamp, TurnId, TurnOutcome};
 use kratos_store::{StoreError, ThreadWrite};
 
 use super::threads::{Rejection, ThreadState};
-use crate::providers::queue::pause_if_waiting;
-use crate::providers::report_item;
+use crate::providers::recovery::{TurnPause, write_completed_turn};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Stop {
@@ -115,20 +114,16 @@ pub(super) fn context_of(last: IterationTokens, window: Option<i64>) -> Option<C
 }
 
 impl Stop {
-    fn pause(
-        self,
-        write: &mut ThreadWrite<'_>,
-        turn_id: TurnId,
-        error: Option<String>,
-    ) -> Result<(), StoreError> {
+    fn into_pause(self, turn_id: TurnId, error: Option<String>) -> TurnPause {
         match self {
             Stop::UsageLimit { resets_at } => {
-                write.pause(PauseReason::UsageLimit { turn_id, resets_at })?;
-                Ok(())
+                TurnPause::Pause(PauseReason::UsageLimit { turn_id, resets_at })
             }
             Stop::Ordinary => match error {
-                Some(error) => pause_if_waiting(write, PauseReason::TurnFailed { turn_id, error }),
-                None => Ok(()),
+                Some(error) => {
+                    TurnPause::PauseIfWaiting(PauseReason::TurnFailed { turn_id, error })
+                }
+                None => TurnPause::Continue,
             },
         }
     }
@@ -140,27 +135,20 @@ pub(super) fn end_turn(
     end: TurnEnd,
     changes: kratos_protocol::TurnChanges,
 ) -> Result<(), StoreError> {
-    let (outcome, stop, failure) = match end.kind {
-        TurnEndKind::Completed { report } => {
-            if let Some(report) = report {
-                write.append(ThreadEventBody::ItemCompleted {
-                    item: report_item(&turn_id, report),
-                    turn_id: turn_id.clone(),
-                })?;
-            }
-            (TurnOutcome::Completed, Stop::Ordinary, None)
-        }
-        TurnEndKind::Interrupted => (TurnOutcome::Interrupted, Stop::Ordinary, None),
+    let (outcome, stop, failure, report) = match end.kind {
+        TurnEndKind::Completed { report } => (TurnOutcome::Completed, Stop::Ordinary, None, report),
+        TurnEndKind::Interrupted => (TurnOutcome::Interrupted, Stop::Ordinary, None, None),
         TurnEndKind::Failed { error, stop } => (
             TurnOutcome::Failed {
                 error: error.clone(),
             },
             stop,
             Some(error),
+            None,
         ),
     };
-    write.complete_turn(turn_id.clone(), outcome, changes, end.context)?;
-    stop.pause(write, turn_id, failure)
+    let after = stop.into_pause(turn_id.clone(), failure);
+    write_completed_turn(write, turn_id, outcome, report, changes, end.context, after)
 }
 
 #[cfg(test)]

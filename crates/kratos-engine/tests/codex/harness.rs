@@ -1,34 +1,35 @@
 use std::ffi::OsString;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use fake_agents::codex_control::{self, ControlRequest};
-use futures_util::StreamExt;
 use kratos_command_safety::DangerousCommandPlatform;
 use kratos_engine::clock::{Clock, SystemClock};
-use kratos_engine::hub::{EventPages, Hub};
+use kratos_engine::hub::Hub;
 use kratos_engine::mcp::McpServer;
 use kratos_engine::providers::Providers;
 use kratos_engine::providers::Sent;
 use kratos_engine::providers::codex::{self, CodexProvider, CodexSettings, ProtectedFolders};
 use kratos_engine::scheduler::SchedulerHandle;
-use kratos_engine::store_thread::{self, StoreThread};
+use kratos_engine::store_thread::StoreThread;
 use kratos_engine::usage::UsageTracker;
 use kratos_protocol::{
-    Message, MessageOrigin, Seq, ThreadDetails, ThreadEvent, ThreadEventBody, ThreadId,
-    ThreadSettings,
+    Continuation, Message, MessageOrigin, Seq, ThreadDetails, ThreadEvent, ThreadEventBody,
+    ThreadId, ThreadSettings,
 };
-use kratos_store::Store;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
-use super::common::{SchedulerState, create_thread as create_test_thread, wait_store_stopped};
+use super::common::{
+    EventFeed, SchedulerState, TestEnv, another_thread as create_another_thread, fake_rpc,
+    poll_until, poll_until_ctx, stored_message, thread_details, wait_store_stopped,
+};
 pub use super::common::{WAIT, message_id, text_input};
 
 pub struct Options {
@@ -61,8 +62,7 @@ pub struct Harness {
     pub scheduler: SchedulerState,
     pub thread_id: ThreadId,
     store_runner: std::thread::JoinHandle<()>,
-    events: EventPages,
-    seen: Vec<ThreadEvent>,
+    events: EventFeed,
     control: Option<Control>,
     pub control_file: PathBuf,
     next_control_id: u64,
@@ -120,22 +120,11 @@ impl Harness {
     }
 
     pub async fn start_in(root: TempDir, options: Options, thread_id: Option<ThreadId>) -> Harness {
-        #[cfg(windows)]
-        kratos_process::contain_current_process().unwrap();
-        let folder = root.path().join("project");
-        std::fs::create_dir_all(&folder).unwrap();
-        let mut store = Store::open(&root.path().join("kratos")).unwrap();
-        let thread_id = match thread_id {
-            Some(thread_id) => thread_id,
-            None => create_thread(&mut store, &folder, options.settings.clone()),
-        };
-        let (store_thread, jobs) = store_thread::channel();
-        let store_runner = std::thread::spawn(move || jobs.run(store));
-        let hub = Hub::new(store_thread.clone());
+        let env = TestEnv::open(root, thread_id, "codex", options.settings.clone());
         let clock = Arc::new(SwitchClock::default());
         let usage = UsageTracker::with_clock(clock.clone());
-        let control_file = root.path().join(format!("control-{}", uuid_like()));
-        let server_folder = root.path().join("server");
+        let control_file = env.root.path().join(format!("control-{}", uuid_like()));
+        let server_folder = env.root.path().join("server");
         std::fs::create_dir_all(&server_folder).unwrap();
         let mut extra_args = vec!["--control-file".into(), control_file.clone().into()];
         extra_args.extend(options.fake_args);
@@ -144,7 +133,7 @@ impl Harness {
             extra_args,
             env_set: Vec::new(),
             server_folder,
-            protected: ProtectedFolders::new(root.path().join("kratos"), None, None),
+            protected: ProtectedFolders::new(env.root.path().join("kratos"), None, None),
             stop_timeout: options.stop_timeout,
             request_timeout: Duration::from_secs(10),
             platform: options.platform,
@@ -153,29 +142,30 @@ impl Harness {
         let (limit_stops, stops) = mpsc::unbounded_channel();
         let provider = codex::start(
             settings,
-            hub.clone(),
-            store_thread.clone(),
+            env.hub.clone(),
+            env.store.clone(),
             usage.clone(),
             limit_stops,
         )
         .await
         .unwrap();
-        let events = hub
-            .follow(thread_id.clone(), Seq::BEFORE_FIRST)
-            .await
-            .unwrap();
+        let events = EventFeed::new(
+            env.hub
+                .follow(env.thread_id.clone(), Seq::BEFORE_FIRST)
+                .await
+                .unwrap(),
+        );
         Harness {
-            root,
-            hub,
-            store: store_thread,
+            root: env.root,
+            hub: env.hub,
+            store: env.store,
             usage,
             clock,
             provider,
             scheduler: SchedulerState::Stopped(stops),
-            thread_id,
-            store_runner,
+            thread_id: env.thread_id,
+            store_runner: env.store_runner,
             events,
-            seen: Vec::new(),
             control: None,
             control_file,
             next_control_id: 0,
@@ -233,11 +223,7 @@ impl Harness {
     }
 
     pub async fn another_thread(&self, name: &str) -> ThreadId {
-        let folder = self.root.path().join(name);
-        std::fs::create_dir_all(&folder).unwrap();
-        self.store
-            .call(move |store| create_thread(store, &folder, ThreadSettings::default()))
-            .await
+        create_another_thread(&self.store, self.root.path(), "codex", name).await
     }
 
     pub async fn control(&mut self, method: &str, params: Value) -> Value {
@@ -308,20 +294,7 @@ impl Harness {
     }
 
     async fn on_fake(port: u16, method: &str, params: Value) -> Option<Value> {
-        let stream = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
-        let (reader, mut writer) = stream.into_split();
-        let line = format!(
-            "{}\n",
-            json!({ "id": 1, "method": method, "params": params })
-        );
-        writer.write_all(line.as_bytes()).await.ok()?;
-        let mut answer = String::new();
-        tokio::time::timeout(WAIT, BufReader::new(reader).read_line(&mut answer))
-            .await
-            .ok()?
-            .ok()?;
-        let answer: Value = serde_json::from_str(&answer).ok()?;
-        Some(answer["result"].clone())
+        fake_rpc(port, method, params).await
     }
 
     pub async fn turn_requests(&mut self) -> Vec<Value> {
@@ -343,29 +316,27 @@ impl Harness {
     }
 
     pub async fn held(&mut self, method: &str, count: usize) -> Vec<Value> {
-        let deadline = tokio::time::Instant::now() + WAIT;
-        loop {
-            let matching: Vec<Value> = self
+        poll_until_ctx(self, async |harness| {
+            let matching: Vec<Value> = harness
                 .turn_requests()
                 .await
                 .into_iter()
                 .filter(|request| request["method"] == method)
                 .collect();
             if matching.len() >= count {
-                return matching;
+                Ok(matching)
+            } else {
+                Err(format!(
+                    "the fakes hold {} {method} requests, not {count}",
+                    matching.len()
+                ))
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the fakes hold {} {method} requests, not {count}",
-                matching.len()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        })
+        .await
     }
 
     pub async fn fake_of(&self, message_id: &str) -> u16 {
-        let deadline = tokio::time::Instant::now() + WAIT;
-        loop {
+        poll_until(|| async {
             for port in codex_control::every_port(&self.control_file) {
                 let held = Self::on_fake(port, "test/turnRequests", json!({})).await;
                 let started = held.as_ref().and_then(Value::as_array).is_some_and(|held| {
@@ -375,15 +346,12 @@ impl Harness {
                     })
                 });
                 if started {
-                    return port;
+                    return Ok(port);
                 }
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "no fake holds the start of {message_id}"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+            Err(format!("no fake holds the start of {message_id}"))
+        })
+        .await
     }
 
     pub async fn control_at(&self, port: u16, request: ControlRequest) -> Value {
@@ -440,16 +408,19 @@ impl Harness {
 
     pub async fn running_turn_as(&mut self, id: &str, turn_id: &str, origin: MessageOrigin) {
         self.send_as(id, "work", origin).await;
-        let deadline = tokio::time::Instant::now() + WAIT;
-        while !self
-            .turn_requests()
-            .await
-            .iter()
-            .any(|request| request["params"]["clientUserMessageId"] == id)
-        {
-            assert!(tokio::time::Instant::now() < deadline, "{id} never started");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        poll_until_ctx(self, async |harness| {
+            let started = harness
+                .turn_requests()
+                .await
+                .iter()
+                .any(|request| request["params"]["clientUserMessageId"] == id);
+            if started {
+                Ok(())
+            } else {
+                Err(format!("{id} never started"))
+            }
+        })
+        .await;
         self.settle_start(turn_id, "inProgress").await;
         self.wait_for(|event| matches!(event, ThreadEventBody::TurnStarted { .. }))
             .await;
@@ -471,44 +442,26 @@ impl Harness {
     }
 
     pub async fn next_event(&mut self) -> ThreadEvent {
-        if self.seen.is_empty() {
-            let page = tokio::time::timeout(WAIT, self.events.next())
-                .await
-                .expect("an event arrives")
-                .expect("a follow never ends")
-                .unwrap();
-            self.seen = page;
-        }
-        self.seen.remove(0)
+        self.events.next_event().await
     }
 
     pub async fn wait_for(
         &mut self,
-        mut wanted: impl FnMut(&ThreadEventBody) -> bool,
+        wanted: impl FnMut(&ThreadEventBody) -> bool,
     ) -> ThreadEventBody {
-        loop {
-            let event = self.next_event().await;
-            if wanted(&event.event) {
-                return event.event;
-            }
-        }
+        self.events.wait_for(wanted).await
+    }
+
+    pub async fn next_continuation(&mut self) -> Continuation {
+        self.events.next_continuation().await
     }
 
     pub async fn details(&self) -> ThreadDetails {
-        let thread_id = self.thread_id.clone();
-        self.store
-            .call(move |store| store.thread_details(&thread_id))
-            .await
-            .unwrap()
+        thread_details(&self.store, &self.thread_id).await
     }
 
     pub async fn message(&self, id: &str) -> Message {
-        let (thread_id, id) = (self.thread_id.clone(), message_id(id));
-        self.store
-            .call(move |store| store.message(&thread_id, &id))
-            .await
-            .unwrap()
-            .expect("the message is stored")
+        stored_message(&self.store, &self.thread_id, id).await
     }
 
     pub async fn answers(&mut self) -> Vec<Value> {
@@ -520,24 +473,16 @@ impl Harness {
     }
 
     pub async fn answered(&mut self, count: usize) -> Vec<Value> {
-        let deadline = tokio::time::Instant::now() + WAIT;
-        loop {
-            let answers = self.answers().await;
+        poll_until_ctx(self, async |harness| {
+            let answers = harness.answers().await;
             if answers.len() >= count {
-                return answers;
+                Ok(answers)
+            } else {
+                Err(format!("{} answers, not {count}", answers.len()))
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "{} answers, not {count}",
-                answers.len()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        })
+        .await
     }
-}
-
-fn create_thread(store: &mut Store, folder: &Path, settings: ThreadSettings) -> ThreadId {
-    create_test_thread(store, folder, "codex", settings)
 }
 
 fn uuid_like() -> String {

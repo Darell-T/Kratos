@@ -3,7 +3,7 @@ use std::time::Duration;
 use kratos_protocol::{ContinuationState, ThreadEventBody, TurnOutcome};
 use serde_json::json;
 
-use crate::clock::{MINUTE, ManualClock, RESET, at};
+use crate::common::{MINUTE, ManualClock, RESET, at};
 use crate::harness::{A, Harness, Options};
 use crate::usage::{
     limit_failure, next_continuation, open_continuations, options, rate_limit_event,

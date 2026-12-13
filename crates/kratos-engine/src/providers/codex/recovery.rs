@@ -9,11 +9,12 @@ use tokio::sync::mpsc;
 
 use super::CodexSettings;
 use super::actor::Actor;
-use super::turns::After;
 use crate::hub::{Hub, PAGE_BYTES};
 use crate::providers::changes::ChangesRecorder;
-use crate::providers::recovery::{Closed, settle_closed, unfinished_threads};
-use crate::providers::{queue, report_item};
+use crate::providers::queue;
+use crate::providers::recovery::{
+    Closed, TurnPause, settle_closed, unfinished_threads, write_completed_turn,
+};
 use crate::store_thread::StoreThread;
 use crate::usage::{LimitStop, UsageTracker};
 
@@ -40,7 +41,7 @@ pub(super) struct RecordedTurnEnd {
     pub turn: EndingTurn,
     pub outcome: TurnOutcome,
     pub report: Option<serde_json::Value>,
-    pub after: After,
+    pub after: TurnPause,
 }
 
 pub(super) enum SettlingTurn {
@@ -144,20 +145,15 @@ pub(super) fn settle_recorded_turn(
     write: &mut ThreadWrite<'_>,
     recorded: RecordedTurnEnd,
 ) -> Result<(), StoreError> {
-    let turn_id = recorded.turn.id;
-    if let Some(report) = recorded.report {
-        write.append(ThreadEventBody::ItemCompleted {
-            item: report_item(&turn_id, report),
-            turn_id: turn_id.clone(),
-        })?;
-    }
-    write.complete_turn(
-        turn_id,
+    write_completed_turn(
+        write,
+        recorded.turn.id,
         recorded.outcome,
+        recorded.report,
         recorded.turn.changes,
         recorded.turn.context,
-    )?;
-    recorded.after.record(write)
+        recorded.after,
+    )
 }
 
 fn unfinished_codex_work(store: &mut Store) -> Result<BTreeMap<ThreadId, Unfinished>, StoreError> {
