@@ -183,11 +183,7 @@ impl Shell {
         } else if !project.as_os_str().is_empty() {
             project
         } else {
-            std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(std::path::PathBuf::from)
-                .or_else(|| std::env::current_dir().ok())
-                .unwrap_or_default()
+            engine.no_project_folder()
         };
         cx.spawn(async move |shell, cx| {
             let sent = cx
@@ -196,8 +192,7 @@ impl Shell {
                     async move {
                         match existing {
                             Some(thread) => engine
-                                .keep_settings(&thread, &order.settings)
-                                .and_then(|()| engine.send(&thread, &text))
+                                .send_with(&thread, &order.settings, &text)
                                 .map(|()| None),
                             None => engine.start(&folder, &title, order, &text).map(Some),
                         }
