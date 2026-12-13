@@ -206,6 +206,12 @@ fn finding_report(finding: &Value) -> Value {
     })
 }
 
+fn array_field<'a>(value: &'a Value, name: &str) -> Result<&'a Vec<Value>, String> {
+    field(value, name)?
+        .as_array()
+        .ok_or_else(|| format!("{name} is not a list"))
+}
+
 fn review_report(parsed: &Value) -> Result<Value, String> {
     if field(parsed, "ok")? == &json!(false) {
         return invalid_report(parsed);
@@ -216,15 +222,11 @@ fn review_report(parsed: &Value) -> Result<Value, String> {
         "blocked" => return Ok(json!({"outcome": "blocked", "summary": summary})),
         other => camel_to_snake(other),
     };
-    let findings: Vec<Value> = field(value, "findings")?
-        .as_array()
-        .ok_or("findings is not a list")?
+    let findings: Vec<Value> = array_field(value, "findings")?
         .iter()
         .map(finding_report)
         .collect();
-    let still_open: Vec<Value> = field(value, "stillOpen")?
-        .as_array()
-        .ok_or("stillOpen is not a list")?
+    let still_open: Vec<Value> = array_field(value, "stillOpen")?
         .iter()
         .map(|entry| json!({"finding": entry["findingId"], "diagnosis": entry["diagnosis"]}))
         .collect();

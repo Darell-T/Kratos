@@ -456,42 +456,42 @@ fn lane_4_three_rounds_that_end_with_blocking_findings_pause_at_the_cap() {
 }
 
 fn question_routes(log: &[StoredFact]) -> Vec<(Role, &'static str, bool)> {
-    let mut routes = Vec::new();
-    for (index, stored) in log.iter().enumerate() {
-        let Fact::Step(StepFact::TurnEnded { ended, .. }) = &stored.fact else {
-            continue;
-        };
-        let Ended::Reported { reported } = &**ended else {
-            continue;
-        };
-        if !is_question(reported) {
-            continue;
-        }
-        let before = view_of(&log[..index]);
-        let Phase::Active {
-            activity: Activity::Turn { turn, .. },
-        } = &before.phase
-        else {
-            panic!("a question ends a turn");
-        };
-        let after = view_of(&log[..=index]);
-        let to = match &after.phase {
-            Phase::Waiting {
-                waiting: Waiting::Answer,
-            } => "user",
-            Phase::Active {
-                activity: Activity::Turn { turn, .. },
-            } if matches!(turn.work, Work::Answer { .. }) => "planner",
-            other => panic!("a question went to {other:?}"),
-        };
-        let resumed = log[index + 1..].iter().enumerate().any(|(offset, _)| {
-            let later = view_of(&log[..index + 2 + offset]);
-            matches!(&later.phase, Phase::Active { activity: Activity::Turn { turn: again, .. } }
-                if again.step == turn.step && again.message != turn.message)
-        });
-        routes.push((turn.work.role(), to, resumed));
+    (0..log.len())
+        .filter_map(|index| question_route(log, index))
+        .collect()
+}
+
+fn question_route(log: &[StoredFact], index: usize) -> Option<(Role, &'static str, bool)> {
+    let Fact::Step(StepFact::TurnEnded { ended, .. }) = &log[index].fact else {
+        return None;
+    };
+    let Ended::Reported { reported } = &**ended else {
+        return None;
+    };
+    if !is_question(reported) {
+        return None;
     }
-    routes
+    let Phase::Active {
+        activity: Activity::Turn { turn, .. },
+    } = &view_of(&log[..index]).phase
+    else {
+        panic!("a question ends a turn");
+    };
+    let to = match &view_of(&log[..=index]).phase {
+        Phase::Waiting {
+            waiting: Waiting::Answer,
+        } => "user",
+        Phase::Active {
+            activity: Activity::Turn { turn, .. },
+        } if matches!(turn.work, Work::Answer { .. }) => "planner",
+        other => panic!("a question went to {other:?}"),
+    };
+    let resumed = log[index + 1..].iter().enumerate().any(|(offset, _)| {
+        let later = view_of(&log[..index + 2 + offset]);
+        matches!(&later.phase, Phase::Active { activity: Activity::Turn { turn: again, .. } }
+            if again.step == turn.step && again.message != turn.message)
+    });
+    Some((turn.work.role(), to, resumed))
 }
 
 fn is_question(reported: &Reported) -> bool {

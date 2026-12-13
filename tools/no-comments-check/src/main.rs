@@ -6,7 +6,6 @@ use proc_macro2::{LineColumn, Span, TokenStream, TokenTree};
 
 const SCANNED: [&str; 2] = ["crates", "tools"];
 const VENDORED: &str = "kratos-command-safety";
-const COMPLEXITY_GATE_EXEMPTION: &str = "// #lizard forgives";
 
 fn main() -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -100,17 +99,12 @@ fn comment_starts(source: &str, ranges: &[(usize, usize)]) -> Vec<usize> {
         cursor = cursor.max(end);
     }
     starts.extend(text_lines(source, cursor, source.len()));
-    starts.retain(|start| !is_complexity_gate_exemption(&source[*start..]));
     starts.dedup();
     starts
 }
 
 fn is_comment(text: &str) -> bool {
     text.starts_with("//") || text.starts_with("/*")
-}
-
-fn is_complexity_gate_exemption(text: &str) -> bool {
-    text.lines().next().map(str::trim_end) == Some(COMPLEXITY_GATE_EXEMPTION)
 }
 
 fn text_lines(source: &str, from: usize, to: usize) -> Vec<usize> {
@@ -185,16 +179,10 @@ mod tests {
     }
 
     #[test]
-    fn an_explanation_under_the_exemption_is_still_a_comment() {
-        let source = "// #lizard forgives\n// one arm per variant\nfn a() {}\n";
-        assert_eq!(comment_lines(source), vec![2]);
-    }
-
-    #[test]
-    fn only_the_bare_complexity_gate_exemption_is_allowed() {
+    fn complexity_gate_exemptions_are_rejected_as_comments() {
         let bare = "// #lizard forgives\nfn a() {}\n";
         let explained = "// #lizard forgives: one arm per variant\nfn a() {}\n";
-        assert!(comment_lines(bare).is_empty());
+        assert_eq!(comment_lines(bare), vec![1]);
         assert_eq!(comment_lines(explained), vec![1]);
     }
 }

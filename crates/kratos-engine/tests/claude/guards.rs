@@ -159,6 +159,20 @@ async fn hook(
     response(harness, launch, id).await
 }
 
+async fn next_completed_turn(
+    harness: &mut Harness,
+) -> (kratos_protocol::TurnOutcome, kratos_protocol::TurnChanges) {
+    let ThreadEventBody::TurnCompleted {
+        outcome, changes, ..
+    } = harness
+        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
+        .await
+    else {
+        unreachable!()
+    };
+    (outcome, changes)
+}
+
 #[tokio::test]
 async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_last_command() {
     let mut harness = Harness::start(Options {
@@ -224,12 +238,7 @@ async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_la
     )
     .await;
     harness.finish(&launch, &[A], json!({})).await;
-    let ThreadEventBody::TurnCompleted { changes, .. } = harness
-        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
-        .await
-    else {
-        unreachable!()
-    };
+    let (_, changes) = next_completed_turn(&mut harness).await;
     assert_eq!(changes.files, ["a.ts", "b.ts"]);
     assert!(changes.edited_since_command() && changes.ran_command());
     harness.send(B, B).await;
@@ -263,12 +272,7 @@ async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_la
     )
     .await;
     harness.finish(&launch, &[B], json!({})).await;
-    let ThreadEventBody::TurnCompleted { changes, .. } = harness
-        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
-        .await
-    else {
-        unreachable!()
-    };
+    let (_, changes) = next_completed_turn(&mut harness).await;
     assert_eq!(changes.files, ["n.ipynb", "m.ts"]);
     assert!(!changes.edited_since_command());
     harness.send(C, C).await;
@@ -284,12 +288,7 @@ async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_la
     )
     .await;
     harness.finish(&launch, &[C], json!({})).await;
-    let ThreadEventBody::TurnCompleted { changes, .. } = harness
-        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
-        .await
-    else {
-        unreachable!()
-    };
+    let (_, changes) = next_completed_turn(&mut harness).await;
     assert!(changes.files.is_empty());
     assert!(!changes.edited_since_command() && !changes.ran_command());
     harness.send(D, D).await;
@@ -305,12 +304,7 @@ async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_la
     )
     .await;
     harness.finish(&launch, &[D], json!({})).await;
-    let ThreadEventBody::TurnCompleted { changes, .. } = harness
-        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
-        .await
-    else {
-        unreachable!()
-    };
+    let (_, changes) = next_completed_turn(&mut harness).await;
     assert_eq!(changes.files, ["e.ts"]);
     assert!(changes.edited_since_command() && !changes.ran_command());
     harness.send(E, E).await;
@@ -326,14 +320,7 @@ async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_la
     )
     .await;
     harness.exit(&launch, 3).await;
-    let ThreadEventBody::TurnCompleted {
-        changes, outcome, ..
-    } = harness
-        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
-        .await
-    else {
-        unreachable!()
-    };
+    let (outcome, changes) = next_completed_turn(&mut harness).await;
     assert!(matches!(
         outcome,
         kratos_protocol::TurnOutcome::Failed { .. }
@@ -360,12 +347,7 @@ async fn reports_the_files_each_turn_edited_and_whether_one_changed_after_the_la
     harness
         .finish(&last, &["00000000-0000-4000-8000-00000000000f"], json!({}))
         .await;
-    let ThreadEventBody::TurnCompleted { changes, .. } = harness
-        .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
-        .await
-    else {
-        unreachable!()
-    };
+    let (_, changes) = next_completed_turn(&mut harness).await;
     assert!(changes.files.is_empty());
     assert!(!changes.edited_since_command() && !changes.ran_command());
 }

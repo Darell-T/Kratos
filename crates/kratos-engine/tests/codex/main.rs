@@ -5,6 +5,8 @@
 
 mod approvals;
 mod commands;
+#[path = "../common/mod.rs"]
+mod common;
 mod events;
 mod guards;
 mod harness;

@@ -8,6 +8,24 @@ use std::time::Duration;
 use fake_agents::codex_control;
 use serde_json::{Value, json};
 
+fn load_state(fake: &Mutex<Fake>, arguments: &[String]) {
+    let Some(path) = flag_or_variable(arguments, "--state-file", "FAKE_CODEX_STATE_FILE") else {
+        return;
+    };
+    let text = std::fs::read_to_string(path).expect("the state file is readable");
+    let state: Value = serde_json::from_str(&text).expect("the state file is JSON");
+    let mut fake = lock(fake);
+    for thread in state["threads"].as_array().into_iter().flatten() {
+        let thread_id = thread["id"].as_str().unwrap_or_default().to_owned();
+        fake.threads.insert(thread_id, thread.clone());
+    }
+    if !state["rateLimits"].is_null() {
+        fake.rate_limits = Some(state["rateLimits"].clone());
+    }
+    fake.sandbox_readiness = state["sandboxReadiness"].as_str().map(str::to_owned);
+    fake.sandbox_setup = state["sandboxSetup"].clone();
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.iter().any(|argument| argument == "--sleep") {
@@ -15,25 +33,11 @@ fn main() {
         return;
     }
     let fake = Arc::new(Mutex::new(Fake {
-        initialize: InitializeMode::from_arguments(&arguments),
-        closing_on_resume: arguments.iter().any(|arg| arg == "--closing-on-resume"),
-        fail_resume: arguments.iter().any(|argument| argument == "--fail-resume"),
+        init: InitState::Pending(InitializeMode::from_arguments(&arguments)),
+        resume: ResumeBehavior::from_arguments(&arguments),
         ..Fake::default()
     }));
-    if let Some(path) = flag_or_variable(&arguments, "--state-file", "FAKE_CODEX_STATE_FILE") {
-        let text = std::fs::read_to_string(path).expect("the state file is readable");
-        let state: Value = serde_json::from_str(&text).expect("the state file is JSON");
-        let mut fake = lock(&fake);
-        for thread in state["threads"].as_array().into_iter().flatten() {
-            let thread_id = thread["id"].as_str().unwrap_or_default().to_owned();
-            fake.threads.insert(thread_id, thread.clone());
-        }
-        if !state["rateLimits"].is_null() {
-            fake.rate_limits = Some(state["rateLimits"].clone());
-        }
-        fake.sandbox_readiness = state["sandboxReadiness"].as_str().map(str::to_owned);
-        fake.sandbox_setup = state["sandboxSetup"].clone();
-    }
+    load_state(&fake, &arguments);
     if let Some(path) = flag_or_variable(&arguments, "--control-file", "FAKE_CODEX_CONTROL_FILE") {
         serve_control(fake.clone(), &path);
     }
@@ -133,18 +137,43 @@ impl InitializeMode {
     }
 }
 
+enum InitState {
+    Pending(InitializeMode),
+    Ready,
+}
+
+impl Default for InitState {
+    fn default() -> Self {
+        Self::Pending(InitializeMode::Answer)
+    }
+}
+
 #[derive(Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each bool is a separate test switch or fact a test can combine freely"
-)]
+enum ResumeBehavior {
+    #[default]
+    Normal,
+    MissingRollout,
+    Closing,
+}
+
+impl ResumeBehavior {
+    fn from_arguments(arguments: &[String]) -> Self {
+        if arguments.iter().any(|arg| arg == "--closing-on-resume") {
+            Self::Closing
+        } else if arguments.iter().any(|arg| arg == "--fail-resume") {
+            Self::MissingRollout
+        } else {
+            Self::Normal
+        }
+    }
+}
+
+#[derive(Default)]
 struct Fake {
     turn_observer: Option<TcpStream>,
-    initialize: InitializeMode,
-    fail_resume: bool,
-    closing_on_resume: bool,
+    init: InitState,
+    resume: ResumeBehavior,
     fail_next_fork: bool,
-    initialized: bool,
     held_log: Vec<Value>,
     held: Vec<Held>,
     background_terminals: Vec<Value>,
@@ -176,7 +205,7 @@ impl Fake {
     fn receive(&mut self, message: Value) -> Vec<Out> {
         let method = message["method"].as_str().map(str::to_owned);
         match method.as_deref() {
-            Some("initialized") => self.initialized = true,
+            Some("initialized") => self.init = InitState::Ready,
             Some(method) => self.request(message["id"].clone(), method, &message["params"]),
             None => self.answered(&message),
         }
@@ -207,7 +236,6 @@ impl Fake {
         self.send(json!({ "method": "test/answeredWithId", "params": with_id }));
     }
 
-    // #lizard forgives
     fn request(&mut self, id: Value, method: &str, params: &Value) {
         if method.starts_with("test/") {
             return self.control(&id, method, params);
@@ -215,105 +243,144 @@ impl Fake {
         if method == "initialize" {
             return self.initialize(id, params);
         }
-        if !self.initialized {
+        if !matches!(self.init, InitState::Ready) {
             return self.fail(&id, -32002, "Not initialized");
         }
         if HELD_METHODS.contains(&method) {
-            if let Some(observer) = &mut self.turn_observer {
-                writeln!(
-                    observer,
-                    "{}",
-                    json!({ "method": method, "params": params })
-                )
-                .expect("the benchmark observer stays connected");
-            }
-            let received_at = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_nanos());
-            self.held_log.push(
-                json!({ "method": method, "params": params, "receivedAt": received_at.to_string() }),
-            );
-            self.held.push(Held {
-                id,
-                method: method.to_owned(),
-                params: params.clone(),
-                received_at: received_at.to_string(),
-            });
-            return;
+            return self.hold(id, method, params);
         }
+        if method.starts_with("thread/") {
+            return self.request_thread(&id, method, params);
+        }
+        if method.starts_with("windowsSandbox/") {
+            return self.request_sandbox(&id, method, params);
+        }
+        self.request_other(&id, method, params);
+    }
+
+    fn hold(&mut self, id: Value, method: &str, params: &Value) {
+        if let Some(observer) = &mut self.turn_observer {
+            writeln!(
+                observer,
+                "{}",
+                json!({ "method": method, "params": params })
+            )
+            .expect("the benchmark observer stays connected");
+        }
+        let received_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+            .to_string();
+        self.held_log
+            .push(json!({ "method": method, "params": params, "receivedAt": received_at }));
+        self.held.push(Held {
+            id,
+            method: method.to_owned(),
+            params: params.clone(),
+            received_at,
+        });
+    }
+
+    fn request_thread(&mut self, id: &Value, method: &str, params: &Value) {
         match method {
-            "command/exec/terminate" => {
-                self.held_log.push(json!({ "method": method, "params": params }));
-                if let Some(index) = self.held.iter().position(|held| held.method == "command/exec" && held.params["processId"] == params["processId"]) {
-                    let held = self.held.remove(index);
-                    self.reply(&held.id, json!({ "exitCode": 1, "stdout": "", "stderr": "Command terminated" }));
-                }
-                self.reply(&id, json!({}));
-            }
-            "thread/start" => self.start_thread(&id, params),
-            "thread/resume" => self.resume_thread(&id, params),
-            "thread/fork" => self.fork_thread(&id, params),
+            "thread/start" => self.start_thread(id, params),
+            "thread/resume" => self.resume_thread(id, params),
+            "thread/fork" => self.fork_thread(id, params),
             "thread/read" => {
                 let thread = self.thread(params["threadId"].as_str().unwrap_or_default(), None);
-                self.reply(&id, json!({ "thread": thread }));
+                self.reply(id, json!({ "thread": thread }));
             }
             "thread/unsubscribe" => {
                 self.thread_log
                     .push(json!({ "method": "thread/unsubscribe", "params": params }));
-                self.reply(&id, json!({ "status": "unsubscribed" }));
+                self.reply(id, json!({ "status": "unsubscribed" }));
             }
             "thread/backgroundTerminals/list" => {
                 self.background_terminal_lists += 1;
                 let data = Value::Array(self.background_terminals.clone());
-                self.reply(&id, json!({ "data": data }));
+                self.reply(id, json!({ "data": data }));
             }
-            "model/list" => self.models(&id, params),
-            "skills/list" => {
-                let skills = skills(params);
-                self.reply(&id, skills);
-            }
-            "plugin/installed" => {
-                let plugins = plugins(params);
-                self.reply(&id, plugins);
-            }
-            "account/read" => self.reply(
-                &id,
-                json!({ "account": { "type": "chatgpt", "email": "fake@example.invalid", "planType": "plus" }, "requiresOpenaiAuth": true }),
-            ),
-            "account/rateLimits/read" => match self.rate_limits.clone() {
-                Some(read) if read.get("error").is_some() => self.fail(
-                    &id,
-                    read["code"].as_i64().unwrap_or(-32600),
-                    read["error"].as_str().unwrap_or("error"),
-                ),
-                Some(read) => self.reply(&id, read),
-                None => self.fail(
-                    &id,
-                    -32600,
-                    "codex account authentication required to read rate limits",
-                ),
-            },
+            _ => self.fail(id, -32601, &format!("Method not found: {method}")),
+        }
+    }
+
+    fn request_sandbox(&mut self, id: &Value, method: &str, params: &Value) {
+        self.sandbox_log
+            .push(json!({ "method": method, "params": params }));
+        match method {
             "windowsSandbox/readiness" => {
-                self.sandbox_log.push(json!({ "method": method, "params": params }));
-                self.reply(&id, json!({ "status": self.sandbox_readiness.as_deref().unwrap_or("ready") }));
+                self.reply(
+                    id,
+                    json!({ "status": self.sandbox_readiness.as_deref().unwrap_or("ready") }),
+                );
             }
             "windowsSandbox/setupStart" => {
-                self.sandbox_log.push(json!({ "method": method, "params": params }));
                 self.pending_sandbox_mode = Some(params["mode"].clone());
-                self.reply(&id, json!({ "started": true }));
+                self.reply(id, json!({ "started": true }));
                 if self.sandbox_setup["hold"] != true {
                     self.finish_sandbox_setup();
                 }
             }
-            method => self.fail(&id, -32601, &format!("Method not found: {method}")),
+            _ => self.fail(id, -32601, &format!("Method not found: {method}")),
+        }
+    }
+
+    fn request_other(&mut self, id: &Value, method: &str, params: &Value) {
+        match method {
+            "command/exec/terminate" => {
+                self.held_log
+                    .push(json!({ "method": method, "params": params }));
+                if let Some(index) = self.held.iter().position(|held| {
+                    held.method == "command/exec"
+                        && held.params["processId"] == params["processId"]
+                }) {
+                    let held = self.held.remove(index);
+                    self.reply(
+                        &held.id,
+                        json!({ "exitCode": 1, "stdout": "", "stderr": "Command terminated" }),
+                    );
+                }
+                self.reply(id, json!({}));
+            }
+            "model/list" => self.models(id, params),
+            "skills/list" => {
+                let skills = skills(params);
+                self.reply(id, skills);
+            }
+            "plugin/installed" => {
+                let plugins = plugins(params);
+                self.reply(id, plugins);
+            }
+            "account/read" => self.reply(
+                id,
+                json!({ "account": { "type": "chatgpt", "email": "fake@example.invalid", "planType": "plus" }, "requiresOpenaiAuth": true }),
+            ),
+            "account/rateLimits/read" => self.rate_limits_reply(id),
+            _ => self.fail(id, -32601, &format!("Method not found: {method}")),
+        }
+    }
+
+    fn rate_limits_reply(&mut self, id: &Value) {
+        match self.rate_limits.clone() {
+            Some(read) if read.get("error").is_some() => self.fail(
+                id,
+                read["code"].as_i64().unwrap_or(-32600),
+                read["error"].as_str().unwrap_or("error"),
+            ),
+            Some(read) => self.reply(id, read),
+            None => self.fail(
+                id,
+                -32600,
+                "codex account authentication required to read rate limits",
+            ),
         }
     }
 
     fn initialize(&mut self, id: Value, params: &Value) {
-        match self.initialize {
-            InitializeMode::Answer => {}
-            InitializeMode::Hang => return,
-            InitializeMode::Malformed => return self.reply(&id, json!({})),
+        match &self.init {
+            InitState::Pending(InitializeMode::Answer) | InitState::Ready => {}
+            InitState::Pending(InitializeMode::Hang) => return,
+            InitState::Pending(InitializeMode::Malformed) => return self.reply(&id, json!({})),
         }
         let client = &params["clientInfo"];
         self.reply(
@@ -344,21 +411,24 @@ impl Fake {
         self.thread_log
             .push(json!({ "method": "thread/resume", "params": params }));
         let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
-        if self.closing_on_resume {
-            return self.fail(
-                id,
-                -32600,
-                &format!(
-                    "thread {thread_id} is closing; retry thread/resume after the thread is closed"
-                ),
-            );
-        }
-        if self.fail_resume {
-            return self.fail(
-                id,
-                -32600,
-                &format!("no rollout found for thread id {thread_id}"),
-            );
+        match self.resume {
+            ResumeBehavior::Closing => {
+                return self.fail(
+                    id,
+                    -32600,
+                    &format!(
+                        "thread {thread_id} is closing; retry thread/resume after the thread is closed"
+                    ),
+                );
+            }
+            ResumeBehavior::MissingRollout => {
+                return self.fail(
+                    id,
+                    -32600,
+                    &format!("no rollout found for thread id {thread_id}"),
+                );
+            }
+            ResumeBehavior::Normal => {}
         }
         let mut thread = self.thread(&thread_id, params["cwd"].as_str());
         if let Some(model) = params["model"].as_str() {
@@ -407,22 +477,73 @@ impl Fake {
         self.reply(id, pages.get(page).cloned().unwrap_or(Value::Null));
     }
 
-    // #lizard forgives
     fn control(&mut self, id: &Value, method: &str, params: &Value) {
         match method {
-            "test/observeTurns" => {
-                let port = params["port"]
-                    .as_u64()
-                    .and_then(|port| u16::try_from(port).ok())
-                    .expect("the observer port is a TCP port number");
-                let observer = TcpStream::connect(("127.0.0.1", port))
-                    .expect("the turn observer is listening");
-                observer
-                    .set_nodelay(true)
-                    .expect("the observer socket accepts nodelay");
-                self.turn_observer = Some(observer);
-                self.reply(id, json!({}));
+            codex_control::SETTLE_TURN => self.settle(id, params),
+            codex_control::ASK => self.ask_control(id, params),
+            codex_control::EMIT => {
+                self.emit(params);
+                self.reply(id, Value::Null);
             }
+            _ => {
+                if !self.control_queries(id, method, params)
+                    && !self.control_config(id, method, params)
+                {
+                    self.control_runtime(id, method, params);
+                }
+            }
+        }
+    }
+
+    fn ask_control(&mut self, id: &Value, params: &Value) {
+        let request_id = match &params["requestId"] {
+            Value::Null => json!("ask-1"),
+            request_id => request_id.clone(),
+        };
+        self.send(
+            json!({ "id": request_id, "method": params["method"], "params": params["params"] }),
+        );
+        self.reply(id, Value::Null);
+    }
+
+    fn control_queries(&mut self, id: &Value, method: &str, params: &Value) -> bool {
+        match method {
+            "test/sandboxRequests" => self.reply(id, json!(self.sandbox_log)),
+            "test/turnRequests" => self.reply(id, Value::Array(self.held_log.clone())),
+            "test/threadRequests" => self.reply(id, Value::Array(self.thread_log.clone())),
+            "test/answers" => self.reply(id, Value::Array(self.answers.clone())),
+            "test/echo" => self.reply(id, params.clone()),
+            "test/heldNow" => {
+                let held: Vec<Value> = self
+                    .held
+                    .iter()
+                    .map(|held| {
+                        json!({ "method": held.method, "params": held.params, "receivedAt": held.received_at })
+                    })
+                    .collect();
+                self.reply(id, Value::Array(held));
+            }
+            "test/backgroundTerminalLists" => {
+                self.reply(id, json!(self.background_terminal_lists));
+            }
+            "test/environment" => self.reply(
+                id,
+                json!({
+                    "codexHome": std::env::var("CODEX_HOME").ok(),
+                    "npmConfigCache": std::env::var("npm_config_cache").ok(),
+                    "cwd": std::env::current_dir().ok(),
+                    "arguments": std::env::args().skip(1).collect::<Vec<_>>(),
+                }),
+            ),
+            "test/pid" => self.reply(id, json!(std::process::id())),
+            _ => return false,
+        }
+        true
+    }
+
+    fn control_config(&mut self, id: &Value, method: &str, params: &Value) -> bool {
+        match method {
+            "test/observeTurns" => self.connect_observer(id, params),
             "test/setThread" => {
                 let thread = params["thread"].clone();
                 let thread_id = thread["id"].as_str().unwrap_or_default().to_owned();
@@ -441,59 +562,29 @@ impl Fake {
                 self.sandbox_readiness = params["status"].as_str().map(str::to_owned);
                 self.reply(id, Value::Null);
             }
-            "test/sandboxRequests" => self.reply(id, json!(self.sandbox_log)),
             "test/releaseSandboxSetup" => {
                 self.finish_sandbox_setup();
                 self.reply(id, Value::Null);
             }
-            "test/turnRequests" => {
-                let log = Value::Array(self.held_log.clone());
-                self.reply(id, log);
+            "test/backgroundTerminals" => {
+                self.background_terminals =
+                    params["terminals"].as_array().cloned().unwrap_or_default();
+                self.reply(id, Value::Null);
             }
-            "test/threadRequests" => {
-                let log = Value::Array(self.thread_log.clone());
-                self.reply(id, log);
-            }
-            "test/answers" => {
-                let answers = Value::Array(self.answers.clone());
-                self.reply(id, answers);
-            }
-            codex_control::SETTLE_TURN => self.settle(id, params),
-            "test/echo" => self.reply(id, params.clone()),
+            _ => return false,
+        }
+        true
+    }
+
+    fn control_runtime(&mut self, id: &Value, method: &str, params: &Value) {
+        match method {
             "test/fail" => self.fail(id, -32000, "boom"),
             "test/failNextFork" => {
                 self.fail_next_fork = true;
                 self.reply(id, Value::Null);
             }
-            "test/environment" => self.reply(
-                id,
-                json!({
-                    "codexHome": std::env::var("CODEX_HOME").ok(),
-                    "npmConfigCache": std::env::var("npm_config_cache").ok(),
-                    "cwd": std::env::current_dir().ok(),
-                    "arguments": std::env::args().skip(1).collect::<Vec<_>>(),
-                }),
-            ),
             "test/notify" => {
                 self.send(json!({ "method": "test/notified", "params": params }));
-                self.reply(id, Value::Null);
-            }
-            "test/heldNow" => {
-                let held: Vec<Value> = self
-                    .held
-                    .iter()
-                    .map(|held| {
-                        json!({ "method": held.method, "params": held.params, "receivedAt": held.received_at })
-                    })
-                    .collect();
-                self.reply(id, Value::Array(held));
-            }
-            "test/backgroundTerminalLists" => {
-                self.reply(id, json!(self.background_terminal_lists));
-            }
-            "test/backgroundTerminals" => {
-                self.background_terminals =
-                    params["terminals"].as_array().cloned().unwrap_or_default();
                 self.reply(id, Value::Null);
             }
             "test/noise" => {
@@ -505,26 +596,25 @@ impl Fake {
                 let _ = stdout.write_all(b"\xff\xfe not text\n");
                 let _ = stdout.flush();
             }
-            "test/pid" => self.reply(id, json!(std::process::id())),
-            codex_control::ASK => {
-                let request_id = match &params["requestId"] {
-                    Value::Null => json!("ask-1"),
-                    request_id => request_id.clone(),
-                };
-                self.send(
-                    json!({ "id": request_id, "method": params["method"], "params": params["params"] }),
-                );
-                self.reply(id, Value::Null);
-            }
-            codex_control::EMIT => {
-                self.emit(params);
-                self.reply(id, Value::Null);
-            }
             "test/spawnChild" => self.reply(id, json!(spawn_sleeper())),
             "test/exit" => self.exit(params["code"].as_i64().unwrap_or(0) as i32),
             "test/hang" => {}
             method => self.fail(id, -32601, &format!("Method not found: {method}")),
         }
+    }
+
+    fn connect_observer(&mut self, id: &Value, params: &Value) {
+        let port = params["port"]
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .expect("the observer port is a TCP port number");
+        let observer =
+            TcpStream::connect(("127.0.0.1", port)).expect("the turn observer is listening");
+        observer
+            .set_nodelay(true)
+            .expect("the observer socket accepts nodelay");
+        self.turn_observer = Some(observer);
+        self.reply(id, json!({}));
     }
 
     fn exit(&self, code: i32) -> ! {

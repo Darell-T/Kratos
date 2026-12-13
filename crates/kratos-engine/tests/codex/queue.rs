@@ -412,7 +412,7 @@ async fn a_limit_failure_after_stop_is_interrupted_and_does_not_pause() {
     ));
     assert!(harness.details().await.paused.is_none());
     assert!(matches!(
-        harness.stops.as_mut().unwrap().try_recv(),
+        harness.scheduler.stops_mut().unwrap().try_recv(),
         Err(tokio::sync::mpsc::error::TryRecvError::Empty)
     ));
 }

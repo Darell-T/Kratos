@@ -278,16 +278,21 @@ impl ScriptedTask {
             Step::Check { check } => Fact::Step(StepFact::EvidenceChecked {
                 checked: Box::new(self.script.evidence_for(check, &mut self.commands_ran)),
             }),
-            Step::ApplyRoles { .. } if self.script.role_change_fails => {
-                Fact::Roles(RolesFact::RoleChangeRejected {
-                    reason: "the reviewer is not signed in".to_owned(),
-                })
-            }
-            Step::ApplyRoles { .. } => Fact::Roles(RolesFact::RolesReassigned),
+            Step::ApplyRoles { .. } => self.apply_roles(),
             Step::HandOffAccount { step, .. } => self.hand_off(*step),
             Step::HandToScheduler { step, .. } => self.schedule(*step),
             Step::Cleanup { .. } => Fact::Task(TaskFact::Cleaned { leftover: vec![] }),
             Step::Wait { .. } => unreachable!("run() returns before executing a wait"),
+        }
+    }
+
+    fn apply_roles(&self) -> Fact {
+        if self.script.role_change_fails {
+            Fact::Roles(RolesFact::RoleChangeRejected {
+                reason: "the reviewer is not signed in".to_owned(),
+            })
+        } else {
+            Fact::Roles(RolesFact::RolesReassigned)
         }
     }
 

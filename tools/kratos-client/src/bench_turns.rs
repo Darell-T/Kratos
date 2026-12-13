@@ -34,21 +34,9 @@ pub struct TurnBenchReport {
 pub fn bench_turns(client: &Client, control_file: &Path) -> Result<TurnBenchReport, BenchError> {
     client.get(routes::USAGE)?.parse::<Value>()?;
     let threads = create_threads(client)?;
-    let mut socket = client.connect_events(&[])?;
-    for thread in &threads {
-        socket.subscribe(&thread.id, Seq::BEFORE_FIRST)?;
-    }
+    let mut socket = subscribe_all(client, &threads)?;
     let mut fakes = warm_sessions(client, control_file, &threads, &mut socket)?;
-    let mut dispatch = Vec::with_capacity(TURNS);
-    let mut completion = Vec::with_capacity(TURNS);
-    for number in THREADS..THREADS + TURNS {
-        let thread = &threads[number % THREADS];
-        let (control, observer) = &mut fakes[number % THREADS];
-        let (sent, completed) =
-            measure_turn(client, thread, number, observer, control, &mut socket)?;
-        dispatch.push(sent);
-        completion.push(completed);
-    }
+    let (dispatch, completion) = measure_turns(client, &threads, &mut fakes, &mut socket)?;
     Ok(TurnBenchReport {
         threads: THREADS,
         warmup_turns: THREADS,
@@ -56,6 +44,32 @@ pub fn bench_turns(client: &Client, control_file: &Path) -> Result<TurnBenchRepo
         completion: BenchReport::from_latencies(completion),
         measurement: "Upper bounds: client POST to fake turn/start receipt; completion injection to client event. Includes localhost transport; excludes model time and eight warmup turns.",
     })
+}
+
+fn subscribe_all(client: &Client, threads: &[Thread]) -> Result<EventSocket, BenchError> {
+    let mut socket = client.connect_events(&[])?;
+    for thread in threads {
+        socket.subscribe(&thread.id, Seq::BEFORE_FIRST)?;
+    }
+    Ok(socket)
+}
+
+fn measure_turns(
+    client: &Client,
+    threads: &[Thread],
+    fakes: &mut [(Control, Observer)],
+    socket: &mut EventSocket,
+) -> Result<(Vec<Duration>, Vec<Duration>), BenchError> {
+    let mut dispatch = Vec::with_capacity(TURNS);
+    let mut completion = Vec::with_capacity(TURNS);
+    for number in THREADS..THREADS + TURNS {
+        let thread = &threads[number % THREADS];
+        let (control, observer) = &mut fakes[number % THREADS];
+        let (sent, completed) = measure_turn(client, thread, number, observer, control, socket)?;
+        dispatch.push(sent);
+        completion.push(completed);
+    }
+    Ok((dispatch, completion))
 }
 
 fn warm_sessions(
@@ -208,13 +222,47 @@ fn started_thread<'a>(request: &'a Value, message_id: &str) -> Result<&'a str, B
     }
 }
 
+fn check_completion_message(
+    text: &str,
+    thread_id: &kratos_protocol::ThreadId,
+    turn_id: &str,
+) -> Result<bool, BenchError> {
+    let message: ServerMessage =
+        serde_json::from_str(text).map_err(|source| ClientError::Json {
+            what: "benchmark event",
+            source,
+        })?;
+    match message {
+        ServerMessage::Event { event } => {
+            if let ThreadEventBody::TurnCompleted {
+                turn_id: completed_id,
+                outcome,
+                ..
+            } = event.event
+            {
+                if (&event.thread_id, completed_id.as_str()) != (thread_id, turn_id)
+                    || outcome != TurnOutcome::Completed
+                {
+                    return Err(BenchError::Failed(format!(
+                        "unexpected completion: {completed_id}, {outcome:?}"
+                    )));
+                }
+                return Ok(true);
+            }
+            Ok(false)
+        }
+        ServerMessage::Error { message, .. } => Err(ClientError::Engine(message).into()),
+        _ => Ok(false),
+    }
+}
+
 fn await_completion(
     socket: &mut EventSocket,
     thread_id: &kratos_protocol::ThreadId,
     turn_id: &str,
 ) -> Result<(), BenchError> {
     let deadline = Instant::now() + WAIT;
-    loop {
+    while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let text = match socket.next_incoming(remaining)? {
             Some(Incoming::Text(text)) => text,
@@ -226,38 +274,11 @@ fn await_completion(
             }
             None => return Err(ClientError::TimedOut(WAIT).into()),
         };
-        let message: ServerMessage =
-            serde_json::from_str(&text).map_err(|source| ClientError::Json {
-                what: "benchmark event",
-                source,
-            })?;
-        match message {
-            ServerMessage::Event { event } => {
-                if let ThreadEventBody::TurnCompleted {
-                    turn_id: completed_id,
-                    outcome,
-                    ..
-                } = event.event
-                {
-                    if (&event.thread_id, completed_id.as_str()) != (thread_id, turn_id)
-                        || outcome != TurnOutcome::Completed
-                    {
-                        return Err(BenchError::Failed(format!(
-                            "unexpected completion: {completed_id}, {outcome:?}"
-                        )));
-                    }
-                    return Ok(());
-                }
-            }
-            ServerMessage::Error { message, .. } => {
-                return Err(ClientError::Engine(message).into());
-            }
-            _ => {}
-        }
-        if Instant::now() >= deadline {
-            return Err(ClientError::TimedOut(WAIT).into());
+        if check_completion_message(&text, thread_id, turn_id)? {
+            return Ok(());
         }
     }
+    Err(ClientError::TimedOut(WAIT).into())
 }
 
 struct Control(BufReader<TcpStream>);
@@ -311,25 +332,27 @@ impl Observer {
         stream.set_read_timeout(Some(WAIT))?;
         let reader = BufReader::new(stream.try_clone()?);
         let (send, arrivals) = mpsc::channel();
-        thread::spawn(move || {
-            for line in reader.lines() {
-                let received_at = Instant::now();
-                let arrival = line.map_err(BenchError::from).and_then(|line| {
-                    serde_json::from_str(&line)
-                        .map(|request| (request, received_at))
-                        .map_err(|source| {
-                            BenchError::from(ClientError::Json {
-                                what: "observed turn request",
-                                source,
-                            })
-                        })
-                });
-                if send.send(arrival).is_err() {
-                    break;
-                }
-            }
-        });
+        thread::spawn(move || read_arrivals(reader, send));
         Ok(Self { stream, arrivals })
+    }
+}
+
+fn read_arrivals(reader: BufReader<TcpStream>, send: mpsc::Sender<Arrival>) {
+    for line in reader.lines() {
+        let received_at = Instant::now();
+        let arrival = line.map_err(BenchError::from).and_then(|line| {
+            serde_json::from_str(&line)
+                .map(|request| (request, received_at))
+                .map_err(|source| {
+                    BenchError::from(ClientError::Json {
+                        what: "observed turn request",
+                        source,
+                    })
+                })
+        });
+        if send.send(arrival).is_err() {
+            break;
+        }
     }
 }
 

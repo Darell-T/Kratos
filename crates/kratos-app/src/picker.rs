@@ -38,10 +38,16 @@ pub(crate) enum Choice {
     Effort(Effort),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowHighlight {
+    Plain,
+    Highlighted,
+}
+
 struct ModelRow {
     index: usize,
     model: Model,
-    highlighted: bool,
+    highlight: RowHighlight,
     subscription: Option<Provider>,
 }
 
@@ -565,7 +571,11 @@ impl ModelPicker {
                 let row = ModelRow {
                     index,
                     model,
-                    highlighted: index == highlighted,
+                    highlight: if index == highlighted {
+                        RowHighlight::Highlighted
+                    } else {
+                        RowHighlight::Plain
+                    },
                     subscription: show_subscription.then_some(model.subscription),
                 };
                 self.model_row(row, cx)
@@ -576,7 +586,7 @@ impl ModelPicker {
         let ModelRow {
             index,
             model,
-            highlighted,
+            highlight,
             subscription,
         } = row;
         let selected = model == self.current.0;
@@ -586,7 +596,7 @@ impl ModelPicker {
             .h(px(ROW_HEIGHT))
             .flex_none()
             .group(group.clone())
-            .when(highlighted, |row| {
+            .when(highlight == RowHighlight::Highlighted, |row| {
                 row.bg(theme::hover()).text_color(theme::text())
             })
             .when(selected, |row| row.text_color(theme::text()))

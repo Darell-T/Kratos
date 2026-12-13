@@ -11,21 +11,22 @@ use kratos_engine::providers::Providers;
 use kratos_engine::providers::Sent;
 use kratos_engine::providers::claude::{self, ClaudeProvider, ClaudeSettings};
 use kratos_engine::providers::codex::ProtectedFolders;
-use kratos_engine::scheduler::{self, SchedulerHandle};
+use kratos_engine::scheduler::SchedulerHandle;
 use kratos_engine::store_thread::{self, StoreThread};
-use kratos_engine::usage::{LimitStop, UsageTracker};
+use kratos_engine::usage::UsageTracker;
 use kratos_protocol::{
-    CreateThread, CreateWorkspace, Message, MessageId, MessageInput, MessageOrigin, RequiredText,
-    Seq, ThreadDetails, ThreadEvent, ThreadEventBody, ThreadId, ThreadSettings,
+    Message, MessageOrigin, Seq, ThreadDetails, ThreadEvent, ThreadEventBody, ThreadId,
+    ThreadSettings,
 };
-use kratos_store::{NewPlace, Store};
+use kratos_store::Store;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
-pub const WAIT: Duration = Duration::from_secs(20);
+use super::common::{SchedulerState, create_thread as create_test_thread, wait_store_stopped};
+pub use super::common::{WAIT, message_id, text_input};
 
 pub const A: &str = "00000000-0000-4000-8000-00000000000a";
 pub const B: &str = "00000000-0000-4000-8000-00000000000b";
@@ -129,8 +130,7 @@ pub struct Harness {
     pub store: StoreThread,
     pub provider: ClaudeProvider,
     pub usage: UsageTracker,
-    pub stops: Option<mpsc::UnboundedReceiver<LimitStop>>,
-    pub scheduler: Option<SchedulerHandle>,
+    pub scheduler: SchedulerState,
     pub thread_id: ThreadId,
     store_runner: std::thread::JoinHandle<()>,
     events: EventPages,
@@ -223,8 +223,7 @@ impl Harness {
             store: store_thread,
             provider,
             usage,
-            stops: Some(stops),
-            scheduler: None,
+            scheduler: SchedulerState::Stopped(stops),
             thread_id,
             store_runner,
             events,
@@ -243,18 +242,14 @@ impl Harness {
     }
 
     pub async fn start_scheduler_with(&mut self, providers: Providers) -> SchedulerHandle {
-        let stops = self.stops.take().expect("the scheduler starts once");
-        let handle = scheduler::start(
-            self.hub.clone(),
-            self.store.clone(),
-            self.usage.clone(),
-            providers,
-            stops,
-        )
-        .await
-        .unwrap();
-        self.scheduler = Some(handle.clone());
-        handle
+        self.scheduler
+            .start(
+                self.hub.clone(),
+                self.store.clone(),
+                self.usage.clone(),
+                providers,
+            )
+            .await
     }
 
     pub async fn stop(self) -> (TempDir, ThreadId) {
@@ -270,15 +265,8 @@ impl Harness {
             scheduler,
             ..
         } = self;
-        drop((hub, store, provider, events, scheduler));
-        let deadline = tokio::time::Instant::now() + WAIT;
-        while !store_runner.is_finished() {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the store never closed"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        drop(provider);
+        wait_store_stopped(hub, store, events, scheduler, store_runner).await;
         (root, thread_id)
     }
 
@@ -604,32 +592,6 @@ impl Harness {
     }
 }
 
-pub fn message_id(id: &str) -> MessageId {
-    MessageId::new(id.to_owned())
-}
-
-pub fn text_input(text: &str) -> Vec<MessageInput> {
-    vec![MessageInput::Text {
-        text: RequiredText::new(text).unwrap(),
-    }]
-}
-
 fn create_thread(store: &mut Store, folder: &Path, settings: ThreadSettings) -> ThreadId {
-    let workspace: CreateWorkspace =
-        serde_json::from_value(json!({ "name": "project", "path": folder })).unwrap();
-    let workspace = store.create_workspace(&workspace).unwrap();
-    let mut request: CreateThread = serde_json::from_value(
-        json!({ "workspaceId": workspace.id, "title": "chat", "provider": "claude" }),
-    )
-    .unwrap();
-    request.settings = Some(settings);
-    store
-        .create_thread(
-            &request,
-            &NewPlace::ProjectFolder {
-                folder: workspace.path.clone(),
-            },
-        )
-        .unwrap()
-        .id
+    create_test_thread(store, folder, "claude", settings)
 }
