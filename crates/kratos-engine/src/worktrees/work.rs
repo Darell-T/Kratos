@@ -120,8 +120,7 @@ impl Worktrees {
     ) -> Result<String, PlaceError> {
         let folder = Path::new(&thread.folder);
         let paths = self.commit_paths(folder).await?;
-        let lock = self.lock_of(&paths.shared);
-        let _one_at_a_time = lock.lock().await;
+        let _one_at_a_time = self.lock_repo(&paths.shared).await;
         let index_lock = IndexLock::take(&paths.index).await?;
         let resolved_folder = resolved_or_given(folder).await;
         let pending = existing_underway(&paths.pending).await?;
@@ -184,23 +183,7 @@ impl Worktrees {
             ".",
         ];
         let listed = self.git.run_bytes(folder, &args, git::QUICK).await?;
-        let mut forced = Vec::new();
-        for entry in git::ls_files_entries(&listed) {
-            if matches!(entry.tag, b'S' | b's') {
-                continue;
-            }
-            let Some(file) = git::file_in(folder, entry.path) else {
-                continue;
-            };
-            if tokio::fs::symlink_metadata(&file)
-                .await
-                .is_ok_and(|meta| meta.is_file() || meta.file_type().is_symlink())
-            {
-                forced.extend_from_slice(b":(literal)");
-                forced.extend_from_slice(entry.path);
-                forced.push(0);
-            }
-        }
+        let forced = force_ignored_input(folder, &listed).await;
         if !forced.is_empty() {
             let args = [
                 "add",
@@ -359,8 +342,6 @@ impl Worktrees {
 
     async fn commit_paths(&self, folder: &Path) -> Result<CommitPaths, PlaceError> {
         let args = [
-            "rev-parse",
-            "--path-format=absolute",
             "--show-toplevel",
             "--git-common-dir",
             "--git-path",
@@ -372,35 +353,13 @@ impl Worktrees {
             "--git-path",
             "REVERT_HEAD",
         ];
-        let shown = match self.git.run(folder, &args, git::QUICK).await {
-            Ok(shown) => shown,
-            Err(error) if error.exited_with(128) => {
-                return Err(PlaceError::NotARepository(folder.display().to_string()));
-            }
-            Err(error) => return Err(error.into()),
+        let Some(lines) = self.rev_parse_lines(folder, &args).await? else {
+            return Err(PlaceError::NotARepository(folder.display().to_string()));
         };
-        let mut lines = shown.lines();
-        let (
-            Some(top),
-            Some(shared),
-            Some(index),
-            Some(merge),
-            Some(cherry_pick),
-            Some(revert),
-            None,
-        ) = (
-            lines.next(),
-            lines.next(),
-            lines.next(),
-            lines.next(),
-            lines.next(),
-            lines.next(),
-            lines.next(),
-        )
-        else {
+        let [top, shared, index, merge, cherry_pick, revert] = lines.as_slice() else {
             return Err(PlaceError::UnreadableGit {
-                command: args.join(" "),
-                output: shown,
+                command: format!("rev-parse --path-format=absolute {}", args.join(" ")),
+                output: lines.join("\n"),
             });
         };
         Ok(CommitPaths {
@@ -426,15 +385,8 @@ impl Worktrees {
             .locate(folder)
             .await?
             .ok_or_else(|| PlaceError::NotARepository(folder.display().to_string()))?;
-        let lock = self.lock_of(&repository.shared);
-        let _one_at_a_time = lock.lock().await;
-        let branch = self
-            .branch_of(folder)
-            .await?
-            .ok_or_else(|| PlaceError::NoBranch(folder.display().to_string()))?;
-        if self.default_branch(folder).await? == branch {
-            return Err(PlaceError::OnDefaultBranch(branch));
-        }
+        let _one_at_a_time = self.lock_repo(&repository.shared).await;
+        let branch = self.validate_pr_branch(folder).await?;
         let push = ["push", "--set-upstream", "origin", &branch];
         self.git.run(folder, &push, CHECKOUT).await?;
         let args = [
@@ -446,6 +398,17 @@ impl Worktrees {
         ];
         let created = self.gh(folder, &args).await?;
         Ok(created.lines().last().unwrap_or_default().trim().to_owned())
+    }
+
+    async fn validate_pr_branch(&self, folder: &Path) -> Result<String, PlaceError> {
+        let branch = self
+            .branch_of(folder)
+            .await?
+            .ok_or_else(|| PlaceError::NoBranch(folder.display().to_string()))?;
+        if self.default_branch(folder).await? == branch {
+            return Err(PlaceError::OnDefaultBranch(branch));
+        }
+        Ok(branch)
     }
 
     async fn default_branch(&self, folder: &Path) -> Result<String, PlaceError> {
@@ -499,10 +462,37 @@ async fn resolved_or_given(path: &Path) -> PathBuf {
     resolved(path).await.unwrap_or_else(|_| path.to_owned())
 }
 
+fn is_sparse_tag(tag: u8) -> bool {
+    const SPARSE_UPPER: u8 = 0x53;
+    const SPARSE_LOWER: u8 = 0x73;
+    tag == SPARSE_UPPER || tag == SPARSE_LOWER
+}
+
+async fn force_ignored_input(folder: &Path, listed: &[u8]) -> Vec<u8> {
+    let mut forced = Vec::new();
+    for entry in git::ls_files_entries(listed) {
+        if is_sparse_tag(entry.tag) {
+            continue;
+        }
+        let Some(file) = git::file_in(folder, entry.path) else {
+            continue;
+        };
+        if tokio::fs::symlink_metadata(&file)
+            .await
+            .is_ok_and(|meta| meta.is_file() || meta.file_type().is_symlink())
+        {
+            forced.extend_from_slice(b":(literal)");
+            forced.extend_from_slice(entry.path);
+            forced.push(0);
+        }
+    }
+    forced
+}
+
 fn skip_worktree_input(listed: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     for entry in git::ls_files_entries(listed) {
-        if matches!(entry.tag, b'S' | b's') {
+        if is_sparse_tag(entry.tag) {
             out.extend_from_slice(entry.path);
             out.push(0);
         }

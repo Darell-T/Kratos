@@ -37,7 +37,7 @@ pub struct Worktrees {
     git: Git,
     gh: OsString,
     scratch: PathBuf,
-    repositories: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    repositories: Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>,
     removals: Mutex<HashMap<WorktreeId, Weak<tokio::sync::Mutex<()>>>>,
 }
 
@@ -224,12 +224,15 @@ impl Worktrees {
     ) -> Result<Checkout, PlaceError> {
         let repository = self.repository_of(project).await?;
         let worktree = self.worktree_at(path).await?;
-        let shown = worktree.top.display().to_string();
         if worktree.shared != repository.shared {
-            return Err(PlaceError::OtherRepository(shown));
+            return Err(PlaceError::OtherRepository(
+                worktree.top.display().to_string(),
+            ));
         }
         if worktree.top == repository.top {
-            return Err(PlaceError::IsProjectFolder(shown));
+            return Err(PlaceError::IsProjectFolder(
+                worktree.top.display().to_string(),
+            ));
         }
         let path = text(&worktree.top)?;
         close_if_replaced(store, &path).await?;
@@ -254,16 +257,14 @@ impl Worktrees {
         title: &str,
     ) -> Result<NewPlace, PlaceError> {
         let repository = self.repository_of(project).await?;
-        let lock = self.lock_of(&repository.shared);
-        let _one_at_a_time = lock.lock().await;
+        let _one_at_a_time = self.lock_repo(&repository.shared).await;
         let base = self.head_commit(&repository.top).await?;
         let folder = repository.top.join(WORKTREES_FOLDER);
         ignore_everything_in(&folder).await?;
         let stem = branch_stem(title);
         for name in candidate_names(&stem) {
             let path = folder.join(&name);
-            let made = self.make(store, &repository, &path, &name, &base).await?;
-            if let Some(id) = made {
+            if let Some(id) = self.make(store, &repository, &path, &name, &base).await? {
                 return Ok(NewPlace::Created(id));
             }
         }
@@ -305,22 +306,31 @@ impl Worktrees {
             Err(StoreError::WorktreeTaken(_)) => return Ok(None),
             reserved => reserved?,
         };
-        let made = match self.check_out(&repository.top, path, name, base).await {
-            Ok(true) => match lock_as_kratos_worktree(path, &id).await {
-                Ok(()) => return Ok(Some(id)),
-                Err(error) => {
-                    self.undo_check_out(repository, path, name).await;
-                    Err(error)
-                }
-            },
-            not_made => not_made.map(|_| None),
-        };
-        if tokio::fs::symlink_metadata(path).await.is_err() {
+        let made = self.finish_make(repository, path, name, base, &id).await;
+        if matches!(made, Ok(None)) || tokio::fs::symlink_metadata(path).await.is_err() {
             store
                 .call(move |store| store.release_reservation(&id))
                 .await?;
         }
         made
+    }
+
+    async fn finish_make(
+        &self,
+        repository: &Repository,
+        path: &Path,
+        name: &str,
+        base: &str,
+        id: &WorktreeId,
+    ) -> Result<Option<WorktreeId>, PlaceError> {
+        if !self.check_out(&repository.top, path, name, base).await? {
+            return Ok(None);
+        }
+        if let Err(error) = lock_as_kratos_worktree(path, id).await {
+            self.undo_check_out(repository, path, name).await;
+            return Err(error);
+        }
+        Ok(Some(id.clone()))
     }
 
     async fn undo_check_out(&self, repository: &Repository, path: &Path, name: &str) {
@@ -402,23 +412,31 @@ impl Worktrees {
         Ok(found)
     }
 
-    async fn locate(&self, folder: &Path) -> Result<Option<Repository>, PlaceError> {
-        let args = [
-            "rev-parse",
-            "--path-format=absolute",
-            "--show-toplevel",
-            "--git-common-dir",
-        ];
+    pub(super) async fn rev_parse_lines(
+        &self,
+        folder: &Path,
+        extra_args: &[&str],
+    ) -> Result<Option<Vec<String>>, PlaceError> {
+        let mut args = Vec::with_capacity(2 + extra_args.len());
+        args.extend(["rev-parse", "--path-format=absolute"]);
+        args.extend_from_slice(extra_args);
         let shown = match self.git.run(folder, &args, git::QUICK).await {
             Ok(shown) => shown,
             Err(error) if error.exited_with(128) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        let mut lines = shown.lines();
-        let (Some(top), Some(shared), None) = (lines.next(), lines.next(), lines.next()) else {
+        Ok(Some(shown.lines().map(str::to_owned).collect()))
+    }
+
+    async fn locate(&self, folder: &Path) -> Result<Option<Repository>, PlaceError> {
+        let args = ["--show-toplevel", "--git-common-dir"];
+        let Some(lines) = self.rev_parse_lines(folder, &args).await? else {
+            return Ok(None);
+        };
+        let [top, shared] = lines.as_slice() else {
             return Err(PlaceError::UnreadableGit {
-                command: args.join(" "),
-                output: shown,
+                command: ["rev-parse", "--path-format=absolute", args[0], args[1]].join(" "),
+                output: lines.join("\n"),
             });
         };
         Ok(Some(Repository {
@@ -436,63 +454,53 @@ impl Worktrees {
         }
     }
 
-    fn lock_of(&self, repository: &Path) -> Arc<tokio::sync::Mutex<()>> {
-        let mut repositories = self.repositories.lock().expect("lock poisoned");
-        repositories
-            .entry(repository.to_owned())
-            .or_default()
-            .clone()
+    pub(super) async fn lock_repo(&self, repository: &Path) -> LockGuard<'_, PathBuf> {
+        lock_weak_entry(&self.repositories, repository.to_owned()).await
     }
 
-    pub(super) async fn lock_removal(&self, id: &WorktreeId) -> RemovalLock<'_> {
-        let slot = RemovalSlot {
-            removals: &self.removals,
-            id: id.clone(),
-        };
-        let lock = {
-            let mut removals = self.removals.lock().expect("lock poisoned");
-            match removals.get(id).and_then(Weak::upgrade) {
-                Some(lock) => lock,
-                None => {
-                    let lock = Arc::new(tokio::sync::Mutex::new(()));
-                    removals.insert(id.clone(), Arc::downgrade(&lock));
-                    lock
-                }
+    pub(super) async fn lock_removal(&self, id: &WorktreeId) -> LockGuard<'_, WorktreeId> {
+        lock_weak_entry(&self.removals, id.clone()).await
+    }
+}
+
+async fn lock_weak_entry<K: Eq + std::hash::Hash + Clone>(
+    map: &Mutex<HashMap<K, Weak<tokio::sync::Mutex<()>>>>,
+    key: K,
+) -> LockGuard<'_, K> {
+    let lock = {
+        let mut entries = map.lock().expect("lock poisoned");
+        match entries.get(&key).and_then(Weak::upgrade) {
+            Some(lock) => lock,
+            None => {
+                let lock = Arc::new(tokio::sync::Mutex::new(()));
+                entries.insert(key.clone(), Arc::downgrade(&lock));
+                lock
             }
-        };
-        let guard = lock.lock_owned().await;
-        RemovalLock {
-            guard: Some(guard),
-            _slot: slot,
         }
+    };
+    let guard = lock.lock_owned().await;
+    LockGuard {
+        _guard: guard,
+        map,
+        key,
     }
 }
 
-struct RemovalSlot<'a> {
-    removals: &'a Mutex<HashMap<WorktreeId, Weak<tokio::sync::Mutex<()>>>>,
-    id: WorktreeId,
+pub(super) struct LockGuard<'a, K: Eq + std::hash::Hash> {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    map: &'a Mutex<HashMap<K, Weak<tokio::sync::Mutex<()>>>>,
+    key: K,
 }
 
-impl Drop for RemovalSlot<'_> {
+impl<K: Eq + std::hash::Hash> Drop for LockGuard<'_, K> {
     fn drop(&mut self) {
-        let mut removals = self.removals.lock().expect("lock poisoned");
-        if removals
-            .get(&self.id)
+        let mut entries = self.map.lock().expect("lock poisoned");
+        if entries
+            .get(&self.key)
             .is_some_and(|weak| weak.strong_count() == 0)
         {
-            removals.remove(&self.id);
+            entries.remove(&self.key);
         }
-    }
-}
-
-pub(super) struct RemovalLock<'a> {
-    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
-    _slot: RemovalSlot<'a>,
-}
-
-impl Drop for RemovalLock<'_> {
-    fn drop(&mut self) {
-        drop(self.guard.take());
     }
 }
 
@@ -614,11 +622,12 @@ pub(super) async fn resolved_from_git(path: &str) -> Result<PathBuf, PlaceError>
 }
 
 fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    const DRIVE_COLON: u8 = 0x3a;
     let Some(text) = path.to_str() else {
         return path;
     };
     match text.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        Some(rest) if rest.as_bytes().get(1) == Some(&DRIVE_COLON) => PathBuf::from(rest),
         _ => path,
     }
 }

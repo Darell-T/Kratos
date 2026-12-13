@@ -7,11 +7,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use kratos_protocol::{
     ACTING_THREAD_HEADER, AccessLimit, ArchiveThread, ArchivedThread, CreateThread, ListEvents,
-    ListThreads, Seq, ThreadId,
+    ListThreads, PlaceRequest, Seq, ThreadId,
 };
 use kratos_store::NewPlace;
 
-use super::acting::{AuthorizedThreadCreation, RequestActor};
+use super::acting::RequestActor;
 use super::json::read_json;
 use super::{ApiError, ServerState, ThreadPath, json_reply, path};
 use crate::hub::PAGE_BYTES;
@@ -31,45 +31,56 @@ pub(super) async fn list_threads(
 
 pub(super) async fn create_thread(
     State(state): State<ServerState>,
-    headers: HeaderMap,
+    actor: RequestActor,
     body: Body,
 ) -> Result<Response, ApiError> {
     let request: CreateThread = read_json(body).await?;
-    let creation = RequestActor::from_headers(&state, &headers)
-        .await?
-        .authorize_thread_creation(
-            &request.workspace_id,
-            &request.settings_or_default(),
-            request.place.clone(),
-        )?;
+    let requested_place = actor.authorize_thread_creation(
+        &request.workspace_id,
+        &request.settings_or_default(),
+        request.place.clone(),
+    )?;
     if let Some(settings) = &request.settings {
-        let agent = state.agent_of(request.provider)?;
-        agent.check_settings(settings.clone()).await?;
+        state
+            .agent_of(request.provider)?
+            .check_settings(settings.clone())
+            .await?;
     }
-    let place = prepare_place(&state, &request, creation).await?;
-    let thread = state
+    let place = prepare_place(&state, &request, &requested_place).await?;
+    let created_worktree = match &place {
+        NewPlace::Created(id) => Some(id.clone()),
+        _ => None,
+    };
+    let thread = match state
         .store
         .call(move |store| store.create_thread(&request, &place))
-        .await?;
+        .await
+    {
+        Ok(thread) => thread,
+        Err(error) => {
+            if let Some(id) = created_worktree {
+                state.worktrees.clean_up_unused(&state.store, id).await;
+            }
+            return Err(error.into());
+        }
+    };
     Ok(json_reply(StatusCode::CREATED, &thread))
 }
 
 async fn prepare_place(
     state: &ServerState,
     request: &CreateThread,
-    creation: AuthorizedThreadCreation,
+    place: &PlaceRequest,
 ) -> Result<NewPlace, ApiError> {
-    let place = creation.into_place()?;
     let workspace_id = request.workspace_id.clone();
     let workspace = state
         .store
         .call(move |store| store.workspace(&workspace_id))
         .await?;
     let project = FilePath::new(&workspace.path);
-    let title = request.title.as_str();
     Ok(state
         .worktrees
-        .prepare(&state.store, project, &place, title)
+        .prepare(&state.store, project, place, request.title.as_str())
         .await?)
 }
 

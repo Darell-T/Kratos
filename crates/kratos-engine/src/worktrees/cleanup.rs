@@ -25,6 +25,19 @@ enum KeepCheck {
     HasSubmodule,
 }
 
+enum OnDiskWorktree {
+    OwnedCheckout {
+        admin: PathBuf,
+    },
+    ForeignWorktree {
+        our_admin: Option<PathBuf>,
+    },
+    Orphaned {
+        our_admin: Option<PathBuf>,
+        admins: Vec<PathBuf>,
+    },
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TrashedWorktree {
@@ -56,6 +69,15 @@ impl Worktrees {
             }
             Place::Worktree(_) | Place::ProjectFolder => Ok(Cleanup::NotOwned),
         }
+    }
+
+    pub(crate) async fn clean_up_unused(&self, store: &StoreThread, id: WorktreeId) {
+        let Ok(Some(recorded)) = store.call(move |store| store.kratos_worktree(&id)).await else {
+            return;
+        };
+        let _ = self
+            .remove_worktree(store, &recorded, LeftFiles::Discard)
+            .await;
     }
 
     pub async fn sweep(&self, store: &StoreThread, unfinished: Vec<KratosWorktree>) {
@@ -105,12 +127,8 @@ impl Worktrees {
                     error: error.to_string(),
                 })
         };
-        let end = match cleanup {
-            Cleanup::Removed | Cleanup::NotOwned => RemovalEnd::Removed,
-            Cleanup::InUse | Cleanup::Kept { .. } | Cleanup::UnsavedCommit { .. } => {
-                RemovalEnd::Kept
-            }
-            Cleanup::Blocked { .. } => return Ok(cleanup),
+        let Some(end) = removal_end(&cleanup) else {
+            return Ok(cleanup);
         };
         let id = recorded.id.clone();
         store.call(move |store| store.end_removal(&id, end)).await?;
@@ -124,19 +142,58 @@ impl Worktrees {
         claim: WorktreeClaim,
         files: LeftFiles,
     ) -> Result<Cleanup, PlaceError> {
-        let lock = self.lock_of(repository);
-        let _one_at_a_time = lock.lock().await;
+        let _one_at_a_time = self.lock_repo(repository).await;
         let folder = Path::new(recorded.path.as_str());
-        match (find_our_admin(repository, recorded).await?, claim) {
-            (Some(admin), _) => {
-                self.remove_registered(folder, &admin, recorded, files)
+        match self
+            .inspect_on_disk(repository, folder, recorded, claim)
+            .await?
+        {
+            OnDiskWorktree::OwnedCheckout { admin } => {
+                self.remove_owned_checkout(folder, &admin, recorded, files)
                     .await
             }
-            (None, WorktreeClaim::Unclaimed) => {
-                self.remove_reservation_leftover(repository, folder).await
+            OnDiskWorktree::ForeignWorktree { our_admin } => {
+                remove_optional_tree(our_admin.as_deref()).await?;
+                Ok(Cleanup::NotOwned)
             }
-            (None, WorktreeClaim::ClaimedByThread) => self.remove_unregistered(folder).await,
+            OnDiskWorktree::Orphaned { our_admin, admins } => match claim {
+                WorktreeClaim::Unclaimed => remove_leftover(folder, &admins).await,
+                WorktreeClaim::ClaimedByThread => {
+                    remove_empty_dir(folder).await?;
+                    remove_optional_tree(our_admin.as_deref()).await?;
+                    Ok(Cleanup::Removed)
+                }
+            },
         }
+    }
+
+    async fn inspect_on_disk(
+        &self,
+        repository: &Path,
+        folder: &Path,
+        recorded: &KratosWorktree,
+        claim: WorktreeClaim,
+    ) -> Result<OnDiskWorktree, PlaceError> {
+        let admins = git_admin_folders_for(repository, folder).await?;
+        let our_admin = first_matching_admin(&admins, recorded).await;
+        if let Some(admin) = &our_admin
+            && is_same_checkout_at(folder, recorded).await
+        {
+            return Ok(OnDiskWorktree::OwnedCheckout {
+                admin: admin.clone(),
+            });
+        }
+        let is_unclaimed_repo_checkout = claim == WorktreeClaim::Unclaimed && !admins.is_empty();
+        let is_foreign = !is_unclaimed_repo_checkout
+            && self
+                .locate(folder)
+                .await?
+                .is_some_and(|worktree| worktree.top == folder);
+        Ok(if is_foreign {
+            OnDiskWorktree::ForeignWorktree { our_admin }
+        } else {
+            OnDiskWorktree::Orphaned { our_admin, admins }
+        })
     }
 
     pub(super) async fn remove_reservation_leftover(
@@ -153,31 +210,10 @@ impl Worktrees {
         {
             return Ok(Cleanup::NotOwned);
         }
-        remove_tree(folder).await?;
-        for admin in admins {
-            remove_tree(&admin).await?;
-        }
-        Ok(Cleanup::Removed)
+        remove_leftover(folder, &admins).await
     }
 
-    async fn remove_registered(
-        &self,
-        folder: &Path,
-        admin: &Path,
-        recorded: &KratosWorktree,
-        files: LeftFiles,
-    ) -> Result<Cleanup, PlaceError> {
-        if is_same_checkout_at(folder, recorded).await {
-            return self
-                .remove_registered_live(folder, admin, recorded, files)
-                .await;
-        }
-        let outcome = self.remove_unregistered(folder).await?;
-        remove_tree(admin).await?;
-        Ok(outcome)
-    }
-
-    async fn remove_registered_live(
+    async fn remove_owned_checkout(
         &self,
         folder: &Path,
         admin: &Path,
@@ -190,37 +226,26 @@ impl Worktrees {
         {
             return Ok(Cleanup::UnsavedCommit { commit });
         }
-        if files == LeftFiles::Keep {
-            match self.check_clean_for_keep(folder).await? {
-                KeepCheck::Clean => {}
-                KeepCheck::Dirty(left) => return Ok(Cleanup::Kept { files: left }),
-                KeepCheck::HasSubmodule => {
-                    return Err(PlaceError::SubmodulesPresent {
-                        path: recorded.path.clone(),
-                    });
-                }
-            }
+        if files == LeftFiles::Keep
+            && let Some(blocked_or_kept) = self.keep_guard(folder, recorded).await?
+        {
+            return Ok(blocked_or_kept);
         }
         move_to_trash(folder, admin, recorded, branch, files).await
     }
 
-    async fn remove_unregistered(&self, folder: &Path) -> Result<Cleanup, PlaceError> {
-        if self
-            .locate(folder)
-            .await?
-            .is_some_and(|worktree| worktree.top == folder)
-        {
-            return Ok(Cleanup::NotOwned);
+    async fn keep_guard(
+        &self,
+        folder: &Path,
+        recorded: &KratosWorktree,
+    ) -> Result<Option<Cleanup>, PlaceError> {
+        match self.check_clean_for_keep(folder).await? {
+            KeepCheck::Clean => Ok(None),
+            KeepCheck::Dirty(files) => Ok(Some(Cleanup::Kept { files })),
+            KeepCheck::HasSubmodule => Err(PlaceError::SubmodulesPresent {
+                path: recorded.path.clone(),
+            }),
         }
-        if let Err(source) = tokio::fs::remove_dir(folder).await
-            && source.kind() != io::ErrorKind::NotFound
-        {
-            return Err(PlaceError::CannotRemove {
-                path: folder.display().to_string(),
-                source,
-            });
-        }
-        Ok(Cleanup::Removed)
     }
 
     async fn check_clean_for_keep(&self, folder: &Path) -> Result<KeepCheck, PlaceError> {
@@ -278,18 +303,62 @@ impl Worktrees {
             {
                 continue;
             }
-            let repo_lock = self
+            let shared = self
                 .locate(&root)
                 .await
                 .ok()
                 .flatten()
-                .map(|repo| self.lock_of(&repo.shared));
-            let _one_at_a_time = match &repo_lock {
-                Some(lock) => Some(lock.lock().await),
+                .map(|repo| repo.shared);
+            let _one_at_a_time = match &shared {
+                Some(path) => Some(self.lock_repo(path).await),
                 None => None,
             };
             empty_expired_in(&trash_dir).await;
         }
+    }
+}
+
+fn removal_end(cleanup: &Cleanup) -> Option<RemovalEnd> {
+    match cleanup {
+        Cleanup::Removed | Cleanup::NotOwned => Some(RemovalEnd::Removed),
+        Cleanup::InUse | Cleanup::Kept { .. } | Cleanup::UnsavedCommit { .. } => {
+            Some(RemovalEnd::Kept)
+        }
+        Cleanup::Blocked { .. } => None,
+    }
+}
+
+async fn first_matching_admin(admins: &[PathBuf], recorded: &KratosWorktree) -> Option<PathBuf> {
+    for admin in admins {
+        if is_same_checkout_dir(admin, recorded).await {
+            return Some(admin.clone());
+        }
+    }
+    None
+}
+
+async fn remove_optional_tree(path: Option<&Path>) -> Result<(), PlaceError> {
+    match path {
+        Some(path) => remove_tree(path).await,
+        None => Ok(()),
+    }
+}
+
+async fn remove_leftover(folder: &Path, admins: &[PathBuf]) -> Result<Cleanup, PlaceError> {
+    remove_tree(folder).await?;
+    for admin in admins {
+        remove_tree(admin).await?;
+    }
+    Ok(Cleanup::Removed)
+}
+
+async fn remove_empty_dir(folder: &Path) -> Result<(), PlaceError> {
+    match tokio::fs::remove_dir(folder).await {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => Err(PlaceError::CannotRemove {
+            path: folder.display().to_string(),
+            source,
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -303,27 +372,41 @@ async fn move_to_trash(
     let trash_dir = trash_root(folder)?;
     ignore_everything_in(&trash_dir).await?;
     let slot = pick_free_trash_slot(&trash_dir, recorded).await?;
-    if let Err(source) = tokio::fs::rename(folder, &slot.dir).await {
-        if source.kind() == io::ErrorKind::NotFound {
-            remove_tree(admin).await?;
-            return Ok(Cleanup::Removed);
-        }
-        return Err(PlaceError::CannotRemove {
-            path: recorded.path.clone(),
-            source,
-        });
+    let renamed = rename_into_trash(folder, &slot.dir, recorded).await?;
+    if renamed {
+        write_trash_meta(&slot.meta, recorded, branch).await?;
     }
-    write_trash_meta(&slot.meta, recorded, branch).await?;
     remove_tree(admin).await?;
+    if renamed {
+        finalize_trash_slot(&slot, files).await?;
+    }
+    Ok(Cleanup::Removed)
+}
+
+async fn finalize_trash_slot(slot: &TrashSlot, files: LeftFiles) -> Result<(), PlaceError> {
     if files == LeftFiles::Discard {
-        expire_trash_slot(&slot).await;
-        return Ok(Cleanup::Removed);
+        expire_trash_slot(slot).await;
+        return Ok(());
     }
     let git_file = slot.dir.join(".git");
     tokio::fs::write(&git_file, TRASH_GIT_SENTINEL)
         .await
-        .map_err(|source| PlaceError::io(&git_file, source))?;
-    Ok(Cleanup::Removed)
+        .map_err(|source| PlaceError::io(&git_file, source))
+}
+
+async fn rename_into_trash(
+    folder: &Path,
+    dest: &Path,
+    recorded: &KratosWorktree,
+) -> Result<bool, PlaceError> {
+    match tokio::fs::rename(folder, dest).await {
+        Ok(()) => Ok(true),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(PlaceError::CannotRemove {
+            path: recorded.path.clone(),
+            source,
+        }),
+    }
 }
 
 async fn empty_expired_in(trash_dir: &Path) {
@@ -381,18 +464,6 @@ fn is_valid_trash_slot(stem: &str) -> bool {
         && stem
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-}
-
-async fn find_our_admin(
-    repository: &Path,
-    recorded: &KratosWorktree,
-) -> Result<Option<PathBuf>, PlaceError> {
-    for admin in git_admin_folders_for(repository, Path::new(&recorded.path)).await? {
-        if is_same_checkout_dir(&admin, recorded).await {
-            return Ok(Some(admin));
-        }
-    }
-    Ok(None)
 }
 
 async fn git_admin_folders_for(

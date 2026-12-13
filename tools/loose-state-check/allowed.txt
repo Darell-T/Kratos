@@ -3,7 +3,6 @@
 
 crates/kratos-claude-client/src/connection.rs::Exit: the OS exit code and the reason Kratos ended the session are separate facts, and every pair happens
 crates/kratos-claude-client/src/launch.rs::Launch: the model and the effort are separate CLI flags, and a launch may pass either, both, or neither
-crates/kratos-engine/src/config.rs::Config: each Option is a separate environment override
 crates/kratos-engine/src/providers/claude/ends.rs::TurnEnd: the context usage and the parsed report come from separate parts of the result, and either may be missing
 crates/kratos-engine/src/providers/claude/recovery.rs::Settling: the turn the log shows running and whether the process began a turn are separate observations
 crates/kratos-engine/src/providers/claude/recovery.rs::Unfinished: the running turn and the stored session id are separate store facts

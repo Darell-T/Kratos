@@ -46,7 +46,8 @@ pub(super) fn newest(lines: &[String]) -> String {
         .iter()
         .rev()
         .take_while(|line| {
-            used += line.len() + 1;
+            let separator = usize::from(used > 0);
+            used += separator + line.len();
             used <= MAX_TRANSCRIPT_BYTES
         })
         .count();
@@ -172,5 +173,13 @@ mod tests {
         assert!(transcript.starts_with("xxx") && transcript.ends_with(CUT));
         assert_eq!(newest(&["a".to_owned(), "b".to_owned()]), "a\nb");
         assert_eq!(newest(&[]), "");
+        let exact = "z".repeat(MAX_TRANSCRIPT_BYTES);
+        assert_eq!(newest(std::slice::from_ref(&exact)), exact);
+        let first = "a".repeat(MAX_TRANSCRIPT_BYTES / 2);
+        let second = "b".repeat(MAX_TRANSCRIPT_BYTES - first.len() - 1);
+        assert_eq!(
+            newest(&[first.clone(), second.clone()]),
+            format!("{first}\n{second}")
+        );
     }
 }

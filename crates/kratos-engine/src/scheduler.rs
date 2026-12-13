@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -8,7 +10,6 @@ use kratos_protocol::{
 };
 use kratos_store::{ContinueCheckbox, StoreError, ThreadWrite};
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use crate::clock::Clock;
@@ -40,14 +41,13 @@ fn provider_display_name(provider: Provider) -> &'static str {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Plan {
-    pub waits_on: UsageWait,
-    pub resets_at: Option<Timestamp>,
-    pub state: ContinuationState,
+struct UsageAssessment {
+    waits_on: UsageWait,
+    spent: Vec<(String, UsageWindow)>,
+    resets_at: Option<Timestamp>,
 }
 
-pub fn plan(provider: Provider, account: Option<&AccountUsage>, now: SystemTime) -> Plan {
+fn assess_usage(provider: Provider, account: Option<&AccountUsage>) -> UsageAssessment {
     let spent = account.map(spent_windows).unwrap_or_default();
     let waits_on = UsageWait {
         provider,
@@ -59,35 +59,25 @@ pub fn plan(provider: Provider, account: Option<&AccountUsage>, now: SystemTime)
         .map(|(_, window)| window.resets_at.clone())
         .collect::<Option<Vec<Timestamp>>>()
         .and_then(|resets| resets.into_iter().max_by_key(Timestamp::instant));
-    let why = why_the_user_decides(
-        provider_display_name(provider),
-        &spent,
-        resets_at.as_ref(),
-        now,
-    );
-    let state = match why {
-        Some(why) => ContinuationState::AwaitingUser { why },
-        None => ContinuationState::Scheduled,
-    };
-    Plan {
+    UsageAssessment {
         waits_on,
+        spent,
         resets_at,
-        state,
     }
 }
 
-fn why_the_user_decides(
-    name: &str,
+fn auto_schedule_refusal(
+    provider: Provider,
     spent: &[(String, UsageWindow)],
     resets_at: Option<&Timestamp>,
     now: SystemTime,
 ) -> Option<String> {
+    let name = provider_display_name(provider);
+    if spent.is_empty() {
+        return Some(format!("{name} did not say which limit stopped the turn"));
+    }
     let Some(resets_at) = resets_at else {
-        return Some(if spent.is_empty() {
-            format!("{name} did not say which limit stopped the turn")
-        } else {
-            format!("{name} did not say when the limit resets")
-        });
+        return Some(format!("{name} did not say when the limit resets"));
     };
     if let Some((limit, _)) = spent
         .iter()
@@ -234,18 +224,19 @@ impl SchedulerHandle {
     }
 }
 
+type WakeTimer = (SystemTime, Pin<Box<dyn Future<Output = ()> + Send>>);
+
 struct Scheduler {
     hub: Hub,
     store: StoreThread,
     usage: UsageTracker,
     providers: Providers,
     clock: Arc<dyn Clock>,
-    armed_timers: HashMap<ContinuationId, ArmedTimer>,
-    due: mpsc::UnboundedSender<ContinuationId>,
+    pending: HashMap<ContinuationId, PendingWake>,
 }
 
-struct ArmedTimer {
-    timer: AbortHandle,
+struct PendingWake {
+    at: SystemTime,
     store_failures: u32,
 }
 
@@ -256,45 +247,35 @@ pub async fn start(
     providers: Providers,
     mut stops: mpsc::UnboundedReceiver<LimitStop>,
 ) -> Result<SchedulerHandle, StoreError> {
-    let (due, mut due_ids) = mpsc::unbounded_channel();
     let mut scheduler = Scheduler {
         hub,
         store: store.clone(),
         clock: usage.clock(),
         usage,
         providers,
-        armed_timers: HashMap::new(),
-        due,
+        pending: HashMap::new(),
     };
     for (_, continuation) in store.call(|store| store.open_continuations()).await? {
         scheduler.arm_if_scheduled(&continuation);
     }
-    let mut unplanned_stops = Vec::new();
-    for provider in [Provider::Codex, Provider::Claude] {
-        let stops = store
-            .call(move |store| store.unplanned_usage_stops(provider))
-            .await?;
-        unplanned_stops.extend(stops.into_iter().map(|(thread_id, turn_id)| LimitStop {
-            thread_id,
-            turn_id,
-            provider,
-        }));
-    }
+    let unplanned_stops = collect_unplanned_stops(&store).await?;
     let (requests, mut incoming) = mpsc::channel(16);
     tokio::spawn(async move {
+        let mut next_wake: Option<WakeTimer> = None;
         for stop in unplanned_stops {
             if let Err(error) = scheduler.on_stop(stop).await {
                 eprintln!("cannot recover a usage continuation: {error}");
             }
         }
         loop {
+            scheduler.sync_wake(&mut next_wake);
             tokio::select! {
                 Some(stop) = stops.recv() => {
                     if let Err(error) = scheduler.on_stop(stop).await {
                         eprintln!("cannot plan a usage continuation: {error}");
                     }
                 },
-                Some(id) = due_ids.recv() => scheduler.on_due(id).await,
+                Some(wake_at) = wait_next(&mut next_wake) => scheduler.on_wake(wake_at).await,
                 request = incoming.recv() => match request {
                     Some(request) => scheduler.on_request(request).await,
                     None => return,
@@ -305,10 +286,38 @@ pub async fn start(
     Ok(SchedulerHandle { requests })
 }
 
+async fn collect_unplanned_stops(store: &StoreThread) -> Result<Vec<LimitStop>, StoreError> {
+    let mut unplanned = Vec::new();
+    for provider in [Provider::Codex, Provider::Claude] {
+        let stops = store
+            .call(move |store| store.unplanned_usage_stops(provider))
+            .await?;
+        unplanned.extend(stops.into_iter().map(|(thread_id, turn_id)| LimitStop {
+            thread_id,
+            turn_id,
+            provider,
+        }));
+    }
+    Ok(unplanned)
+}
+
+async fn wait_next(next: &mut Option<WakeTimer>) -> Option<SystemTime> {
+    match next {
+        Some((wake_at, sleep)) => {
+            let wake_at = *wake_at;
+            sleep.as_mut().await;
+            *next = None;
+            Some(wake_at)
+        }
+        None => std::future::pending().await,
+    }
+}
+
 fn record_stop_plan(
     write: &mut ThreadWrite<'_>,
     stop: &LimitStop,
-    mut continuation: Continuation,
+    assessment: UsageAssessment,
+    now: SystemTime,
 ) -> Result<Option<Continuation>, StoreError> {
     let thread = write.provider_thread()?;
     let source_reset = source_pause_reset(thread.lifecycle.pause_reason().cloned(), &stop.turn_id);
@@ -318,16 +327,37 @@ fn record_stop_plan(
     if thread.thread.provider != stop.provider || thread.lifecycle.running_turn().is_some() {
         return Ok(None);
     }
-    continuation.resets_at = continuation_reset(
-        continuation.resets_at.take(),
-        !continuation.waits_on.limit_ids.is_empty(),
+    let resets_at = continuation_reset(
+        assessment.resets_at,
+        !assessment.spent.is_empty(),
         source_reset,
     );
+    let state =
+        match auto_schedule_refusal(stop.provider, &assessment.spent, resets_at.as_ref(), now) {
+            Some(why) => ContinuationState::AwaitingUser { why },
+            None => ContinuationState::Scheduled,
+        };
+    let continuation = Continuation {
+        id: ContinuationId::new(Uuid::new_v4().to_string()),
+        turn_id: stop.turn_id.clone(),
+        waits_on: assessment.waits_on,
+        resets_at,
+        state,
+    };
     let added = write.add_continuation(continuation.clone())?;
     Ok(added.then_some(continuation))
 }
 
 impl Scheduler {
+    fn sync_wake(&self, next_wake: &mut Option<WakeTimer>) {
+        let earliest = self.pending.values().map(|wake| wake.at).min();
+        match (earliest, next_wake.as_ref().map(|(at, _)| *at)) {
+            (None, _) => *next_wake = None,
+            (Some(at), Some(current)) if at == current => {}
+            (Some(at), _) => *next_wake = Some((at, self.clock.sleep_until(at))),
+        }
+    }
+
     fn arm(&mut self, id: &ContinuationId, at: Option<&Timestamp>) {
         let at = at
             .map(Timestamp::instant)
@@ -336,19 +366,8 @@ impl Scheduler {
     }
 
     fn arm_at(&mut self, id: &ContinuationId, at: SystemTime, store_failures: u32) {
-        let (sleep, due, due_id) = (self.clock.sleep_until(at), self.due.clone(), id.clone());
-        let timer = tokio::spawn(async move {
-            sleep.await;
-            let _ = due.send(due_id);
-        })
-        .abort_handle();
-        let armed = ArmedTimer {
-            timer,
-            store_failures,
-        };
-        if let Some(replaced) = self.armed_timers.insert(id.clone(), armed) {
-            replaced.timer.abort();
-        }
+        self.pending
+            .insert(id.clone(), PendingWake { at, store_failures });
     }
 
     fn arm_if_scheduled(&mut self, continuation: &Continuation) {
@@ -357,35 +376,19 @@ impl Scheduler {
         }
     }
 
-    fn disarm(&mut self, id: &ContinuationId) -> u32 {
-        self.armed_timers
-            .remove(id)
-            .map(|armed| {
-                armed.timer.abort();
-                armed.store_failures
-            })
-            .unwrap_or_default()
+    fn disarm(&mut self, id: &ContinuationId) {
+        self.pending.remove(id);
     }
 
     async fn on_stop(&mut self, stop: LimitStop) -> Result<(), StoreError> {
         let _ = self.refresh_usage(stop.provider, &stop.thread_id).await;
-        let planned = plan(
-            stop.provider,
-            self.usage.account(stop.provider).as_ref(),
-            self.clock.now(),
-        );
-        let continuation = Continuation {
-            id: ContinuationId::new(Uuid::new_v4().to_string()),
-            turn_id: stop.turn_id.clone(),
-            waits_on: planned.waits_on,
-            resets_at: planned.resets_at,
-            state: planned.state,
-        };
+        let assessment = assess_usage(stop.provider, self.usage.account(stop.provider).as_ref());
+        let now = self.clock.now();
         let thread_id = stop.thread_id.clone();
         let added = self
             .hub
             .write(thread_id, move |write| {
-                record_stop_plan(write, &stop, continuation)
+                record_stop_plan(write, &stop, assessment, now)
             })
             .await?;
         if let Some(added) = added.value {
@@ -394,8 +397,23 @@ impl Scheduler {
         Ok(())
     }
 
-    async fn on_due(&mut self, id: ContinuationId) {
-        let store_failures = self.disarm(&id);
+    async fn on_wake(&mut self, wake_at: SystemTime) {
+        let cutoff = wake_at.max(self.clock.now());
+        let due: Vec<(ContinuationId, u32)> = self
+            .pending
+            .iter()
+            .filter(|(_, wake)| wake.at <= cutoff)
+            .map(|(id, wake)| (id.clone(), wake.store_failures))
+            .collect();
+        for (id, _) in &due {
+            self.pending.remove(id);
+        }
+        for (id, store_failures) in due {
+            self.on_due(id, store_failures).await;
+        }
+    }
+
+    async fn on_due(&mut self, id: ContinuationId, store_failures: u32) {
         let lookup = id.clone();
         let found = match self
             .store
@@ -522,8 +540,8 @@ impl Scheduler {
         continuation: &Continuation,
         account: Option<&AccountUsage>,
     ) -> Result<(), StoreError> {
-        let planned = plan(continuation.waits_on.provider, account, self.clock.now());
-        let has_reset_passed = planned
+        let assessed = assess_usage(continuation.waits_on.provider, account);
+        let has_reset_passed = assessed
             .resets_at
             .as_ref()
             .map(Timestamp::instant)
@@ -540,7 +558,7 @@ impl Scheduler {
         let replanned = self
             .hub
             .write(thread_id.clone(), move |write| {
-                write.replan_continuation(&id, &planned.waits_on, planned.resets_at)
+                write.replan_continuation(&id, &assessed.waits_on, assessed.resets_at)
             })
             .await?
             .value;
@@ -593,31 +611,24 @@ impl Scheduler {
         id: ContinuationId,
         checkbox: ContinueCheckbox,
     ) -> Result<Continuation, SchedulerError> {
-        let lookup = id.clone();
-        let (thread_id, _) = self
-            .store
-            .call(move |store| store.continuation(&lookup))
-            .await?
-            .ok_or_else(|| SchedulerError::UnknownContinuation(id.clone()))?;
         let write_id = id.clone();
         let updated = self
             .hub
-            .write(thread_id, move |write| {
+            .write_for_continuation(id.clone(), move |write| {
                 write.set_continue_checkbox(&write_id, checkbox)
             })
             .await?
+            .ok_or_else(|| SchedulerError::UnknownContinuation(id.clone()))?
             .value
             .ok_or_else(|| {
                 SchedulerError::Conflict("The continuation was already sent or cancelled".into())
             })?;
         match checkbox {
-            ContinueCheckbox::Checked if !self.armed_timers.contains_key(&id) => {
+            ContinueCheckbox::Checked if !self.pending.contains_key(&id) => {
                 self.arm_if_scheduled(&updated);
             }
             ContinueCheckbox::Checked => {}
-            ContinueCheckbox::Unchecked => {
-                self.disarm(&id);
-            }
+            ContinueCheckbox::Unchecked => self.disarm(&id),
         }
         Ok(updated)
     }
@@ -663,6 +674,24 @@ mod tests {
     const SOON: &str = "2030-01-01T05:00:00.000Z";
     const LATER: &str = "2030-01-07T00:00:00.000Z";
 
+    fn assess_and_plan(
+        provider: Provider,
+        account: Option<&AccountUsage>,
+        now: SystemTime,
+    ) -> (UsageAssessment, ContinuationState) {
+        let assessed = assess_usage(provider, account);
+        let state = match auto_schedule_refusal(
+            provider,
+            &assessed.spent,
+            assessed.resets_at.as_ref(),
+            now,
+        ) {
+            Some(why) => ContinuationState::AwaitingUser { why },
+            None => ContinuationState::Scheduled,
+        };
+        (assessed, state)
+    }
+
     #[test]
     fn the_pauses_reset_stands_in_only_when_the_plan_found_no_spent_window() {
         let planned = Some(Timestamp::try_from(SOON.to_owned()).unwrap());
@@ -707,8 +736,9 @@ mod tests {
             )],
         );
 
-        let automatic = plan(Provider::Codex, Some(&five_hours), SystemTime::UNIX_EPOCH);
-        assert_eq!(automatic.state, ContinuationState::Scheduled);
+        let (automatic, state) =
+            assess_and_plan(Provider::Codex, Some(&five_hours), SystemTime::UNIX_EPOCH);
+        assert_eq!(state, ContinuationState::Scheduled);
         assert_eq!(
             automatic.resets_at.as_ref().map(Timestamp::as_str),
             Some(SOON)
@@ -719,14 +749,14 @@ mod tests {
             ("unknown reset", Some(&unknown_reset)),
             ("no read", None),
         ] {
-            let planned = plan(Provider::Codex, usage, SystemTime::UNIX_EPOCH);
+            let (_, state) = assess_and_plan(Provider::Codex, usage, SystemTime::UNIX_EPOCH);
             assert!(
-                matches!(planned.state, ContinuationState::AwaitingUser { .. }),
-                "{asks}: {planned:?}"
+                matches!(state, ContinuationState::AwaitingUser { .. }),
+                "{asks}: {state:?}"
             );
         }
         assert_eq!(
-            plan(Provider::Codex, Some(&weekly), SystemTime::UNIX_EPOCH)
+            assess_usage(Provider::Codex, Some(&weekly))
                 .resets_at
                 .as_ref()
                 .map(Timestamp::as_str),
@@ -740,22 +770,22 @@ mod tests {
             Allowance::Blocked,
             vec![bucket("codex", Some(window(300, 100, SOON)), None)],
         );
-        let reset = plan(Provider::Codex, Some(&five_hours), SystemTime::UNIX_EPOCH)
+        let reset = assess_usage(Provider::Codex, Some(&five_hours))
             .resets_at
             .expect("the window says when it resets")
             .instant();
 
-        let before = plan(
+        let (_, before_state) = assess_and_plan(
             Provider::Codex,
             Some(&five_hours),
             reset - Duration::from_secs(1),
         );
-        let at_reset = plan(Provider::Codex, Some(&five_hours), reset);
+        let (_, at_reset_state) = assess_and_plan(Provider::Codex, Some(&five_hours), reset);
 
-        assert_eq!(before.state, ContinuationState::Scheduled);
+        assert_eq!(before_state, ContinuationState::Scheduled);
         assert!(
-            matches!(&at_reset.state, ContinuationState::AwaitingUser { why } if why.contains("already reset")),
-            "{at_reset:?}"
+            matches!(&at_reset_state, ContinuationState::AwaitingUser { why } if why.contains("already reset")),
+            "{at_reset_state:?}"
         );
     }
 
@@ -771,9 +801,9 @@ mod tests {
             ],
         );
 
-        let planned = plan(Provider::Codex, Some(&two_spent), SystemTime::UNIX_EPOCH);
+        let assessed = assess_usage(Provider::Codex, Some(&two_spent));
         assert_eq!(
-            planned.resets_at.as_ref().map(Timestamp::as_str),
+            assessed.resets_at.as_ref().map(Timestamp::as_str),
             Some(later)
         );
     }

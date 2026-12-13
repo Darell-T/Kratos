@@ -575,12 +575,11 @@ impl Actor {
             return;
         }
         if at_limit {
-            crate::usage::LimitStop {
+            let _ = self.limit_stops.send(crate::usage::LimitStop {
                 thread_id: thread_id.clone(),
                 turn_id,
                 provider: kratos_protocol::Provider::Codex,
-            }
-            .report(&self.limit_stops);
+            });
         }
         self.dispatch(thread_id).await;
     }

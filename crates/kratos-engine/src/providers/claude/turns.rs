@@ -303,12 +303,11 @@ impl Actor {
                 .publish(thread_id, LiveUpdate::Context { turn_id, usage });
         }
         if matches!(stop, Stop::UsageLimit { .. }) {
-            LimitStop {
+            let _ = self.limit_stops.send(LimitStop {
                 thread_id: thread_id.clone(),
                 turn_id,
                 provider: Provider::Claude,
-            }
-            .report(&self.limit_stops);
+            });
         }
         self.dispatch(thread_id).await;
     }

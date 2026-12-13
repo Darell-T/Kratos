@@ -63,14 +63,20 @@ pub(super) fn ls_files_entries(listed: &[u8]) -> impl Iterator<Item = LsFileEntr
 }
 
 fn split_stage_header(rest: &[u8]) -> Option<(&[u8], &[u8])> {
-    let tab = rest.iter().position(|&byte| byte == b'\t')?;
-    let mut fields = rest[..tab].split(|&byte| byte == b' ');
+    const TAB: u8 = 0x09;
+    const SPACE: u8 = 0x20;
+    const OCTAL_MIN: u8 = 0x30;
+    const OCTAL_MAX: u8 = 0x37;
+    let tab = rest.iter().position(|&byte| byte == TAB)?;
+    let mut fields = rest[..tab].split(|&byte| byte == SPACE);
     let mode = fields.next()?;
     let _oid = fields.next()?;
     let _stage = fields.next()?;
     if fields.next().is_some()
         || mode.len() != 6
-        || !mode.iter().all(|byte| (b'0'..=b'7').contains(byte))
+        || !mode
+            .iter()
+            .all(|byte| (OCTAL_MIN..=OCTAL_MAX).contains(byte))
     {
         return None;
     }
@@ -258,13 +264,14 @@ async fn read_child(mut child: Child, max_bytes: usize) -> io::Result<(Output, b
 }
 
 fn capped_text(bytes: &[u8], is_cut: bool, max_bytes: usize) -> Capped {
+    const NEWLINE: u8 = 0x0a;
     let mut text = String::from_utf8_lossy(bytes).into_owned();
     let is_cut = is_cut || text.len() > max_bytes;
     if is_cut {
         let within = &text.as_bytes()[..text.len().min(max_bytes)];
         let whole_lines = within
             .iter()
-            .rposition(|&byte| byte == b'\n')
+            .rposition(|&byte| byte == NEWLINE)
             .map_or(0, |end| end + 1);
         text.truncate(whole_lines);
     }
@@ -297,7 +304,8 @@ mod tests {
 
     #[tokio::test]
     async fn reading_stops_at_the_limit_however_much_more_there_is() {
-        let mut endless = tokio::io::repeat(b'x');
+        const FILL_X: u8 = 0x78;
+        let mut endless = tokio::io::repeat(FILL_X);
         let read = tokio::time::timeout(Duration::from_secs(10), read_capped(&mut endless, 1000))
             .await
             .expect("reading an endless stream stops at the limit")
@@ -353,7 +361,8 @@ mod tests {
 
     #[tokio::test]
     async fn output_at_the_limit_is_kept_whole() {
-        let mut exact: &[u8] = &[b'x'; 1000];
+        const FILL_X: u8 = 0x78;
+        let mut exact: &[u8] = &[FILL_X; 1000];
         let read = read_capped(&mut exact, 1000).await.unwrap();
 
         assert_eq!((read.0.len(), read.1), (1000, false));
