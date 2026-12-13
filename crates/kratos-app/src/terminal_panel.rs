@@ -536,7 +536,7 @@ impl TerminalPanel {
                     .child(Icon::CHEVRON_DOWN.render(11., theme::text_faint())),
             )
             .when(self.menu, |button| {
-                button.child(div().absolute().top_0().right_0().child(menu::popover(
+                button.child(menu::corner_popover(
                     "shell-menu",
                     Anchor::TopRight,
                     point(px(0.), px(32.)),
@@ -546,7 +546,7 @@ impl TerminalPanel {
                         cx.notify();
                     }),
                     std::iter::once(menu::heading("New terminal").into_any_element()).chain(items),
-                )))
+                ))
             })
     }
 

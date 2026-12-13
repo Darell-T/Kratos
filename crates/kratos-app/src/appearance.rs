@@ -107,7 +107,7 @@ fn theme_menu(settings: &ThemeSettings, chosen: &Theme, change: &OnChange) -> im
             }
         });
     let dismiss = change.clone();
-    div().absolute().top_0().left_0().child(menu::popover(
+    menu::corner_popover(
         "theme-menu",
         Anchor::TopLeft,
         point(px(0.), px(40.)),
@@ -120,7 +120,7 @@ fn theme_menu(settings: &ThemeSettings, chosen: &Theme, change: &OnChange) -> im
             .track_scroll(&settings.scroll)
             .children(rows)
             .into_any_element()],
-    ))
+    )
 }
 
 fn theme_row(index: usize, theme: &Theme, chosen: bool, change: &OnChange) -> AnyElement {

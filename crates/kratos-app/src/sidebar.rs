@@ -18,7 +18,7 @@ use crate::{
     motion::{self, Glide},
     theme,
     threads::{Place, ThreadId},
-    ui::{file_name, icon_button},
+    ui::{file_name, icon_button, key_chip},
     working::grid,
 };
 
@@ -180,7 +180,7 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
     };
     let nav_button = |icon, label, shortcut: &'static str, action: SidebarAction| {
         let on_action = on_action.clone();
-        nav_item(icon, label, shortcut_chip(shortcut))
+        nav_item(icon, label, key_chip(shortcut))
             .id(label)
             .cursor_pointer()
             .hover(|style| style.bg(theme::hover()))
@@ -409,25 +409,6 @@ fn section_heading(
                         ),
                 ),
         )
-}
-
-fn shortcut_chip(keys: &'static str) -> Div {
-    if keys.is_empty() {
-        return div();
-    }
-    div()
-        .px(px(5.))
-        .h(px(18.))
-        .flex()
-        .items_center()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(theme::ink(0.08))
-        .bg(theme::ink(0.03))
-        .font_family(theme::MONO_FONT)
-        .text_size(px(10.))
-        .text_color(theme::text_muted())
-        .child(keys)
 }
 
 fn list_row() -> Div {
@@ -675,7 +656,7 @@ fn thread_menu(thread: &ThreadRow, on_action: &OnSidebarAction) -> impl IntoElem
                 .into_any_element()
         };
     let dismiss = on_action.clone();
-    div().absolute().top_0().right_0().child(menu::popover(
+    menu::corner_popover(
         "thread-menu",
         Anchor::TopRight,
         point(px(-4.), px(32.)),
@@ -697,7 +678,7 @@ fn thread_menu(thread: &ThreadRow, on_action: &OnSidebarAction) -> impl IntoElem
                 Some(theme::coral()),
             ),
         ],
-    ))
+    )
 }
 
 fn machine_footer(engine: EngineLink, on_action: OnSidebarAction) -> impl IntoElement {

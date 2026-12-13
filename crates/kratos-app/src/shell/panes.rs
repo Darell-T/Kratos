@@ -409,17 +409,7 @@ impl Shell {
     }
 
     fn toggle_section(&mut self, section: Section) {
-        match self
-            .panes
-            .collapsed_sections
-            .iter()
-            .position(|&each| each == section)
-        {
-            Some(index) => {
-                self.panes.collapsed_sections.remove(index);
-            }
-            None => self.panes.collapsed_sections.push(section),
-        }
+        crate::ui::toggle_item(&mut self.panes.collapsed_sections, section);
     }
 
     pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {

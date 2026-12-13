@@ -11,7 +11,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, Window, anchored, deferred, div, point, px,
     rgba,
 };
-use gpui_base::{Textarea, input::TextareaState};
+use gpui_base::input::TextareaState;
 
 use crate::{
     agent::OpenFile,
@@ -28,7 +28,7 @@ use crate::{
     search::Results,
     theme,
     tree::{Row, RowKind},
-    ui::WindowAction,
+    ui::{self, WindowAction},
 };
 
 mod open_in;
@@ -335,25 +335,7 @@ fn files(contents: &Contents, selected: Option<SharedString>, actions: &Actions)
                 .px(px(10.))
                 .flex()
                 .items_center()
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(30.))
-                        .px(px(9.))
-                        .flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .rounded(px(8.))
-                        .bg(theme::on_glass())
-                        .text_size(px(12.5))
-                        .child(Icon::SEARCH.render(13., theme::text_muted()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Textarea::new(contents.search)),
-                        ),
-                ),
+                .child(ui::search_box(contents.search).w_full()),
         )
         .child(list)
 }

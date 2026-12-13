@@ -531,7 +531,7 @@ impl ModelPicker {
             .text_size(px(13.5))
             .child(Icon::SEARCH.render(14., theme::text_muted()))
             .child(div().flex_1().min_w_0().child(Textarea::new(&self.search)))
-            .child(key_chip("Esc"))
+            .child(ui::key_chip("Esc"))
     }
 
     fn model_list(
@@ -768,23 +768,6 @@ fn tab_button(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
         })
 }
 
-fn key_chip(keys: &'static str) -> Div {
-    div()
-        .px(px(5.))
-        .h(px(18.))
-        .flex()
-        .flex_none()
-        .items_center()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(theme::ink(0.08))
-        .bg(theme::ink(0.03))
-        .font_family(theme::MONO_FONT)
-        .text_size(px(10.))
-        .text_color(theme::text_muted())
-        .child(keys)
-}
-
 fn key_hints() -> impl IntoElement {
     let hint = |keys, label| {
         div()
@@ -792,7 +775,7 @@ fn key_hints() -> impl IntoElement {
             .items_center()
             .gap(px(5.))
             .mr(px(6.))
-            .child(key_chip(keys))
+            .child(ui::key_chip(keys))
             .child(label)
     };
     div()

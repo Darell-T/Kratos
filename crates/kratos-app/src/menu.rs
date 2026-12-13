@@ -221,3 +221,23 @@ pub(crate) fn shortcut(keys: impl Into<SharedString>) -> Div {
         .text_color(theme::text_faint())
         .child(keys.into())
 }
+
+pub(crate) fn corner_popover(
+    id: impl Into<ElementId>,
+    anchor: Anchor,
+    offset: Point<Pixels>,
+    width: f32,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    items: impl IntoIterator<Item = AnyElement>,
+) -> Div {
+    let corner = div().absolute().top_0();
+    let corner = match anchor {
+        Anchor::TopLeft
+        | Anchor::BottomLeft
+        | Anchor::LeftCenter
+        | Anchor::TopCenter
+        | Anchor::BottomCenter => corner.left_0(),
+        Anchor::TopRight | Anchor::BottomRight | Anchor::RightCenter => corner.right_0(),
+    };
+    corner.child(popover(id, anchor, offset, width, dismiss, items))
+}

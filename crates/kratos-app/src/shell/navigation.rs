@@ -191,10 +191,7 @@ impl Shell {
     }
 
     fn fold_sidebar_section(&mut self, section: Section) {
-        match self.folded_sections.iter().position(|s| *s == section) {
-            Some(at) => drop(self.folded_sections.remove(at)),
-            None => self.folded_sections.push(section),
-        }
+        crate::ui::toggle_item(&mut self.folded_sections, section);
     }
 
     fn start_rename(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {

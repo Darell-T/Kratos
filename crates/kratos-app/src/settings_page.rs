@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
-    canvas, div, px, rgb,
+    AnyElement, App, ClickEvent, Div, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div,
+    px, rgb,
 };
 use gpui_base::{Textarea, input::TextareaState};
 
@@ -19,7 +19,7 @@ use crate::{
     slider::stepped_slider,
     theme::{self, Appearance, Glass},
     themes::Mode,
-    ui::toggle_switch,
+    ui::{self, toggle_switch},
     wallpaper::{WallpaperSettings, WallpaperSlider},
     working::{Mark, working},
 };
@@ -497,7 +497,7 @@ fn agent_color_row(
         )
         .when(color != provider.color(), |row| {
             let reset_id = SharedString::from(format!("agent-reset-{}", provider.name()));
-            row.child(action_button(reset_id, "Reset", None).on_click(on_pick(
+            row.child(ui::pill_button(reset_id, None, "Reset").on_click(on_pick(
                 on_change,
                 Change::AgentColor(provider, provider.color()),
             )))
@@ -522,13 +522,13 @@ fn wallpaper_section(settings: &Settings, on_change: &OnChange) -> Div {
                     .child(settings.wallpaper.clone().unwrap_or("None".into())),
             )
             .child(
-                action_button("choose-wallpaper", "Choose picture…", Some(Icon::IMAGE)).on_click(
+                ui::pill_button("choose-wallpaper", Some(Icon::IMAGE), "Choose picture…").on_click(
                     on_pick(on_change, Change::Wallpaper(WallpaperChange::Choose)),
                 ),
             )
             .when(settings.wallpaper.is_some(), |row| {
                 row.child(
-                    action_button("remove-wallpaper", "Remove", None).on_click(on_pick(
+                    ui::pill_button("remove-wallpaper", None, "Remove").on_click(on_pick(
                         on_change,
                         Change::Wallpaper(WallpaperChange::Remove),
                     )),
@@ -640,15 +640,11 @@ fn section(title: &'static str, description: &'static str, rows: Vec<AnyElement>
                 }),
         )
         .child(
-            div()
+            ui::card()
                 .p(px(16.))
                 .flex()
                 .flex_col()
                 .gap(px(16.))
-                .rounded(px(12.))
-                .border_1()
-                .border_color(theme::glass_rim())
-                .bg(theme::card())
                 .text_size(px(13.))
                 .children(rows),
         )
@@ -712,30 +708,6 @@ fn option_button(id: (&'static str, usize), selected: bool, label: Div) -> State
                     .text_color(theme::text_muted())
                     .hover(|style| style.text_color(theme::text()))
             }
-        })
-        .child(label)
-}
-
-fn action_button(
-    id: impl Into<ElementId>,
-    label: &'static str,
-    icon: Option<Icon>,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .h(px(30.))
-        .px(px(12.))
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(6.))
-        .rounded(px(8.))
-        .cursor_pointer()
-        .bg(theme::on_glass())
-        .text_color(theme::text_soft())
-        .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
-        .when_some(icon, |button, icon| {
-            button.child(icon.render(13., theme::text_muted()))
         })
         .child(label)
 }

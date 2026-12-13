@@ -417,14 +417,14 @@ impl Environment {
             .min_w_0()
             .child(control)
             .when(is_open, |container| {
-                container.child(div().absolute().top_0().left_0().child(menu::popover(
+                container.child(menu::corner_popover(
                     "environment-menu",
                     Anchor::BottomLeft,
                     point(px(0.), px(-6.)),
                     260.,
                     cx.listener(|this, _, _, cx| this.close_menu(cx)),
                     self.menu_items(section, cx),
-                )))
+                ))
             })
     }
 }

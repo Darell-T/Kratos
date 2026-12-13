@@ -131,17 +131,9 @@ impl Render for AccessPicker {
             cx.notify();
         }))
         .into_any_element();
-        let (anchor, offset, corner) = match self.place {
-            ChipPlace::Thread => (
-                Anchor::BottomRight,
-                point(px(0.), px(-6.)),
-                div().absolute().top_0().right_0(),
-            ),
-            ChipPlace::NewThread => (
-                Anchor::TopRight,
-                point(px(0.), px(height + 6.)),
-                div().absolute().top_0().right_0(),
-            ),
+        let (anchor, offset) = match self.place {
+            ChipPlace::Thread => (Anchor::BottomRight, point(px(0.), px(-6.))),
+            ChipPlace::NewThread => (Anchor::TopRight, point(px(0.), px(height + 6.))),
         };
         div()
             .relative()
@@ -205,28 +197,19 @@ impl Render for AccessPicker {
                     }),
             )
             .when(open, |button| {
-                button.child(
-                    corner.child(menu::popover(
-                        "access-menu",
-                        anchor,
-                        offset,
-                        320.,
-                        cx.listener(|picker, _, _, cx| {
-                            picker.menu = MenuState::Closed;
-                            cx.notify();
-                        }),
-                        std::iter::once(menu::heading("Permissions").into_any_element())
-                            .chain(items)
-                            .chain([
-                                div()
-                                    .my(px(4.))
-                                    .h(px(1.))
-                                    .bg(theme::divider())
-                                    .into_any_element(),
-                                plan_row,
-                            ]),
-                    )),
-                )
+                button.child(menu::corner_popover(
+                    "access-menu",
+                    anchor,
+                    offset,
+                    320.,
+                    cx.listener(|picker, _, _, cx| {
+                        picker.menu = MenuState::Closed;
+                        cx.notify();
+                    }),
+                    std::iter::once(menu::heading("Permissions").into_any_element())
+                        .chain(items)
+                        .chain([menu::separator().into_any_element(), plan_row]),
+                ))
             })
     }
 }
