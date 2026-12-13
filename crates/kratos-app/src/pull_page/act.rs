@@ -10,7 +10,7 @@ use std::rc::Rc;
 use super::PullPage;
 use crate::{
     assets::Icon,
-    composer::{self, ComposerState},
+    composer::{self, SendButton},
     frost::{floating_shadow, frosted},
     menu,
     pulls::{self, MergeMethod, Reply, State},
@@ -167,10 +167,10 @@ impl PullPage {
                 .ok();
             }
         });
-        let state = ComposerState {
-            has_text: ready,
-            focused,
-            working: false,
+        let button = if ready {
+            SendButton::Send
+        } else {
+            SendButton::Disabled
         };
         frosted(
             PILL / 2.,
@@ -201,7 +201,12 @@ impl PullPage {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .child(composer::send_button(SEND, state, comment.clone(), comment)),
+                        .child(composer::send_button(
+                            SEND,
+                            button,
+                            comment.clone(),
+                            comment,
+                        )),
                 ),
         )
     }

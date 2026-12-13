@@ -6,7 +6,7 @@ use std::{
 
 use gpui::{Bounds, Pixels, WindowBounds, point, px, size};
 use kratos_protocol::{HOME_VAR, engine_home};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct as _};
 
 use crate::{
     access::Access,
@@ -15,26 +15,36 @@ use crate::{
     session, sheet, terminal_panel,
     theme::Glass,
     themes::{Mode, ThemeChoice},
+    threads::ThreadDefaults,
     wallpaper::WallpaperSettings,
 };
 
 const FILE_NAME: &str = "app-settings.json";
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct Saved {
-    pub(crate) model: Model,
-    pub(crate) effort: Effort,
-    pub(crate) access: Access,
-    pub(crate) plan: bool,
+    #[serde(flatten)]
+    pub(crate) defaults: ThreadDefaults,
+    #[serde(rename = "effortColors", with = "serde_colors")]
     pub(crate) colors: Colors,
+    #[serde(with = "serde_agent_colors")]
     pub(crate) agent_colors: AgentColors,
+    #[serde(with = "serde_favorites")]
     pub(crate) favorites: Vec<Model>,
     pub(crate) wallpaper: Option<PathBuf>,
+    #[serde(
+        rename = "wallpaperLook",
+        deserialize_with = "deserialize_wallpaper_look"
+    )]
     pub(crate) wallpaper_settings: WallpaperSettings,
     pub(crate) shell: Option<String>,
+    #[serde(flatten)]
     pub(crate) layout: Layout,
+    #[serde(flatten)]
     pub(crate) theme: ThemeChoice,
     pub(crate) window: Option<WindowPlace>,
+    #[serde(rename = "threads")]
     pub(crate) looks: BTreeMap<String, Look>,
 }
 
@@ -90,7 +100,8 @@ impl WindowPlace {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct Layout {
     pub(crate) sidebar_open: bool,
     pub(crate) card_width: f32,
@@ -124,8 +135,8 @@ pub(crate) fn load(path: &Path) -> Saved {
             return Saved::default();
         }
     };
-    match serde_json::from_str::<SettingsFile>(&text) {
-        Ok(file) => file.into_saved(),
+    match serde_json::from_str::<Saved>(&text) {
+        Ok(saved) => saved,
         Err(error) => {
             eprintln!(
                 "kratos: settings in {} not understood: {error}",
@@ -137,176 +148,33 @@ pub(crate) fn load(path: &Path) -> Saved {
 }
 
 pub(crate) fn store(path: &Path, saved: &Saved) -> io::Result<()> {
+    let text = serde_json::to_string_pretty(saved).map_err(io::Error::other)?;
+    write_atomic(path, text)
+}
+
+pub(crate) fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let text =
-        serde_json::to_string_pretty(&SettingsFile::from_saved(saved)).map_err(io::Error::other)?;
     let temp_path = path.with_extension("json.next");
-    fs::write(&temp_path, text)?;
-    fs::rename(temp_path, path)
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct SettingsFile {
-    model: Option<ModelName>,
-    effort: Option<String>,
-    access: Option<String>,
-    plan: bool,
-    effort_colors: Option<FileColors>,
-    agent_colors: BTreeMap<String, String>,
-    favorites: Vec<ModelName>,
-    wallpaper: Option<PathBuf>,
-    wallpaper_look: Option<WallpaperSettings>,
-    shell: Option<String>,
-    sidebar_open: Option<bool>,
-    card_width: Option<f32>,
-    column_width: Option<f32>,
-    terminal_width: Option<f32>,
-    terminal_height: Option<f32>,
-    theme_mode: Option<String>,
-    light_theme: Option<String>,
-    dark_theme: Option<String>,
-    window_glass: Option<String>,
-    window: Option<WindowPlace>,
-    threads: BTreeMap<String, Look>,
+    fs::write(&temp_path, contents)?;
+    match fs::rename(&temp_path, path) {
+        Ok(()) => Ok(()),
+        Err(_) if path.exists() => {
+            fs::remove_file(path)?;
+            fs::rename(&temp_path, path)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct ModelName {
+struct ModelRef {
     subscription: String,
     name: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct FileColors {
-    levels: Vec<String>,
-    spark: String,
-}
-
-impl SettingsFile {
-    fn from_saved(saved: &Saved) -> Self {
-        let format_hex = |color: u32| format!("#{color:06X}");
-        Self {
-            model: Some(ModelName::from_model(saved.model)),
-            effort: Some(saved.effort.name().to_owned()),
-            access: Some(saved.access.name().to_owned()),
-            plan: saved.plan,
-            effort_colors: Some(FileColors {
-                levels: saved.colors.levels.map(format_hex).to_vec(),
-                spark: format_hex(saved.colors.spark),
-            }),
-            agent_colors: Provider::ALL
-                .iter()
-                .map(|provider| {
-                    let color = saved.agent_colors.get(*provider);
-                    (provider.name().to_owned(), format_hex(color))
-                })
-                .collect(),
-            favorites: saved
-                .favorites
-                .iter()
-                .copied()
-                .map(ModelName::from_model)
-                .collect(),
-            wallpaper: saved.wallpaper.clone(),
-            wallpaper_look: Some(saved.wallpaper_settings),
-            shell: saved.shell.clone(),
-            sidebar_open: Some(saved.layout.sidebar_open),
-            card_width: Some(saved.layout.card_width),
-            column_width: Some(saved.layout.column_width),
-            terminal_width: Some(saved.layout.terminal_width),
-            terminal_height: Some(saved.layout.terminal_height),
-            theme_mode: Some(saved.theme.mode.name().to_owned()),
-            light_theme: Some(saved.theme.light.to_string()),
-            dark_theme: Some(saved.theme.dark.to_string()),
-            window_glass: Some(saved.theme.glass.name().to_owned()),
-            window: saved.window,
-            threads: saved.looks.clone(),
-        }
-    }
-
-    fn into_saved(self) -> Saved {
-        let default_layout = Layout::default();
-        let theme = parse_theme_choice(
-            self.theme_mode.as_deref(),
-            self.light_theme,
-            self.dark_theme,
-            self.window_glass.as_deref(),
-        );
-        let model = self.model.and_then(ModelName::resolve).unwrap_or_default();
-        let effort = self
-            .effort
-            .and_then(|name| find_by_name(&Effort::ALL, &name, Effort::name))
-            .unwrap_or_default();
-        Saved {
-            model,
-            effort: effort.within(model),
-            access: self
-                .access
-                .map(|name| {
-                    if name == "Yolo" {
-                        Access::Full.name().to_owned()
-                    } else {
-                        name
-                    }
-                })
-                .and_then(|name| find_by_name(&Access::ALL, &name, Access::name))
-                .unwrap_or_default(),
-            plan: self.plan,
-            colors: self
-                .effort_colors
-                .and_then(FileColors::parse)
-                .unwrap_or_default(),
-            agent_colors: parse_agent_colors(&self.agent_colors),
-            favorites: self
-                .favorites
-                .into_iter()
-                .filter_map(ModelName::resolve)
-                .collect(),
-            wallpaper: self.wallpaper,
-            wallpaper_settings: self
-                .wallpaper_look
-                .map(WallpaperSettings::clamped)
-                .unwrap_or_default(),
-            shell: self.shell,
-            layout: Layout {
-                sidebar_open: self.sidebar_open.unwrap_or(default_layout.sidebar_open),
-                card_width: self.card_width.unwrap_or(default_layout.card_width),
-                column_width: self.column_width.unwrap_or(default_layout.column_width),
-                terminal_width: self.terminal_width.unwrap_or(default_layout.terminal_width),
-                terminal_height: self
-                    .terminal_height
-                    .unwrap_or(default_layout.terminal_height),
-            },
-            theme,
-            window: self.window,
-            looks: self.threads,
-        }
-    }
-}
-
-fn parse_theme_choice(
-    mode: Option<&str>,
-    light: Option<String>,
-    dark: Option<String>,
-    glass: Option<&str>,
-) -> ThemeChoice {
-    let default = ThemeChoice::default();
-    ThemeChoice {
-        mode: mode
-            .and_then(|name| find_by_name(&Mode::ALL, name, Mode::name))
-            .unwrap_or(default.mode),
-        light: light.map_or(default.light, Into::into),
-        dark: dark.map_or(default.dark, Into::into),
-        glass: glass
-            .and_then(|name| find_by_name(&Glass::ALL, name, Glass::name))
-            .unwrap_or(default.glass),
-    }
-}
-
-impl ModelName {
+impl ModelRef {
     fn from_model(model: Model) -> Self {
         Self {
             subscription: model.subscription.name().to_owned(),
@@ -324,29 +192,227 @@ impl ModelName {
     }
 }
 
-impl FileColors {
-    fn parse(self) -> Option<Colors> {
-        let parse_list = |list: &[String]| -> Option<Vec<u32>> {
-            list.iter().map(|text| effort::parse_hex(text)).collect()
-        };
-        Some(Colors {
-            levels: parse_list(&self.levels)?.try_into().ok()?,
-            spark: effort::parse_hex(&self.spark)?,
+impl Serialize for ThreadDefaults {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("ThreadDefaults", 4)?;
+        state.serialize_field("model", &ModelRef::from_model(self.model))?;
+        state.serialize_field("effort", self.effort().name())?;
+        state.serialize_field("access", self.access.name())?;
+        state.serialize_field("plan", &self.plan)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ThreadDefaults {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
+        struct Wire {
+            #[serde(deserialize_with = "deserialize_model")]
+            model: Model,
+            #[serde(deserialize_with = "deserialize_effort")]
+            effort: Effort,
+            #[serde(deserialize_with = "deserialize_access")]
+            access: Access,
+            plan: bool,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self::new(wire.model, wire.effort, wire.access, wire.plan))
+    }
+}
+
+impl Serialize for ThemeChoice {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("ThemeChoice", 4)?;
+        state.serialize_field("themeMode", self.mode.name())?;
+        state.serialize_field("lightTheme", self.light.as_ref())?;
+        state.serialize_field("darkTheme", self.dark.as_ref())?;
+        state.serialize_field("windowGlass", self.glass.name())?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ThemeChoice {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
+        struct Wire {
+            #[serde(deserialize_with = "deserialize_mode")]
+            theme_mode: Mode,
+            light_theme: String,
+            dark_theme: String,
+            #[serde(deserialize_with = "deserialize_glass")]
+            window_glass: Glass,
+        }
+
+        impl Default for Wire {
+            fn default() -> Self {
+                let theme = ThemeChoice::default();
+                Self {
+                    theme_mode: theme.mode,
+                    light_theme: theme.light.to_string(),
+                    dark_theme: theme.dark.to_string(),
+                    window_glass: theme.glass,
+                }
+            }
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self {
+            mode: wire.theme_mode,
+            light: wire.light_theme.into(),
+            dark: wire.dark_theme.into(),
+            glass: wire.window_glass,
         })
     }
 }
 
-fn parse_agent_colors(entries: &BTreeMap<String, String>) -> AgentColors {
-    let mut colors = AgentColors::default();
-    for provider in Provider::ALL {
-        if let Some(color) = entries
-            .get(provider.name())
-            .and_then(|text| effort::parse_hex(text))
-        {
-            colors.set(provider, color);
+fn deserialize_named<'de, T: Copy + Default, D: Deserializer<'de>>(
+    items: &[T],
+    label_of: fn(T) -> &'static str,
+    deserializer: D,
+) -> Result<T, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?
+        .and_then(|name| find_by_name(items, &name, label_of))
+        .unwrap_or_default())
+}
+
+fn deserialize_model<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Model, D::Error> {
+    Ok(Option::<ModelRef>::deserialize(deserializer)?
+        .and_then(ModelRef::resolve)
+        .unwrap_or_default())
+}
+
+fn deserialize_effort<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Effort, D::Error> {
+    deserialize_named(&Effort::ALL, Effort::name, deserializer)
+}
+
+fn deserialize_mode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Mode, D::Error> {
+    deserialize_named(&Mode::ALL, Mode::name, deserializer)
+}
+
+fn deserialize_glass<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Glass, D::Error> {
+    deserialize_named(&Glass::ALL, Glass::name, deserializer)
+}
+
+fn deserialize_access<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Access, D::Error> {
+    let mapped = Option::<String>::deserialize(deserializer)?.map(|name| {
+        if name == "Yolo" {
+            Access::Full.name().to_owned()
+        } else {
+            name
         }
+    });
+    Ok(mapped
+        .and_then(|name| find_by_name(&Access::ALL, &name, Access::name))
+        .unwrap_or_default())
+}
+
+fn deserialize_wallpaper_look<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<WallpaperSettings, D::Error> {
+    Ok(Option::<WallpaperSettings>::deserialize(deserializer)?
+        .map(WallpaperSettings::clamped)
+        .unwrap_or_default())
+}
+
+fn format_hex(color: u32) -> String {
+    format!("#{color:06X}")
+}
+
+mod serde_colors {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    struct Wire {
+        levels: Vec<String>,
+        spark: String,
     }
-    colors
+
+    pub(super) fn serialize<S: Serializer>(
+        colors: &Colors,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        Wire {
+            levels: colors.levels.map(format_hex).to_vec(),
+            spark: format_hex(colors.spark),
+        }
+        .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Colors, D::Error> {
+        let Some(wire) = Option::<Wire>::deserialize(deserializer)? else {
+            return Ok(Colors::default());
+        };
+        let levels = wire
+            .levels
+            .iter()
+            .map(|text| effort::parse_hex(text))
+            .collect::<Option<Vec<u32>>>()
+            .and_then(|list| list.try_into().ok());
+        Ok(match (levels, effort::parse_hex(&wire.spark)) {
+            (Some(levels), Some(spark)) => Colors { levels, spark },
+            _ => Colors::default(),
+        })
+    }
+}
+
+mod serde_agent_colors {
+    use super::*;
+
+    pub(super) fn serialize<S: Serializer>(
+        colors: &AgentColors,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let map: BTreeMap<&str, String> = Provider::ALL
+            .iter()
+            .map(|provider| (provider.name(), format_hex(colors.get(*provider))))
+            .collect();
+        map.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<AgentColors, D::Error> {
+        let entries =
+            Option::<BTreeMap<String, String>>::deserialize(deserializer)?.unwrap_or_default();
+        let mut colors = AgentColors::default();
+        for provider in Provider::ALL {
+            if let Some(color) = entries
+                .get(provider.name())
+                .and_then(|text| effort::parse_hex(text))
+            {
+                colors.set(provider, color);
+            }
+        }
+        Ok(colors)
+    }
+}
+
+mod serde_favorites {
+    use super::*;
+
+    pub(super) fn serialize<S: Serializer>(
+        favorites: &[Model],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let refs: Vec<ModelRef> = favorites
+            .iter()
+            .copied()
+            .map(ModelRef::from_model)
+            .collect();
+        refs.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Model>, D::Error> {
+        let refs = Option::<Vec<ModelRef>>::deserialize(deserializer)?.unwrap_or_default();
+        Ok(refs.into_iter().filter_map(ModelRef::resolve).collect())
+    }
 }
 
 fn find_by_name<T: Copy>(items: &[T], name: &str, label_of: fn(T) -> &'static str) -> Option<T> {
@@ -363,10 +429,12 @@ mod tests {
         let mut agent_colors = AgentColors::default();
         agent_colors.set(Provider::GrokBuild, 0x123ABC);
         Saved {
-            model: Provider::OpenAi.models()[2],
-            effort: Effort::Ultra,
-            access: Access::Full,
-            plan: true,
+            defaults: ThreadDefaults::new(
+                Provider::OpenAi.models()[2],
+                Effort::Ultra,
+                Access::Full,
+                true,
+            ),
             colors,
             agent_colors,
             favorites: vec![
@@ -434,7 +502,7 @@ mod tests {
 
     #[test]
     fn unknown_names_fall_back_per_field() {
-        let file: SettingsFile = serde_json::from_str(
+        let saved: Saved = serde_json::from_str(
             r##"{
                 "model": { "subscription": "Grok Build", "name": "Grok 9" },
                 "effort": "Ultrathink",
@@ -446,10 +514,9 @@ mod tests {
             }"##,
         )
         .unwrap();
-        let saved = file.into_saved();
-        assert_eq!(saved.model, Model::default());
-        assert_eq!(saved.effort, Effort::Ultrathink);
-        assert_eq!(saved.access, Access::Full);
+        assert_eq!(saved.defaults.model, Model::default());
+        assert_eq!(saved.defaults.effort(), Effort::Ultrathink);
+        assert_eq!(saved.defaults.access, Access::Full);
         assert_eq!(saved.colors, Colors::default());
         assert_eq!(
             saved.agent_colors.get(Provider::Claude),
@@ -468,10 +535,9 @@ mod tests {
 
     #[test]
     fn partial_wallpaper_look_keeps_defaults_and_clamps_out_of_range_values() {
-        let file: SettingsFile =
+        let saved: Saved =
             serde_json::from_str(r#"{ "wallpaperLook": { "blur": 99, "brightness": 10 } }"#)
                 .unwrap();
-        let saved = file.into_saved();
         assert_eq!(
             saved.wallpaper_settings,
             WallpaperSettings {
@@ -514,10 +580,10 @@ mod tests {
 
     #[test]
     fn ultra_effort_on_unsupported_model_falls_back_to_highest_offered() {
-        let file: SettingsFile = serde_json::from_str(
+        let saved: Saved = serde_json::from_str(
             r#"{ "model": { "subscription": "Grok Build", "name": "Grok 4.7" }, "effort": "Ultracode" }"#,
         )
         .unwrap();
-        assert_eq!(file.into_saved().effort, Effort::ExtraHigh);
+        assert_eq!(saved.defaults.effort(), Effort::ExtraHigh);
     }
 }

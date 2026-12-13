@@ -1,9 +1,8 @@
 use gpui::{AppContext, Context, Focusable, Keystroke, SharedString, Window};
 use gpui_base::input::InputEvent;
 
-use super::Shell;
+use super::{Overlay, ProjectFiles, Shell};
 use crate::{
-    assets::Icon,
     keys,
     palette::{self, Command, Mark, Palette, Run},
     search,
@@ -13,14 +12,19 @@ use crate::{
 
 impl Shell {
     pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
+        if matches!(self.overlay, Overlay::Palette(_)) {
+            self.overlay = Overlay::None;
+        }
         let input = self.active_input().clone();
         input.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
+        if matches!(self.overlay, Overlay::Team(_)) {
+            return;
+        }
+        if matches!(self.overlay, Overlay::Palette(_)) {
             self.close_palette(window, cx);
             return;
         }
@@ -31,88 +35,90 @@ impl Shell {
         });
         cx.subscribe_in(&input, window, |shell, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change)
-                && let Some(palette) = shell.palette.as_mut()
+                && let Overlay::Palette(palette) = &mut shell.overlay
             {
                 palette.select(0);
                 cx.notify();
             }
         })
         .detach();
-        self.palette = Some(Palette::new(input));
-        if self.project_files.is_none() {
-            let root = self.project.clone();
-            cx.spawn(async move |shell, cx| {
-                let files = cx
-                    .background_executor()
-                    .spawn(async move {
-                        search::walk(&root)
-                            .into_iter()
-                            .map(SharedString::from)
-                            .collect()
-                    })
-                    .await;
-                shell
-                    .update(cx, |shell, cx| {
-                        shell.project_files = Some(files);
-                        cx.notify();
-                    })
-                    .ok();
-            })
-            .detach();
-        }
+        self.overlay = Overlay::Palette(Palette::new(input));
+        self.ensure_project_files(cx);
         cx.notify();
     }
 
-    fn palette_commands(&self) -> Vec<Command> {
-        let action = |icon, label: &'static str, run| Command {
-            mark: Mark::Icon(icon),
-            label: label.into(),
-            note: keys::label(label).into(),
-            run,
+    fn ensure_project_files(&mut self, cx: &mut Context<Self>) {
+        let already_current = match &self.project_files {
+            ProjectFiles::Loading(root) | ProjectFiles::Loaded { root, .. } => {
+                *root == self.project
+            }
+            ProjectFiles::Unloaded => false,
         };
-        let mut commands = vec![
-            action(Icon::PEN, "New thread", Run::NewThread),
-            action(Icon::PLUS, "New tab", Run::NewTab),
-            action(Icon::USERS, "New team", Run::NewTeam),
-            action(
-                Icon::TERMINAL,
-                "Show or hide the terminal",
-                Run::ToggleTerminal,
-            ),
-            action(
-                Icon::PANEL_LEFT,
-                "Show or hide the sidebar",
-                Run::ToggleSidebar,
-            ),
-            action(
-                Icon::DETAILS,
-                "Show or hide the session card",
-                Run::ToggleDetails,
-            ),
-            action(Icon::FILE, "View code", Run::ViewCode),
-            action(Icon::BRANCH, "Review and commit changes", Run::ViewChanges),
-            action(Icon::SETTINGS, "Settings", Run::Settings),
-        ];
+        if already_current {
+            return;
+        }
+        let expected_root = self.project.clone();
+        let walk_root = expected_root.clone();
+        self.project_files = ProjectFiles::Loading(expected_root.clone());
+        cx.spawn(async move |shell, cx| {
+            let files = cx
+                .background_executor()
+                .spawn(async move {
+                    search::walk(&walk_root)
+                        .into_iter()
+                        .map(SharedString::from)
+                        .collect()
+                })
+                .await;
+            shell
+                .update(cx, |shell, cx| {
+                    if shell.project == expected_root {
+                        shell.project_files = ProjectFiles::Loaded {
+                            root: expected_root,
+                            files,
+                        };
+                        cx.notify();
+                    }
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    fn palette_commands(&self) -> Vec<Command> {
+        let mut commands: Vec<Command> = keys::palette_entries()
+            .into_iter()
+            .map(|entry| Command {
+                mark: Mark::Icon(entry.icon),
+                label: entry.label.into(),
+                note: keys::label(entry.label).into(),
+                run: entry.run,
+            })
+            .collect();
         commands.extend(self.threads.iter().map(|thread| Command {
-            mark: Mark::Provider(thread.model.subscription),
+            mark: Mark::Provider(thread.defaults.model.subscription),
             label: thread.title.clone(),
             note: thread.when.into(),
             run: Run::Thread(thread.id),
         }));
-        commands.extend(self.project_files.iter().flatten().map(|path| {
-            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-            Command {
-                mark: Mark::File,
-                label: name.to_owned().into(),
-                note: folder.to_owned().into(),
-                run: Run::File(path.clone()),
-            }
-        }));
+        if let ProjectFiles::Loaded { root, files } = &self.project_files
+            && *root == self.project
+        {
+            commands.extend(files.iter().map(|path| {
+                let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+                Command {
+                    mark: Mark::File,
+                    label: name.to_owned().into(),
+                    note: folder.to_owned().into(),
+                    run: Run::File(path.clone()),
+                }
+            }));
+        }
         commands
     }
 
     pub(super) fn filtered_commands(&self, cx: &Context<Self>) -> Vec<Command> {
-        let Some(palette) = &self.palette else {
+        let Overlay::Palette(palette) = &self.overlay else {
             return Vec::new();
         };
         let query = palette.input.read(cx).value().to_string();
@@ -133,12 +139,16 @@ impl Shell {
             return;
         }
         let key = keystroke.key.as_str();
-        if self.palette.is_some() && matches!(key, "up" | "down" | "enter" | "escape") {
-            self.handle_palette_key(key, window, cx);
-        } else if self.renaming.is_some() && key == "escape" {
-            self.finish_rename(false, window, cx);
-        } else {
-            return;
+        match (&self.overlay, key) {
+            (Overlay::Palette(_), _) => {
+                if !self.handle_palette_key(key, window, cx) {
+                    return;
+                }
+            }
+            (Overlay::Renaming(..), "escape") => self.finish_rename(false, window, cx),
+            (Overlay::ThreadMenu(_), "escape") => self.overlay = Overlay::None,
+            (Overlay::Team(_), "escape") => self.escape_team_dialog(window, cx),
+            _ => return,
         }
         cx.stop_propagation();
         cx.notify();
@@ -165,21 +175,28 @@ impl Shell {
         if !(is_shift_tab && in_composer) {
             return false;
         }
-        let current_plan = self.current().map_or(self.plan, |thread| thread.plan);
-        self.set_plan(!current_plan);
+        let current_plan = self
+            .current()
+            .map_or(self.defaults.plan, |thread| thread.defaults.plan);
+        self.set_plan(!current_plan, cx);
         cx.stop_propagation();
         cx.notify();
         true
     }
 
-    fn handle_palette_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_palette_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let commands = self.filtered_commands(cx);
-        let Some(palette) = self.palette.as_mut() else {
-            return;
+        let Overlay::Palette(palette) = &mut self.overlay else {
+            return false;
         };
         match key {
             "down" => {
-                palette.select((palette.selected() + 1).min(commands.len().saturating_sub(1)))
+                palette.select((palette.selected() + 1).min(commands.len().saturating_sub(1)));
             }
             "up" => palette.select(palette.selected().saturating_sub(1)),
             "enter" => {
@@ -188,8 +205,10 @@ impl Shell {
                     self.execute_command(command.run.clone(), window, cx);
                 }
             }
-            _ => self.close_palette(window, cx),
+            "escape" => self.close_palette(window, cx),
+            _ => return false,
         }
+        true
     }
 
     pub(super) fn execute_command(
@@ -199,18 +218,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.close_palette(window, cx);
+        if let Some(app_command) = keys::app_command(&command) {
+            self.run_command(app_command, window, cx);
+            return;
+        }
         match command {
-            Run::NewThread => self.navigate_to(Place::Home, window, cx),
-            Run::NewTab => self.new_tab(window, cx),
-            Run::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
-            Run::ToggleTerminal => self.toggle_terminal(window, cx),
-            Run::ToggleDetails => self.toggle_card(),
-            Run::ViewCode => self.panes.sheet_open = true,
-            Run::ViewChanges => self.show_changes(),
-            Run::Settings => self.navigate_to(Place::Settings, window, cx),
             Run::Thread(id) => self.navigate_to(Place::Thread(id), window, cx),
             Run::File(path) => self.open_file(path, cx),
-            Run::NewTeam => self.open_team(None, window, cx),
+            _ => {}
         }
         cx.notify();
     }

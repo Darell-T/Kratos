@@ -2,10 +2,10 @@ use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnimationExt as _, AnyElement, App, AppContext as _, Context, Div, ElementId, Entity,
-    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Rgba, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, point,
-    px, transparent_black,
+    Anchor, AnimationExt as _, AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, Rgba, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, point, px,
+    transparent_black,
 };
 use gpui_base::{Textarea, input::TextareaState};
 
@@ -16,7 +16,7 @@ use crate::{
     frost::drop_shadow,
     keys, menu,
     motion::{self, Glide},
-    team::face,
+    team::{self, Team, TeamTarget},
     theme,
     threads::{Place, ThreadId},
     ui::{file_name, icon_button},
@@ -24,20 +24,27 @@ use crate::{
 };
 
 pub(crate) const WIDTH: f32 = 248.;
-const TILE: f32 = 70.;
-const TILES_PER_ROW: usize = 3;
-const PICTURE: f32 = 40.;
-const ROLE_WIDTH: f32 = 76.;
 const SPINNER: f32 = 12.;
+
+#[derive(Clone, Debug)]
+pub(crate) enum RowActivity {
+    Idle,
+    Working(Rgba),
+    Waiting(SharedString),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowSelection {
+    Normal,
+    Active,
+}
 
 pub(crate) struct ThreadRow {
     pub(crate) id: ThreadId,
     pub(crate) title: SharedString,
-    pub(crate) working: bool,
-    pub(crate) agent_color: Rgba,
-    pub(crate) question: Option<SharedString>,
+    pub(crate) activity: RowActivity,
     pub(crate) pinned: bool,
-    pub(crate) active: bool,
+    pub(crate) selected: RowSelection,
     pub(crate) folder: PathBuf,
     pub(crate) facts: Facts,
 }
@@ -96,37 +103,30 @@ impl Render for Peek {
 
 const PEEK_DELAY: Duration = Duration::from_millis(600);
 
-pub(crate) struct TeamCard {
-    pub(crate) name: SharedString,
-    pub(crate) initial: SharedString,
-    pub(crate) picture: Option<PathBuf>,
-    pub(crate) members: Vec<(&'static str, &'static str)>,
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TeamSidebarAction {
+    OpenDialog(TeamTarget),
+    Toggle(usize),
 }
 
-impl TeamCard {
-    fn label(&self) -> SharedString {
-        if self.name.trim().is_empty() {
-            "Untitled team".into()
-        } else {
-            self.name.clone()
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) enum SidebarAction {
-    Search,
-    Team(Option<usize>),
-    ToggleTeam(usize),
-    Go(Place),
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ThreadAction {
     OpenMenu(ThreadId),
     CloseMenu,
     Pin(ThreadId),
     Rename(ThreadId),
     Delete(ThreadId),
     Answer(ThreadId, Answer),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum SidebarAction {
+    Search,
+    Go(Place),
     ToggleSection(Section),
     NewThreadInProject(PathBuf),
+    Team(TeamSidebarAction),
+    Thread(ThreadAction),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,15 +150,20 @@ impl Section {
 
 pub(crate) type OnSidebarAction = Rc<dyn Fn(SidebarAction, &mut Window, &mut App)>;
 
+pub(crate) enum RowMode<'a> {
+    Normal,
+    Menu(ThreadId),
+    Renaming(ThreadId, &'a Entity<TextareaState>),
+}
+
 pub(crate) struct SidebarProps<'a> {
     pub(crate) rows: Vec<ThreadRow>,
-    pub(crate) open_menu: Option<ThreadId>,
-    pub(crate) renaming: Option<(ThreadId, &'a Entity<TextareaState>)>,
+    pub(crate) mode: RowMode<'a>,
     pub(crate) project_folder: PathBuf,
     pub(crate) scroll: &'a Glide,
     pub(crate) engine: EngineLink,
     pub(crate) folded: &'a [Section],
-    pub(crate) teams: Vec<TeamCard>,
+    pub(crate) teams: &'a [Team],
     pub(crate) open_team: Option<usize>,
 }
 
@@ -275,8 +280,8 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
-                                .child(teams_section(
-                                    &props.teams,
+                                .child(team::sidebar_section(
+                                    props.teams,
                                     props.open_team,
                                     props.folded.contains(&Section::Teams),
                                     on_action,
@@ -370,183 +375,7 @@ fn new_thread_button(folder: PathBuf, on_action: &OnSidebarAction) -> Stateful<D
         .child(Icon::PLUS.render(13., theme::text_faint()))
 }
 
-fn teams_section(
-    teams: &[TeamCard],
-    open: Option<usize>,
-    folded: bool,
-    on_action: &OnSidebarAction,
-) -> Div {
-    let add = on_action.clone();
-    let heading = section_heading(Section::Teams, None, "Teams".into(), folded, on_action)
-        .pr(px(2.))
-        .when(!teams.is_empty(), |heading| {
-            heading.child(
-                icon_button("new-team", 22., 6.)
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        add(SidebarAction::Team(None), window, cx);
-                    })
-                    .child(Icon::PLUS.render(13., theme::text_faint())),
-            )
-        });
-    if folded {
-        return div().child(heading);
-    }
-    let rows = teams.chunks(TILES_PER_ROW).enumerate().map(|(row, chunk)| {
-        let first = row * TILES_PER_ROW;
-        div()
-            .child(div().flex().gap(px(2.)).px(px(2.)).pb(px(4.)).children(
-                chunk.iter().enumerate().map(|(offset, team)| {
-                    let at = first + offset;
-                    team_tile(at, team, open == Some(at), on_action)
-                }),
-            ))
-            .children(
-                open.filter(|at| at / TILES_PER_ROW == row)
-                    .and_then(|at| Some(crew(at, teams.get(at)?, on_action))),
-            )
-    });
-    div()
-        .child(heading)
-        .when(teams.is_empty(), |section| {
-            section.child(new_team_row(on_action))
-        })
-        .children(rows)
-}
-
-fn tile_frame(id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .w(px(TILE))
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(6.))
-        .pt(px(7.))
-        .pb(px(5.))
-        .rounded(px(10.))
-        .cursor_pointer()
-        .hover(|style| style.bg(theme::ink(0.035)))
-        .active(|style| style.bg(theme::ink(0.06)))
-}
-
-fn team_tile(at: usize, team: &TeamCard, open: bool, on_action: &OnSidebarAction) -> AnyElement {
-    let toggle = on_action.clone();
-    let peak = if open { 0.45 } else { 0. };
-    let ring = div()
-        .p(px(2.))
-        .rounded(px(14.))
-        .border_1()
-        .border_color(transparent_black())
-        .child(
-            div()
-                .size(px(PICTURE))
-                .rounded(px(11.))
-                .overflow_hidden()
-                .border_1()
-                .border_color(theme::ink(0.08))
-                .child(face(team.picture.clone(), team.initial.clone(), PICTURE)),
-        )
-        .with_animation(
-            SharedString::from(format!("team-ring-{at}-{open}")),
-            motion::appear(motion::QUICK_DURATION),
-            move |ring, shown| ring.border_color(theme::ink(peak * shown)),
-        );
-    tile_frame(("team-tile", at))
-        .debug_selector(move || format!("team-{at}"))
-        .on_click(move |_, window, cx| toggle(SidebarAction::ToggleTeam(at), window, cx))
-        .child(ring)
-        .child(
-            div()
-                .max_w(px(TILE - 4.))
-                .truncate()
-                .text_size(px(11.5))
-                .text_color(if open {
-                    theme::text()
-                } else {
-                    theme::text_muted()
-                })
-                .child(team.label()),
-        )
-        .into_any_element()
-}
-
-fn new_team_row(on_action: &OnSidebarAction) -> AnyElement {
-    let add = on_action.clone();
-    list_row()
-        .id("team-new")
-        .h(px(34.))
-        .gap(px(9.))
-        .text_size(px(13.))
-        .text_color(theme::text_muted())
-        .cursor_pointer()
-        .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
-        .active(|style| style.bg(theme::ink(0.08)))
-        .on_click(move |_, window, cx| add(SidebarAction::Team(None), window, cx))
-        .child(
-            div()
-                .size(px(22.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(7.))
-                .border_1()
-                .border_dashed()
-                .border_color(theme::ink(0.18))
-                .child(Icon::PLUS.render(12., theme::text_muted())),
-        )
-        .child("New team")
-        .into_any_element()
-}
-
-fn crew(at: usize, team: &TeamCard, on_action: &OnSidebarAction) -> AnyElement {
-    let rows = team
-        .members
-        .iter()
-        .enumerate()
-        .map(|(order, &(role, model))| {
-            let edit = on_action.clone();
-            motion::rise_in(
-                list_row()
-                    .id(("crew", at * 8 + order))
-                    .debug_selector(move || format!("crew-{role}"))
-                    .h(px(28.))
-                    .gap(px(8.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
-                    .active(|style| style.bg(theme::ink(0.08)))
-                    .on_click(move |_, window, cx| edit(SidebarAction::Team(Some(at)), window, cx))
-                    .child(
-                        div()
-                            .w(px(ROLE_WIDTH))
-                            .flex_none()
-                            .text_size(px(11.5))
-                            .text_color(theme::text_faint())
-                            .child(role),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(13.))
-                            .child(model),
-                    ),
-                ("crew-in", at * 8 + order),
-                order,
-            )
-        });
-    div()
-        .ml(px(16.))
-        .mb(px(4.))
-        .pl(px(4.))
-        .border_l_1()
-        .border_color(theme::ink(0.1))
-        .children(rows)
-        .into_any_element()
-}
-
-fn section_heading(
+pub(crate) fn section_heading(
     section: Section,
     icon: Option<Icon>,
     title: SharedString,
@@ -619,7 +448,7 @@ fn shortcut_chip(keys: &'static str) -> Div {
         .child(keys)
 }
 
-fn list_row() -> Div {
+pub(crate) fn list_row() -> Div {
     div()
         .h(px(30.))
         .flex()
@@ -639,12 +468,10 @@ fn nav_item(icon: Icon, label: &'static str, trailing: Div) -> Div {
 }
 
 fn tone(thread: &ThreadRow) -> Rgba {
-    if thread.active || thread.question.is_some() {
-        theme::text()
-    } else if thread.working {
-        theme::text_soft()
-    } else {
-        theme::text_muted()
+    match (&thread.selected, &thread.activity) {
+        (RowSelection::Active, _) | (_, RowActivity::Waiting(_)) => theme::text(),
+        (_, RowActivity::Working(_)) => theme::text_soft(),
+        (RowSelection::Normal, RowActivity::Idle) => theme::text_muted(),
     }
 }
 
@@ -683,7 +510,11 @@ fn question_line(
             .active(|style| style.opacity(0.8))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
-                on_action(SidebarAction::Answer(id, answer), window, cx);
+                on_action(
+                    SidebarAction::Thread(ThreadAction::Answer(id, answer)),
+                    window,
+                    cx,
+                );
             })
             .child(label)
     };
@@ -737,15 +568,22 @@ fn thread_row(
     on_action: &OnSidebarAction,
 ) -> AnyElement {
     let id = thread.id;
-    if let Some((_, input)) = props.renaming.filter(|(renaming, _)| *renaming == id) {
+    if let RowMode::Renaming(renaming_id, input) = props.mode
+        && renaming_id == id
+    {
         return list_row()
             .bg(theme::hover())
             .child(div().flex_1().min_w_0().child(Textarea::new(input)))
             .into_any_element();
     }
     let group: SharedString = format!("thread-{id}").into();
-    let menu_open = props.open_menu == Some(id);
+    let menu_open = matches!(props.mode, RowMode::Menu(menu_id) if menu_id == id);
+    let active = thread.selected == RowSelection::Active;
     let select = on_action.clone();
+    let spinner = match thread.activity {
+        RowActivity::Working(color) => Some(grid(color, SPINNER)),
+        RowActivity::Idle | RowActivity::Waiting(_) => None,
+    };
     let line = div()
         .h(px(18.))
         .flex()
@@ -765,10 +603,12 @@ fn thread_row(
                     status.group_hover(group.clone(), Styled::invisible)
                 })
                 .when(menu_open, Styled::invisible)
-                .when(thread.working, |status| {
-                    status.child(grid(thread.agent_color, SPINNER))
-                }),
+                .children(spinner),
         );
+    let question = match &thread.activity {
+        RowActivity::Waiting(asked) => Some(question_line(id, asked, group.clone(), on_action)),
+        RowActivity::Idle | RowActivity::Working(_) => None,
+    };
     div()
         .relative()
         .child(
@@ -789,7 +629,7 @@ fn thread_row(
                 .active(|style| style.bg(theme::ink(0.08)))
                 .border_1()
                 .border_color(transparent_black())
-                .when(thread.active || menu_open, |row| {
+                .when(active || menu_open, |row| {
                     row.bg(theme::ink(0.07)).border_color(theme::ink(0.04))
                 })
                 .on_click(move |_, window, cx| {
@@ -806,12 +646,7 @@ fn thread_row(
                     })
                 })
                 .child(line)
-                .children(
-                    thread
-                        .question
-                        .as_ref()
-                        .map(|asked| question_line(id, asked, group.clone(), on_action)),
-                )
+                .children(question)
                 .child(more_button(id, menu_open, group, on_action)),
         )
         .when(menu_open, |wrap| wrap.child(thread_menu(thread, on_action)))
@@ -836,7 +671,11 @@ fn more_button(
         })
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            on_action(SidebarAction::OpenMenu(id), window, cx);
+            on_action(
+                SidebarAction::Thread(ThreadAction::OpenMenu(id)),
+                window,
+                cx,
+            );
         })
         .child(Icon::MORE.render(14., theme::text_soft()))
 }
@@ -844,11 +683,11 @@ fn more_button(
 fn thread_menu(thread: &ThreadRow, on_action: &OnSidebarAction) -> impl IntoElement {
     let id = thread.id;
     let action_item =
-        |label: &'static str, icon: Icon, action: SidebarAction, danger: Option<Rgba>| {
+        |label: &'static str, icon: Icon, action: ThreadAction, danger: Option<Rgba>| {
             let on_action = on_action.clone();
             menu::item(label)
                 .when_some(danger, Styled::text_color)
-                .on_click(move |_, window, cx| on_action(action.clone(), window, cx))
+                .on_click(move |_, window, cx| on_action(SidebarAction::Thread(action), window, cx))
                 .child(icon.render(14., danger.unwrap_or(theme::text_muted())))
                 .child(label)
                 .into_any_element()
@@ -859,20 +698,20 @@ fn thread_menu(thread: &ThreadRow, on_action: &OnSidebarAction) -> impl IntoElem
         Anchor::TopRight,
         point(px(-4.), px(32.)),
         180.,
-        move |_, window, cx| dismiss(SidebarAction::CloseMenu, window, cx),
+        move |_, window, cx| dismiss(SidebarAction::Thread(ThreadAction::CloseMenu), window, cx),
         [
             action_item(
                 if thread.pinned { "Unpin" } else { "Pin" },
                 Icon::PIN,
-                SidebarAction::Pin(id),
+                ThreadAction::Pin(id),
                 None,
             ),
-            action_item("Rename", Icon::PEN, SidebarAction::Rename(id), None),
+            action_item("Rename", Icon::PEN, ThreadAction::Rename(id), None),
             menu::separator().into_any_element(),
             action_item(
                 "Delete",
                 Icon::TRASH,
-                SidebarAction::Delete(id),
+                ThreadAction::Delete(id),
                 Some(theme::coral()),
             ),
         ],
@@ -945,11 +784,12 @@ mod tests {
             let row = |id, question: Option<&'static str>| ThreadRow {
                 id,
                 title: "Port the team popup".into(),
-                working: false,
-                agent_color: theme::text(),
-                question: question.map(SharedString::from),
+                activity: match question {
+                    Some(text) => RowActivity::Waiting(SharedString::from(text)),
+                    None => RowActivity::Idle,
+                },
                 pinned: false,
-                active: false,
+                selected: RowSelection::Normal,
                 folder: PathBuf::from("kratos"),
                 facts: Facts {
                     project: "kratos".into(),
@@ -961,27 +801,27 @@ mod tests {
             let answered = self.answered.clone();
             let new_threads = self.new_threads.clone();
             let on_action: OnSidebarAction = Rc::new(move |action, _, _| match action {
-                SidebarAction::Answer(id, answer) => answered.borrow_mut().push((id, answer)),
+                SidebarAction::Thread(ThreadAction::Answer(id, answer)) => {
+                    answered.borrow_mut().push((id, answer));
+                }
                 SidebarAction::NewThreadInProject(_) => new_threads.set(new_threads.get() + 1),
                 _ => {}
             });
+            let teams: Vec<Team> = (0..6)
+                .map(|_| Team {
+                    name: "Night shift".into(),
+                    ..Team::default()
+                })
+                .collect();
             sidebar(
                 &SidebarProps {
                     rows: vec![row(1, Some("git push origin main")), row(2, None)],
-                    open_menu: None,
-                    renaming: None,
+                    mode: RowMode::Normal,
                     project_folder: PathBuf::from("kratos"),
                     scroll: &self.scroll,
                     engine: EngineLink::On,
                     folded: &[],
-                    teams: (0..6)
-                        .map(|_| TeamCard {
-                            name: "Night shift".into(),
-                            initial: "N".into(),
-                            picture: None,
-                            members: vec![("Builder", "GPT-5.5"), ("Reviewer", "Opus 5.5")],
-                        })
-                        .collect(),
+                    teams: &teams,
                     open_team: self.open_team,
                 },
                 &on_action,
@@ -994,11 +834,9 @@ mod tests {
         let make = |id: ThreadId, folder: &str| ThreadRow {
             id,
             title: "t".into(),
-            working: false,
-            agent_color: theme::text(),
-            question: None,
+            activity: RowActivity::Idle,
             pinned: false,
-            active: false,
+            selected: RowSelection::Normal,
             folder: PathBuf::from(folder),
             facts: Facts {
                 project: folder.into(),
@@ -1038,18 +876,6 @@ mod tests {
             "cat <<'EOF' > .env.local …"
         );
         assert_eq!(one_line("\n  ls  \n"), "ls");
-    }
-
-    #[test]
-    fn a_blank_team_name_reads_as_untitled() {
-        let card = |name: &str| TeamCard {
-            name: name.to_string().into(),
-            initial: "T".into(),
-            picture: None,
-            members: Vec::new(),
-        };
-        assert_eq!(card("   ").label(), "Untitled team");
-        assert_eq!(card("Night shift").label(), "Night shift");
     }
 
     #[gpui::test]

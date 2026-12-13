@@ -13,6 +13,7 @@ use crate::{
     menu,
     motion::Presence,
     theme,
+    threads::{ProjectPlace, WorkspaceTarget},
     ui::{WindowAction, file_name},
 };
 
@@ -110,23 +111,26 @@ impl Environment {
         }
     }
 
-    pub(crate) fn uses_worktree(&self) -> bool {
-        matches!(self.repo, RepoState::Git { .. })
-            && matches!(self.choice, WorktreeChoice::NewWorktree)
-    }
-
-    pub(crate) fn target_folder(&self) -> PathBuf {
-        match &self.choice {
-            WorktreeChoice::Existing { path, .. } => path.clone(),
-            WorktreeChoice::NewWorktree | WorktreeChoice::LocalCheckout => self.folder.clone(),
+    pub(crate) fn workspace_target(&self) -> WorkspaceTarget {
+        if self.folder.as_os_str().is_empty() {
+            return WorkspaceTarget::NoProject;
         }
-    }
-
-    pub(crate) fn worktree_label(use_worktree: bool) -> &'static str {
-        if use_worktree {
-            "New worktree"
+        let place = if matches!(self.repo, RepoState::Git { .. }) {
+            match &self.choice {
+                WorktreeChoice::NewWorktree => ProjectPlace::NewWorktree,
+                WorktreeChoice::LocalCheckout => ProjectPlace::LocalCheckout,
+                WorktreeChoice::Existing { path, label } => ProjectPlace::ExistingWorktree {
+                    path: path.clone(),
+                    label: label.clone().into(),
+                },
+            }
         } else {
-            "Local checkout"
+            ProjectPlace::LocalCheckout
+        };
+        WorkspaceTarget::Project {
+            name: file_name(&self.folder),
+            folder: self.folder.clone(),
+            place,
         }
     }
 

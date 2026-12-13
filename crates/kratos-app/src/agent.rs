@@ -537,7 +537,7 @@ fn live_progress(live: &Live, stopped: bool) -> (Vec<Shown>, Status) {
 
 fn part_row(step: usize, part: &Part) -> Shown {
     match part {
-        Part::Reply { text, .. } => Shown::Text(text.clone()),
+        Part::Reply { text, .. } => Shown::Text(text.clone().into()),
         Part::Command {
             command,
             output,

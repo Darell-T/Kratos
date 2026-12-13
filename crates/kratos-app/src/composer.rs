@@ -46,15 +46,16 @@ pub(crate) fn border_color(focused: bool) -> Rgba {
 pub(crate) type OnDropFiles = Rc<dyn Fn(&ExternalPaths, &mut Window, &mut App)>;
 pub(crate) type OnPasteFiles = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ComposerState {
-    pub(crate) has_text: bool,
-    pub(crate) focused: bool,
-    pub(crate) working: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SendButton {
+    Disabled,
+    Send,
+    Stop,
 }
 
 pub(crate) struct ComposerControls {
-    pub(crate) state: ComposerState,
+    pub(crate) focused: bool,
+    pub(crate) button: SendButton,
     pub(crate) send: WindowAction,
     pub(crate) stop: WindowAction,
     pub(crate) attach: WindowAction,
@@ -83,7 +84,7 @@ pub(crate) fn composer(
     backdrop_dim: f32,
 ) -> impl IntoElement {
     let access = controls.access.clone();
-    let focused = controls.state.focused;
+    let focused = controls.focused;
     div()
         .rounded(px(CORNER_RADIUS))
         .shadow(vec![backdrop_dim_shadow(backdrop_dim)])
@@ -147,7 +148,7 @@ fn backdrop_dim_shadow(opacity: f32) -> BoxShadow {
 }
 
 fn composer_body(message: &Entity<TextareaState>, controls: ComposerControls) -> impl IntoElement {
-    let state = controls.state;
+    let button = controls.button;
     with_file_drop_and_paste(div(), controls.drop, controls.paste)
         .flex()
         .flex_col()
@@ -187,7 +188,7 @@ fn composer_body(message: &Entity<TextareaState>, controls: ComposerControls) ->
                 .children(dictation_button("dictate", CONTROL_SIZE, message.clone()))
                 .child(send_button(
                     CONTROL_SIZE,
-                    state,
+                    button,
                     controls.send,
                     controls.stop,
                 )),
@@ -217,12 +218,12 @@ fn dictation_button(
 
 pub(crate) fn send_button(
     size: f32,
-    state: ComposerState,
+    kind: SendButton,
     send: WindowAction,
     stop: WindowAction,
 ) -> impl IntoElement {
-    let can_stop = state.working && !state.has_text;
-    let ready = can_stop || state.has_text;
+    let can_stop = kind == SendButton::Stop;
+    let ready = kind != SendButton::Disabled;
     let (bg_color, icon_color): (Rgba, Rgba) = if ready {
         (theme::text(), theme::window())
     } else {
@@ -277,7 +278,8 @@ pub(crate) fn reply_composer(
     banner: Option<AnyElement>,
 ) -> impl IntoElement {
     let ComposerControls {
-        state,
+        focused,
+        button,
         send,
         stop,
         attach,
@@ -318,7 +320,7 @@ pub(crate) fn reply_composer(
                 .pr(px(7.))
                 .rounded(px(REPLY_HEIGHT / 2.))
                 .border_1()
-                .border_color(border_color(state.focused))
+                .border_color(border_color(focused))
                 .bg(theme::composer_surface())
                 .shadow(vec![floating_shadow()])
                 .child(
@@ -341,7 +343,7 @@ pub(crate) fn reply_composer(
                     REPLY_BUTTON,
                     reply.clone(),
                 ))
-                .child(send_button(REPLY_BUTTON, state, send, stop)),
+                .child(send_button(REPLY_BUTTON, button, send, stop)),
         ))
         .child(
             div()

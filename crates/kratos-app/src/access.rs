@@ -6,7 +6,7 @@ use gpui::{
     ParentElement, Render, Rgba, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
-use crate::{assets::Icon, menu, motion, theme, ui::toggle_switch};
+use crate::{assets::Icon, menu, motion, picker::ChipPlace, theme, ui::toggle_switch};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Access {
@@ -66,11 +66,18 @@ pub(crate) enum Pick {
 
 pub(crate) type OnPick = Rc<dyn Fn(Pick, &mut Window, &mut App)>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MenuState {
+    #[default]
+    Closed,
+    Open,
+}
+
 pub(crate) struct AccessPicker {
     pub(crate) current: Access,
     pub(crate) plan: bool,
-    pub(crate) compact: bool,
-    open: bool,
+    pub(crate) place: ChipPlace,
+    menu: MenuState,
     on_pick: OnPick,
 }
 
@@ -79,8 +86,8 @@ impl AccessPicker {
         Self {
             current: Access::default(),
             plan: false,
-            compact: false,
-            open: false,
+            place: ChipPlace::NewThread,
+            menu: MenuState::Closed,
             on_pick,
         }
     }
@@ -88,9 +95,13 @@ impl AccessPicker {
 
 impl Render for AccessPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self.open;
+        let open = self.menu == MenuState::Open;
         let current = self.current;
-        let (height, radius) = if self.compact { (24., 6.) } else { (28., 8.) };
+        let compact = self.place == ChipPlace::Thread;
+        let (height, radius) = match self.place {
+            ChipPlace::Thread => (24., 6.),
+            ChipPlace::NewThread => (28., 8.),
+        };
         let items = Access::ALL.into_iter().map(|access| {
             menu::described(
                 access.name(),
@@ -100,7 +111,7 @@ impl Render for AccessPicker {
                 access == current,
             )
             .on_click(cx.listener(move |picker, _, window, cx| {
-                picker.open = false;
+                picker.menu = MenuState::Closed;
                 (picker.on_pick)(Pick::Access(access), window, cx);
                 cx.notify();
             }))
@@ -120,18 +131,17 @@ impl Render for AccessPicker {
             cx.notify();
         }))
         .into_any_element();
-        let (anchor, offset, corner) = if self.compact {
-            (
+        let (anchor, offset, corner) = match self.place {
+            ChipPlace::Thread => (
                 Anchor::BottomRight,
                 point(px(0.), px(-6.)),
                 div().absolute().top_0().right_0(),
-            )
-        } else {
-            (
+            ),
+            ChipPlace::NewThread => (
                 Anchor::TopRight,
                 point(px(0.), px(height + 6.)),
                 div().absolute().top_0().right_0(),
-            )
+            ),
         };
         div()
             .relative()
@@ -171,18 +181,18 @@ impl Render for AccessPicker {
                     .rounded(px(radius))
                     .cursor_pointer()
                     .text_color(current.color())
-                    .when(self.open, |button| button.bg(theme::hover()))
+                    .when(open, |button| button.bg(theme::hover()))
                     .hover(|style| style.bg(theme::hover()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |picker, _, _, cx| {
                             if !open {
-                                picker.open = true;
+                                picker.menu = MenuState::Open;
                                 cx.notify();
                             }
                         }),
                     )
-                    .when(!self.compact, |button| {
+                    .when(!compact, |button| {
                         button.child(current.icon().render(12., current.color()))
                     })
                     .child(div().child(current.name()).with_animation(
@@ -190,11 +200,11 @@ impl Render for AccessPicker {
                         motion::appear(motion::QUICK_DURATION),
                         Styled::opacity,
                     ))
-                    .when(!self.compact, |button| {
+                    .when(!compact, |button| {
                         button.child(Icon::CHEVRON_DOWN.render(10., current.color()))
                     }),
             )
-            .when(self.open, |button| {
+            .when(open, |button| {
                 button.child(
                     corner.child(menu::popover(
                         "access-menu",
@@ -202,7 +212,7 @@ impl Render for AccessPicker {
                         offset,
                         320.,
                         cx.listener(|picker, _, _, cx| {
-                            picker.open = false;
+                            picker.menu = MenuState::Closed;
                             cx.notify();
                         }),
                         std::iter::once(menu::heading("Permissions").into_any_element())

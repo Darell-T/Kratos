@@ -68,14 +68,7 @@ pub(crate) fn save_cached(path: &Path, report: &UsageReport) {
     let Ok(json) = serde_json::to_string(report) else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let temp = path.with_extension("json.tmp");
-    if fs::write(&temp, json).is_ok() && fs::rename(&temp, path).is_err() {
-        let _ = fs::remove_file(path);
-        let _ = fs::rename(&temp, path);
-    }
+    let _ = crate::saved::write_atomic(path, json);
 }
 
 pub(crate) fn subscriptions(report: &UsageReport) -> Vec<Subscription> {
@@ -259,10 +252,8 @@ impl Render for UsageStack {
                                     .id("usage-panel")
                                     .occlude()
                                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                        if !this.fan_transition.is_visible() {
-                                            this.open = false;
-                                            cx.notify();
-                                        }
+                                        this.open = false;
+                                        cx.notify();
                                     }))
                                     .child(usage_panel(&entries))
                                     .with_animation(
@@ -388,79 +379,44 @@ pub(crate) fn headline(subscription: Subscription) -> Option<gpui::Div> {
     let title = format!("{} {}", subscription.provider.name(), subscription.plan)
         .trim_end()
         .to_owned();
-    let Some(limit) = most_constrained(&subscription).cloned() else {
-        return (!subscription.plan.is_empty() || subscription.blocked)
-            .then(|| headline_without_limits(title, subscription.blocked));
-    };
-    Some(headline_with_limit(title, &limit, subscription.blocked))
-}
-
-fn headline_without_limits(title: String, blocked: bool) -> gpui::Div {
-    div()
+    let row = div()
         .flex()
         .items_center()
         .gap(px(8.))
         .text_size(px(11.5))
         .text_color(theme::text_muted())
-        .child(title)
-        .when(blocked, |row| {
-            row.child(div().text_color(usage_color(1.)).child("Limit reached"))
-        })
-}
-
-fn headline_with_limit(title: String, limit: &Limit, blocked: bool) -> gpui::Div {
-    let left = left_percent(limit);
-    let (bar_used, status, color, prefix) = if left == 0 || blocked {
-        (1., "Limit reached".to_owned(), usage_color(1.), "")
-    } else {
-        (
-            limit.used,
-            format!("{left}% left"),
-            Hsla::from(theme::text_soft()),
-            "of ",
-        )
+        .child(title);
+    let Some(limit) = most_constrained(&subscription).cloned() else {
+        return (!subscription.plan.is_empty() || subscription.blocked).then(|| {
+            row.when(subscription.blocked, |row| {
+                row.child(div().text_color(usage_color(1.)).child("Limit reached"))
+            })
+        });
     };
+    let (bar_used, status, color, done) =
+        usage_status(&limit, subscription.blocked, "Limit reached");
+    let prefix = if done { "" } else { "of " };
     let detail = format!(
         "{prefix}{} · resets in {}",
         limit.period.to_lowercase(),
-        resets_in(limit, SystemTime::now())
+        resets_in(&limit, SystemTime::now())
     );
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .text_size(px(11.5))
-        .text_color(theme::text_muted())
-        .child(title)
-        .child(
-            div()
-                .w(px(80.))
-                .flex_none()
-                .h(px(3.))
-                .rounded_full()
-                .bg(theme::on_glass())
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(bar_used))
-                        .rounded_full()
-                        .bg(usage_color(bar_used)),
-                ),
-        )
-        .child(
-            div()
-                .flex_none()
-                .font_family(theme::MONO_FONT)
-                .text_size(px(11.))
-                .text_color(color)
-                .child(status),
-        )
-        .child(div().min_w_0().truncate().child(detail))
+    Some(
+        row.child(usage_bar(bar_used, 3.).w(px(80.)).flex_none())
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(11.))
+                    .text_color(color)
+                    .child(status),
+            )
+            .child(div().min_w_0().truncate().child(detail)),
+    )
 }
 
 pub(crate) fn limit_line(limit: &Limit) -> impl IntoElement {
-    let left = left_percent(limit);
-    let done = left == 0;
+    let (bar_used, status, color, _) = usage_status(limit, false, "Done");
     div()
         .flex()
         .items_center()
@@ -468,20 +424,7 @@ pub(crate) fn limit_line(limit: &Limit) -> impl IntoElement {
         .text_size(px(11.))
         .text_color(theme::text_muted())
         .child(div().w(px(46.)).flex_none().child(limit.period.clone()))
-        .child(
-            div()
-                .flex_1()
-                .h(px(4.))
-                .rounded_full()
-                .bg(theme::on_glass())
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(limit.used))
-                        .rounded_full()
-                        .bg(usage_color(limit.used)),
-                ),
-        )
+        .child(usage_bar(bar_used, 4.).flex_1())
         .child(
             div()
                 .w(px(56.))
@@ -489,16 +432,8 @@ pub(crate) fn limit_line(limit: &Limit) -> impl IntoElement {
                 .flex()
                 .justify_end()
                 .font_family(theme::MONO_FONT)
-                .text_color(if done {
-                    usage_color(1.)
-                } else {
-                    Hsla::from(theme::text_soft())
-                })
-                .child(if done {
-                    "Done".to_owned()
-                } else {
-                    format!("{left}% left")
-                }),
+                .text_color(color)
+                .child(status),
         )
         .child(
             div()
@@ -507,6 +442,38 @@ pub(crate) fn limit_line(limit: &Limit) -> impl IntoElement {
                 .flex()
                 .justify_end()
                 .child(resets_in(limit, SystemTime::now())),
+        )
+}
+
+fn usage_status(
+    limit: &Limit,
+    blocked: bool,
+    done_label: &'static str,
+) -> (f32, String, Hsla, bool) {
+    let left = left_percent(limit);
+    if left == 0 || blocked {
+        (1., done_label.to_owned(), usage_color(1.), true)
+    } else {
+        (
+            limit.used,
+            format!("{left}% left"),
+            Hsla::from(theme::text_soft()),
+            false,
+        )
+    }
+}
+
+fn usage_bar(used: f32, height: f32) -> gpui::Div {
+    div()
+        .h(px(height))
+        .rounded_full()
+        .bg(theme::on_glass())
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(used))
+                .rounded_full()
+                .bg(usage_color(used)),
         )
 }
 
