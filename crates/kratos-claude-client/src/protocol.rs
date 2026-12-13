@@ -209,8 +209,6 @@ pub struct RateLimitInfo {
     pub utilization: Option<f64>,
     pub unified_windows: Option<UnifiedWindows>,
     pub is_using_overage: Option<bool>,
-    pub overage_status: Option<String>,
-    pub overage_disabled_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -261,16 +259,16 @@ impl StreamMessage {
         match kind.as_str() {
             "system" => Self::system(raw),
             "user" => Self::user(raw),
-            "result" => Ok(Self::Result(TurnResult::parse(raw)?)),
-            _ => Self::ordinary(kind, raw),
-        }
-    }
-
-    fn ordinary(kind: String, raw: Value) -> Result<Self, ParseError> {
-        match kind.as_str() {
-            "assistant" => Ok(Self::Assistant(serde_json::from_value(raw)?)),
-            "stream_event" => Ok(Self::StreamEvent(serde_json::from_value(raw)?)),
-            "rate_limit_event" => Ok(Self::RateLimit(serde_json::from_value(raw)?)),
+            "result" => TurnResult::parse(raw).map(Self::Result),
+            "assistant" => serde_json::from_value(raw)
+                .map(Self::Assistant)
+                .map_err(Into::into),
+            "stream_event" => serde_json::from_value(raw)
+                .map(Self::StreamEvent)
+                .map_err(Into::into),
+            "rate_limit_event" => serde_json::from_value(raw)
+                .map(Self::RateLimit)
+                .map_err(Into::into),
             _ => Ok(Self::Unrecognized { kind, raw }),
         }
     }
@@ -326,8 +324,6 @@ pub struct CanUseTool {
     pub tool_use_id: String,
     #[serde(default)]
     pub permission_suggestions: Vec<Value>,
-    pub display_name: Option<String>,
-    pub description: Option<String>,
     pub mcp_server: Option<McpServer>,
     #[serde(flatten)]
     pub details: BTreeMap<String, Value>,
@@ -365,30 +361,37 @@ pub enum ControlRequest {
     Unsupported { subtype: String },
 }
 
+#[derive(Deserialize)]
+struct McpMessageWire {
+    server_name: String,
+    message: Value,
+}
+
 impl ControlRequest {
     pub(crate) fn parse(raw: Value) -> Result<Self, ParseError> {
         let subtype = raw
             .get("subtype")
             .and_then(Value::as_str)
-            .ok_or(ParseError::MissingSubtype)?
-            .to_owned();
-        match subtype.as_str() {
-            "can_use_tool" => Ok(Self::CanUseTool(serde_json::from_value(raw)?)),
-            "mcp_message" => {
-                #[derive(Deserialize)]
-                struct Wire {
-                    server_name: String,
-                    message: Value,
-                }
-                let wire: Wire = serde_json::from_value(raw)?;
-                Ok(Self::McpMessage {
+            .ok_or(ParseError::MissingSubtype)?;
+        match subtype {
+            "can_use_tool" => serde_json::from_value(raw)
+                .map(Self::CanUseTool)
+                .map_err(Into::into),
+            "mcp_message" => serde_json::from_value(raw)
+                .map(|wire: McpMessageWire| Self::McpMessage {
                     server_name: wire.server_name,
                     message: wire.message,
                 })
-            }
-            "hook_callback" => Ok(Self::HookCallback(serde_json::from_value(raw)?)),
-            "elicitation" => Ok(Self::Elicitation(serde_json::from_value(raw)?)),
-            _ => Ok(Self::Unsupported { subtype }),
+                .map_err(Into::into),
+            "hook_callback" => serde_json::from_value(raw)
+                .map(Self::HookCallback)
+                .map_err(Into::into),
+            "elicitation" => serde_json::from_value(raw)
+                .map(Self::Elicitation)
+                .map_err(Into::into),
+            _ => Ok(Self::Unsupported {
+                subtype: subtype.to_owned(),
+            }),
         }
     }
 }

@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -7,7 +6,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use kratos_process::OwnedChild;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use kratos_process::output::read_tail;
 use tokio::process::Command;
 
 use crate::launch::set_environment;
@@ -219,31 +218,6 @@ fn feed_curl_args(url: &str) -> Result<Vec<&str>, ReleaseError> {
     }
 }
 
-async fn read_tail<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> Vec<u8> {
-    let mut kept = VecDeque::new();
-    let mut chunk = [0_u8; 8 * 1024];
-    loop {
-        match reader.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let bytes = &chunk[..n];
-                if limit == 0 {
-                    continue;
-                }
-                if bytes.len() >= limit {
-                    kept.clear();
-                    kept.extend(&bytes[bytes.len() - limit..]);
-                } else {
-                    let overflow = kept.len().saturating_add(bytes.len()).saturating_sub(limit);
-                    kept.drain(..overflow);
-                    kept.extend(bytes);
-                }
-            }
-        }
-    }
-    kept.into()
-}
-
 async fn run(
     program: &Path,
     args: &[&str],
@@ -396,17 +370,5 @@ mod tests {
                 "{bad:?}: {err:?}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn read_tail_caps_large_output_and_keeps_exact_trailing_bytes() {
-        let total = 200 * 1024;
-        let data: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
-        let limit = 64 * 1024;
-
-        let kept = read_tail(std::io::Cursor::new(&data), limit).await;
-
-        assert_eq!(kept.len(), limit);
-        assert_eq!(kept, data[total - limit..]);
     }
 }

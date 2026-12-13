@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,8 +8,8 @@ use std::time::Duration;
 use kratos_process::OwnedChild;
 use kratos_process::output::{self, Line};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
+use tokio::io::BufReader;
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
@@ -168,14 +168,21 @@ impl Responder {
         if !self.shared.state().awaiting_answer.remove(id) {
             return false;
         }
-        let response = match outcome {
-            Ok(body) => json!({"subtype":"success", "request_id":id, "response":body}),
-            Err(error) => json!({"subtype":"error", "request_id":id, "error":error}),
-        };
-        self.permit
-            .send(json!({"type":"control_response", "response":response}).to_string());
+        send_control_response(self.permit, id, outcome);
         true
     }
+}
+
+fn send_control_response(
+    permit: mpsc::OwnedPermit<String>,
+    id: &str,
+    outcome: Result<Value, String>,
+) {
+    let response = match outcome {
+        Ok(body) => json!({"subtype":"success", "request_id":id, "response":body}),
+        Err(error) => json!({"subtype":"error", "request_id":id, "error":error}),
+    };
+    permit.send(json!({"type":"control_response", "response":response}).to_string());
 }
 
 #[derive(Clone, Debug)]
@@ -368,7 +375,11 @@ pub async fn connect(
             shared: shared.clone(),
         }),
     };
-    let stderr = tokio::spawn(keep_stderr(stderr));
+    let stderr = tokio::spawn(output::read_tail_lines(
+        stderr,
+        STDERR_BYTES_KEPT,
+        STDERR_LINES_KEPT,
+    ));
     tokio::spawn(write_lines(
         shared.clone(),
         stdin,
@@ -393,6 +404,13 @@ pub async fn connect(
             }
         }
     };
+    let initialized = match initialized {
+        Ok(initialized) => initialized,
+        Err(error) => {
+            claude.close().await;
+            return Err(ConnectError::Initialize(error));
+        }
+    };
     {
         let mut state = shared.state();
         if matches!(state.lifecycle, Lifecycle::Starting { .. }) {
@@ -402,13 +420,7 @@ pub async fn connect(
     while let Ok(control) = startup.try_recv() {
         on_startup_control(control);
     }
-    match initialized {
-        Ok(initialized) => Ok((claude, incoming, initialized)),
-        Err(error) => {
-            claude.close().await;
-            Err(ConnectError::Initialize(error))
-        }
-    }
+    Ok((claude, incoming, initialized))
 }
 
 impl Claude {
@@ -518,46 +530,17 @@ async fn write_lines(
             _ = close.wait_for(Option::is_some) => return,
             line = writes.recv() => match line { Some(line) => line, None => return },
         };
-        let write = async {
-            stdin.write_all(line.as_bytes()).await?;
-            stdin.write_all(b"\n").await?;
-            stdin.flush().await
-        };
         tokio::select! {
             biased;
             _ = close.wait_for(Option::is_some) => return,
-            result = write => if result.is_err() { shared.shutdown(Duration::ZERO); return; },
-        }
-    }
-}
-
-async fn keep_stderr(mut stderr: ChildStderr) -> Vec<String> {
-    let mut kept = VecDeque::with_capacity(STDERR_BYTES_KEPT);
-    let mut buffer = [0; 4096];
-    loop {
-        match stderr.read(&mut buffer).await {
-            Ok(0) => break,
-            Ok(count) => {
-                kept.extend(&buffer[..count]);
-                let excess = kept.len().saturating_sub(STDERR_BYTES_KEPT);
-                kept.drain(..excess);
-            }
-            Err(error) => {
-                let message = format!("cannot read Claude stderr: {error}");
-                kept.extend(message.bytes());
-                break;
+            result = output::write_line(&mut stdin, &line) => {
+                if result.is_err() {
+                    shared.shutdown(Duration::ZERO);
+                    return;
+                }
             }
         }
     }
-    let bytes: Vec<u8> = kept.into_iter().collect();
-    let mut lines: Vec<String> = String::from_utf8_lossy(&bytes)
-        .lines()
-        .rev()
-        .take(STDERR_LINES_KEPT)
-        .map(str::to_owned)
-        .collect();
-    lines.reverse();
-    lines
 }
 
 async fn keep(
@@ -567,17 +550,11 @@ async fn keep(
     mut close: watch::Receiver<Option<Duration>>,
     exited: watch::Sender<Option<Exit>>,
 ) {
-    let status = tokio::select! {
-        status = child.wait() => status,
-        _ = async { let _ = close.wait_for(Option::is_some).await; } => {
-            let timeout = (*close.borrow()).unwrap_or(Duration::ZERO);
-            match tokio::time::timeout(timeout, child.wait()).await {
-                Ok(status) => status,
-                Err(_) => { let _ = child.end_tree(); child.wait().await }
-            }
-        }
-    };
-    let _ = child.end_tree();
+    let status = kratos_process::wait_with_shutdown(&mut child, async {
+        let _ = close.wait_for(Option::is_some).await;
+        (*close.borrow()).unwrap_or(Duration::ZERO)
+    })
+    .await;
     let mut stderr = stderr
         .await
         .unwrap_or_else(|error| vec![format!("Claude stderr task failed: {error}")]);
@@ -683,26 +660,30 @@ fn reverse_control(shared: &Arc<Shared>, message: Value) -> Option<Incoming> {
             return None;
         }
     };
-    let request = ControlRequest::parse(message["request"].clone());
+    let request = match ControlRequest::parse(message["request"].clone()) {
+        Ok(ControlRequest::Unsupported { subtype }) => {
+            send_control_response(
+                permit,
+                &id,
+                Err(format!("unsupported Claude control subtype: {subtype}")),
+            );
+            return None;
+        }
+        Ok(request) => request,
+        Err(error) => {
+            let outcome = if message["request"]["subtype"] == "hook_callback" {
+                Ok(json!({ "continue": false, "stopReason": "Kratos could not read the hook" }))
+            } else {
+                Err(error.to_string())
+            };
+            send_control_response(permit, &id, outcome);
+            return Some(Incoming::Unreadable(error));
+        }
+    };
     let mut state = shared.state();
     if Shared::running(&state).is_err() || !state.awaiting_answer.insert(id.clone()) {
         return None;
     }
-    let request =
-        match request {
-            Ok(request) => request,
-            Err(error) => {
-                drop(state);
-                Responder {
-                shared: shared.clone(),
-                permit,
-            }
-            .send(&id, if message["request"]["subtype"] == "hook_callback" {
-                Ok(json!({ "continue": false, "stopReason": "Kratos could not read the hook" }))
-            } else { Err(error.to_string()) });
-                return Some(Incoming::Unreadable(error));
-            }
-        };
     let control = IncomingControl {
         id,
         request,
@@ -711,12 +692,6 @@ fn reverse_control(shared: &Arc<Shared>, message: Value) -> Option<Incoming> {
             permit,
         }),
     };
-    if let ControlRequest::Unsupported { subtype } = &control.request {
-        let error = format!("unsupported Claude control subtype: {subtype}");
-        drop(state);
-        let _ = control.fail(&error);
-        return None;
-    }
     if let Lifecycle::Starting { startup } = &state.lifecycle {
         let _ = startup.send(control);
         return None;

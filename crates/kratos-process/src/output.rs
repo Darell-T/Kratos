@@ -1,12 +1,61 @@
+use std::collections::VecDeque;
 use std::io;
 
-use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::ChildStdin;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Line {
     Data(Vec<u8>),
     Oversized(usize),
     Eof,
+}
+
+pub async fn write_line(stdin: &mut ChildStdin, line: &str) -> io::Result<()> {
+    stdin.write_all(line.as_bytes()).await?;
+    stdin.write_all(b"\n").await?;
+    stdin.flush().await
+}
+
+pub async fn read_tail<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> Vec<u8> {
+    let mut kept = VecDeque::new();
+    let mut chunk = [0_u8; 8 * 1024];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if limit == 0 {
+                    continue;
+                }
+                let bytes = &chunk[..n];
+                if bytes.len() >= limit {
+                    kept.clear();
+                    kept.extend(&bytes[bytes.len() - limit..]);
+                } else {
+                    let overflow = kept.len().saturating_add(bytes.len()).saturating_sub(limit);
+                    kept.drain(..overflow);
+                    kept.extend(bytes);
+                }
+            }
+        }
+    }
+    kept.into()
+}
+
+pub async fn read_tail_lines<R: AsyncRead + Unpin>(
+    reader: R,
+    max_bytes: usize,
+    max_lines: usize,
+) -> Vec<String> {
+    let bytes = read_tail(reader, max_bytes).await;
+    let mut lines: Vec<String> = String::from_utf8_lossy(&bytes)
+        .lines()
+        .rev()
+        .take(max_lines)
+        .map(str::to_owned)
+        .collect();
+    lines.reverse();
+    lines
 }
 
 pub async fn read_line(
@@ -71,5 +120,17 @@ mod tests {
                 Line::Data(b"last".to_vec()),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn read_tail_caps_large_output_and_keeps_exact_trailing_bytes() {
+        let total = 200 * 1024;
+        let data: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+        let limit = 64 * 1024;
+
+        let kept = read_tail(std::io::Cursor::new(&data), limit).await;
+
+        assert_eq!(kept.len(), limit);
+        assert_eq!(kept, data[total - limit..]);
     }
 }

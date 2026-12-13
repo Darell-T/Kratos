@@ -1,6 +1,8 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use kratos_process::is_runnable;
+
 const PLATFORM: Option<(&str, &str)> = if cfg!(all(windows, target_arch = "x86_64")) {
     Some(("codex-win32-x64", "x86_64-pc-windows-msvc"))
 } else if cfg!(all(windows, target_arch = "aarch64")) {
@@ -42,7 +44,7 @@ pub fn locate_codex(
 ) -> Result<PathBuf, LocateError> {
     if let Some(codex_exe) = codex_exe.filter(|value| !value.is_empty()) {
         let codex_exe = PathBuf::from(codex_exe);
-        return if codex_exe.is_file() {
+        return if is_runnable(&codex_exe) {
             Ok(codex_exe)
         } else {
             Err(LocateError::NotAFile(codex_exe))
@@ -69,13 +71,13 @@ enum Found {
 fn on_path(folder: &Path) -> Option<Found> {
     let binary = folder.join(BINARY);
     if cfg!(windows) {
-        if binary.is_file() {
+        if is_runnable(&binary) {
             return Some(Found::Binary(binary));
         }
         let launcher = folder.join("codex.cmd");
         return launcher.is_file().then_some(Found::Launcher(launcher));
     }
-    if !binary.is_file() {
+    if !is_runnable(&binary) {
         return None;
     }
     let target = std::fs::canonicalize(&binary).unwrap_or_else(|_| binary.clone());
@@ -105,5 +107,5 @@ fn behind_launcher(launcher: &Path) -> Option<PathBuf> {
     candidates
         .iter()
         .map(|root| root.join("vendor").join(target).join("bin").join(BINARY))
-        .find(|binary| binary.is_file())
+        .find(|binary| is_runnable(binary))
 }

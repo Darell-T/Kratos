@@ -1,7 +1,10 @@
 pub mod output;
 
+use std::future::Future;
 use std::io;
+use std::path::Path;
 use std::process::ExitStatus;
+use std::time::Duration;
 
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
@@ -57,8 +60,54 @@ impl Drop for OwnedChild {
     }
 }
 
-#[allow(dead_code, reason = "exists only to be type-checked")]
-fn wait_future_is_send(child: &mut OwnedChild) {
-    fn assert_send<T: Send>(_: T) {}
-    assert_send(child.wait());
+pub async fn wait_with_shutdown(
+    child: &mut OwnedChild,
+    shutdown: impl Future<Output = Duration>,
+) -> io::Result<ExitStatus> {
+    let status = tokio::select! {
+        status = child.wait() => status,
+        timeout = shutdown => {
+            match tokio::time::timeout(timeout, child.wait()).await {
+                Ok(status) => status,
+                Err(_) => {
+                    let _ = child.end_tree();
+                    child.wait().await
+                }
+            }
+        }
+    };
+    let _ = child.end_tree();
+    status
+}
+
+pub fn is_runnable(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OwnedChild;
+
+    #[test]
+    fn wait_future_is_send() {
+        fn assert_send<T: Send>(_: T) {}
+        fn check(child: &mut OwnedChild) {
+            assert_send(child.wait());
+        }
+        let _ = check as fn(&mut OwnedChild);
+    }
 }
