@@ -1,15 +1,14 @@
 use std::path::Path;
-use std::time::Instant;
 
 use fake_agents::codex_control;
 use kratos_api_client::{ApiReply, Client};
 use kratos_protocol::{
     CommitThread, Committed, CreatePullRequest, PlaceRequest, PullRequest, RequiredText, Thread,
-    ThreadDetails, ThreadDiff, routes,
+    ThreadDiff, routes,
 };
 use tempfile::TempDir;
 
-use super::running_engine::{Gate, RunningEngine, WAIT, post};
+use super::running_engine::{Gate, RunningEngine, post, wait_for_turn};
 use super::thread_places::{create, existing, git, new_repository, workspace_at, worktree_of};
 
 fn diff(client: &Client, thread: &Thread) -> ThreadDiff {
@@ -405,7 +404,7 @@ fn a_commit_waits_for_the_running_turn() {
     std::fs::write(repository.join("README.md"), "half done\n").unwrap();
     post(&client, &thread, "keep going");
     engine.start_turn();
-    wait_for_turn(&client, &thread);
+    wait_for_turn(&client, &thread, true);
 
     let refused = commit(&client, &thread, "Too early");
 
@@ -455,7 +454,7 @@ fn a_commit_waits_for_a_turn_in_a_worktree_it_shares_but_not_in_another_checkout
     .unwrap();
     post(&client, &busy, "keep going");
     engine.start_turn();
-    wait_for_turn(&client, &busy);
+    wait_for_turn(&client, &busy, true);
 
     assert_eq!(commit(&client, &sharer, "Too early").status, 409);
     assert_eq!(
@@ -483,7 +482,7 @@ fn a_commit_waits_for_a_turn_in_a_project_folder_that_holds_it() {
     .unwrap();
     post(&client, &busy, "keep going");
     engine.start_turn();
-    wait_for_turn(&client, &busy);
+    wait_for_turn(&client, &busy, true);
 
     assert_eq!(commit(&client, &in_component, "Too early").status, 409);
     assert_eq!(git(&repository, &["log", "-1", "--format=%s"]), "part");
@@ -505,7 +504,7 @@ fn a_commit_through_another_path_to_the_folder_still_waits_for_its_turn() {
     std::fs::write(repository.join("half.txt"), "unfinished\n").unwrap();
     post(&client, &busy, "keep going");
     engine.start_turn();
-    wait_for_turn(&client, &busy);
+    wait_for_turn(&client, &busy, true);
 
     let refused = commit(&client, &idle, "Through the alias");
 
@@ -558,7 +557,7 @@ fn a_commit_that_waited_for_the_repository_checks_for_turns_once_it_has_it() {
     std::thread::sleep(std::time::Duration::from_secs(1));
     post(&client, &busy, "keep going");
     engine.start_turn();
-    wait_for_turn(&client, &busy);
+    wait_for_turn(&client, &busy, true);
     std::fs::write(repository.join("half.txt"), "unfinished\n").unwrap();
     engine.release(Gate::Gh);
 
@@ -828,22 +827,6 @@ fn start_revert(repository: &Path) {
     assert!(!reverted.status.success(), "the revert met no conflict");
     std::fs::write(&readme, "resolved\n").unwrap();
     git(repository, &["add", "README.md"]);
-}
-
-fn wait_for_turn(client: &Client, thread: &Thread) {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        let details: ThreadDetails = client
-            .get(&routes::thread(&thread.id))
-            .unwrap()
-            .parse()
-            .unwrap();
-        if details.running_turn.is_some() {
-            return;
-        }
-        assert!(Instant::now() < deadline, "running stayed false");
-        std::thread::yield_now();
-    }
 }
 
 #[test]

@@ -564,3 +564,19 @@ pub fn fake_codex_at(
     BufReader::new(stream).read_line(&mut answer).ok()?;
     serde_json::from_str(&answer).ok()
 }
+
+pub fn thread_details(client: &Client, thread: &Thread) -> kratos_protocol::ThreadDetails {
+    client
+        .get(&kratos_protocol::routes::thread(&thread.id))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+pub fn wait_for_turn(client: &Client, thread: &Thread, running: bool) {
+    let deadline = Instant::now() + WAIT;
+    while thread_details(client, thread).running_turn.is_some() != running {
+        assert!(Instant::now() < deadline, "running stayed {}", !running);
+        std::thread::yield_now();
+    }
+}
