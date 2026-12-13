@@ -145,14 +145,7 @@ impl Team {
     }
 
     pub(crate) fn initial(&self) -> SharedString {
-        self.name
-            .chars()
-            .find(|letter| letter.is_alphanumeric())
-            .map_or_else(
-                || "T".into(),
-                |first| first.to_uppercase().collect::<String>(),
-            )
-            .into()
+        initial_of(&self.name)
     }
 
     pub(crate) fn label(&self) -> SharedString {
@@ -219,10 +212,21 @@ pub(crate) struct Place {
     pub(crate) named: bool,
 }
 
+fn initial_of(name: &str) -> SharedString {
+    name.chars()
+        .find(|letter| letter.is_alphanumeric())
+        .map_or_else(
+            || "T".into(),
+            |first| first.to_uppercase().collect::<String>(),
+        )
+        .into()
+}
+
 pub(crate) fn render(
     dialog: &TeamDialog,
     place: Place,
     on: OnTeamAction,
+    cx: &App,
 ) -> impl IntoElement + use<> {
     let on = &on;
     let close = on.clone();
@@ -259,7 +263,7 @@ pub(crate) fn render(
                 }])
                 .text_size(px(13.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(header(dialog, on))
+                .child(header(dialog, on, cx))
                 .child(
                     list()
                         .child(place_row(
@@ -296,8 +300,9 @@ pub(crate) fn render(
         ))
 }
 
-fn header(dialog: &TeamDialog, on: &OnTeamAction) -> Div {
+fn header(dialog: &TeamDialog, on: &OnTeamAction, cx: &App) -> Div {
     let close = on.clone();
+    let name = dialog.name.read(cx).value();
     div()
         .flex()
         .items_center()
@@ -306,7 +311,7 @@ fn header(dialog: &TeamDialog, on: &OnTeamAction) -> Div {
         .pb(px(18.))
         .pl(px(20.))
         .pr(px(16.))
-        .child(picture(&dialog.draft, on))
+        .child(picture(&dialog.draft, &name, on))
         .child(
             div()
                 .flex_1()
@@ -335,11 +340,11 @@ fn header(dialog: &TeamDialog, on: &OnTeamAction) -> Div {
         )
 }
 
-fn picture(team: &Team, on: &OnTeamAction) -> AnyElement {
+fn picture(team: &Team, live_name: &str, on: &OnTeamAction) -> AnyElement {
     let choose = on.clone();
     let change = on.clone();
     let clear = on.clone();
-    let face = face(team.picture.clone(), team.initial(), PICTURE);
+    let face = face(team.picture.clone(), initial_of(live_name), PICTURE);
     div()
         .relative()
         .flex_none()
@@ -941,7 +946,7 @@ mod tests {
     }
 
     impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(render(
                 &self.dialog,
                 Place {
@@ -950,6 +955,7 @@ mod tests {
                     named: true,
                 },
                 Rc::new(|_, _, _| {}),
+                cx,
             ))
         }
     }

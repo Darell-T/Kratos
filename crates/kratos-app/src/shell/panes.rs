@@ -531,6 +531,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Div {
         div()
+            .occlude()
             .absolute()
             .opacity(progress)
             .right(px(target_right - 24. * (1. - progress)))

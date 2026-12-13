@@ -33,11 +33,9 @@ pub(crate) struct GitTab {
     flipped: HashSet<String>,
     selected: Option<String>,
     message: Entity<TextareaState>,
-    doing: Option<Doing>,
-    undoing: bool,
-    said: Option<Said>,
-    reading: Option<Task<()>>,
-    watching: Option<Task<()>>,
+    activity: Activity,
+    reading: Refresh,
+    watching: Watch,
 }
 
 enum Reading {
@@ -58,6 +56,53 @@ enum Said {
     Done(SharedString),
     Failed(SharedString),
     Opened(SharedString),
+}
+
+#[derive(Default)]
+enum Activity {
+    #[default]
+    Idle,
+    Running(Doing),
+    Undoing,
+    Done(Said),
+}
+
+impl Activity {
+    fn is_busy(&self) -> bool {
+        matches!(self, Self::Running(_) | Self::Undoing)
+    }
+
+    fn running(&self) -> Option<Doing> {
+        match self {
+            Self::Running(doing) => Some(*doing),
+            Self::Idle | Self::Undoing | Self::Done(_) => None,
+        }
+    }
+
+    fn said(&self) -> Option<&Said> {
+        match self {
+            Self::Done(said) => Some(said),
+            Self::Idle | Self::Running(_) | Self::Undoing => None,
+        }
+    }
+}
+
+#[derive(Default)]
+enum Refresh {
+    #[default]
+    Idle,
+    Running {
+        _task: Task<()>,
+    },
+}
+
+#[derive(Default)]
+enum Watch {
+    #[default]
+    Off,
+    On {
+        _task: Task<()>,
+    },
 }
 
 pub(crate) enum GitEvent {
@@ -84,11 +129,9 @@ impl GitTab {
             flipped: HashSet::new(),
             selected: None,
             message,
-            doing: None,
-            undoing: false,
-            said: None,
-            reading: None,
-            watching: None,
+            activity: Activity::default(),
+            reading: Refresh::default(),
+            watching: Watch::default(),
         }
     }
 
@@ -97,9 +140,11 @@ impl GitTab {
         self.read = Reading::Loading;
         self.flipped.clear();
         self.selected = None;
-        self.said = None;
-        self.reading = None;
-        if self.watching.is_some() {
+        if matches!(self.activity, Activity::Done(_)) {
+            self.activity = Activity::Idle;
+        }
+        self.reading = Refresh::Idle;
+        if matches!(self.watching, Watch::On { .. }) {
             self.refresh(cx);
         }
         cx.notify();
@@ -114,39 +159,43 @@ impl GitTab {
 
     pub(crate) fn watch(&mut self, wanted: bool, cx: &mut Context<Self>) {
         if !wanted {
-            self.watching = None;
+            self.watching = Watch::Off;
             return;
         }
-        if self.watching.is_some() {
+        if matches!(self.watching, Watch::On { .. }) {
             return;
         }
-        self.watching = Some(cx.spawn(async move |tab, cx| {
-            loop {
-                let read = tab.update(cx, |tab, cx| {
-                    if tab.reading.is_none() {
-                        tab.refresh(cx);
+        self.watching = Watch::On {
+            _task: cx.spawn(async move |tab, cx| {
+                loop {
+                    let read = tab.update(cx, |tab, cx| {
+                        if matches!(tab.reading, Refresh::Idle) {
+                            tab.refresh(cx);
+                        }
+                    });
+                    if read.is_err() {
+                        break;
                     }
-                });
-                if read.is_err() {
-                    break;
+                    cx.background_executor().timer(WATCH_EVERY).await;
                 }
-                cx.background_executor().timer(WATCH_EVERY).await;
-            }
-        }));
+            }),
+        };
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let (folder, scope) = (self.project.clone(), self.scope);
-        self.reading = Some(cx.spawn(async move |tab, cx| {
-            let read = cx
-                .background_spawn(async move { git::snapshot(&folder, scope) })
-                .await;
-            tab.update(cx, |tab, cx| {
-                tab.reading = None;
-                tab.settle(read, cx);
-            })
-            .ok();
-        }));
+        self.reading = Refresh::Running {
+            _task: cx.spawn(async move |tab, cx| {
+                let read = cx
+                    .background_spawn(async move { git::snapshot(&folder, scope) })
+                    .await;
+                tab.update(cx, |tab, cx| {
+                    tab.reading = Refresh::Idle;
+                    tab.settle(read, cx);
+                })
+                .ok();
+            }),
+        };
     }
 
     fn settle(&mut self, read: Result<Snapshot, CommandError>, cx: &mut Context<Self>) {
@@ -234,12 +283,12 @@ impl GitTab {
         let Reading::Read(snapshot) = &self.read else {
             return;
         };
-        if self.doing.is_some() || self.undoing {
+        if self.activity.is_busy() {
             return;
         }
         let message = self.message.read(cx).value().trim().to_owned();
         if matches!(doing, Doing::Commit | Doing::CommitAndPush) && message.is_empty() {
-            self.said = Some(Said::Failed("Write a message first.".into()));
+            self.activity = Activity::Done(Said::Failed("Write a message first.".into()));
             cx.notify();
             return;
         }
@@ -250,20 +299,18 @@ impl GitTab {
             message,
             branch: snapshot.status.branch.clone(),
         };
-        self.doing = Some(doing);
-        self.said = None;
+        self.activity = Activity::Running(doing);
         cx.notify();
         cx.spawn_in(window, async move |tab, cx| {
             let said = cx.background_spawn(async move { job.perform() }).await;
             tab.update_in(cx, |tab, window, cx| {
-                tab.doing = None;
                 if matches!(said, Said::Done(_))
                     && matches!(doing, Doing::Commit | Doing::CommitAndPush)
                 {
                     tab.message
                         .update(cx, |message, cx| message.set_value("", window, cx));
                 }
-                tab.said = Some(said);
+                tab.activity = Activity::Done(said);
                 tab.refresh(cx);
             })
             .ok();
@@ -272,18 +319,20 @@ impl GitTab {
     }
 
     pub(crate) fn undo(&mut self, diff: Diff, hunk: usize, cx: &mut Context<Self>) {
-        if self.doing.is_some() || self.undoing {
+        if self.activity.is_busy() {
             return;
         }
-        self.undoing = true;
+        self.activity = Activity::Undoing;
         let folder = self.project.clone();
         cx.spawn(async move |tab, cx| {
             let undone = cx
                 .background_spawn(async move { git::undo(&folder, &diff, hunk) })
                 .await;
             tab.update(cx, |tab, cx| {
-                tab.undoing = false;
-                tab.said = undone.err().map(|error| Said::Failed(why(&error).into()));
+                tab.activity = match undone {
+                    Ok(()) => Activity::Idle,
+                    Err(error) => Activity::Done(Said::Failed(why(&error).into())),
+                };
                 tab.refresh(cx);
             })
             .ok();
@@ -462,7 +511,7 @@ impl GitTab {
 
     fn heading(&self, snapshot: &Snapshot) -> Div {
         let count = snapshot.diffs.len();
-        let text: SharedString = match (self.scope, &snapshot.base) {
+        let text: SharedString = match (self.scope, snapshot.base()) {
             (Scope::Uncommitted, _) if count == 0 => "Nothing to commit".into(),
             (Scope::Uncommitted, _) => format!("{count} changed").into(),
             (Scope::Branch, Some(base)) => format!("{count} changed since {base}").into(),
@@ -519,11 +568,11 @@ impl GitTab {
         let commits = self.scope == Scope::Uncommitted && !snapshot.status.files.is_empty();
         let branch = &snapshot.status.branch;
         let pushes =
-            !commits && (branch.ahead > 0 || branch.upstream.is_none()) && snapshot.committed;
-        let pulls = feature_branch(branch, snapshot.base.as_deref());
+            !commits && (branch.ahead > 0 || branch.upstream.is_none()) && snapshot.is_committed();
+        let pulls = feature_branch(branch, snapshot.base());
         let chosen = self.chosen(snapshot).len();
         let button = |doing: Doing, label: SharedString, main: bool| {
-            action_button(doing, label, main, self.doing)
+            action_button(doing, label, main, self.activity.running())
                 .on_click(cx.listener(move |tab, _, window, cx| tab.run(doing, window, cx)))
         };
         Some(
@@ -570,7 +619,7 @@ impl GitTab {
                             row.child(button(Doing::CreatePr, "Create PR".into(), false))
                         }),
                 )
-                .children(self.said.as_ref().map(|said| said_line(said, cx))),
+                .children(self.activity.said().map(|said| said_line(said, cx))),
         )
     }
 }

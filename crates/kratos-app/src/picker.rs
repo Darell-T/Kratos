@@ -38,6 +38,13 @@ pub(crate) enum Choice {
     Effort(Effort),
 }
 
+struct ModelRow {
+    index: usize,
+    model: Model,
+    highlighted: bool,
+    subscription: Option<Provider>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PickerEvent {
     Chose(Choice),
@@ -555,18 +562,23 @@ impl ModelPicker {
                 )
             })
             .children(models.into_iter().enumerate().map(|(index, model)| {
-                self.model_row(index, model, index == highlighted, show_subscription, cx)
+                let row = ModelRow {
+                    index,
+                    model,
+                    highlighted: index == highlighted,
+                    subscription: show_subscription.then_some(model.subscription),
+                };
+                self.model_row(row, cx)
             }))
     }
 
-    fn model_row(
-        &self,
-        index: usize,
-        model: Model,
-        highlighted: bool,
-        show_subscription: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn model_row(&self, row: ModelRow, cx: &mut Context<Self>) -> AnyElement {
+        let ModelRow {
+            index,
+            model,
+            highlighted,
+            subscription,
+        } = row;
         let selected = model == self.current.0;
         let favorite = self.favorites.contains(&model);
         let group: SharedString = format!("model-{index}").into();
@@ -598,13 +610,13 @@ impl ModelPicker {
             .when(selected, |row| {
                 row.child(Icon::CHECK.render(13., theme::text()))
             })
-            .when(show_subscription, |row| {
+            .when_some(subscription, |row, subscription| {
                 row.child(
                     div()
                         .flex_none()
                         .text_size(px(11.))
                         .text_color(theme::text_faint())
-                        .child(model.subscription.name()),
+                        .child(subscription.name()),
                 )
             })
             .child(div().flex_1())

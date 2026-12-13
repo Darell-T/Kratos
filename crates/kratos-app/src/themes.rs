@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui::{Rgba, SharedString};
+use gpui::SharedString;
 use serde_json::{Map, Value};
 
 use crate::{
@@ -215,10 +215,7 @@ fn vs_code() -> Vec<Theme> {
 }
 
 fn extension_themes(extension: &Path) -> Vec<Theme> {
-    let Some(manifest) = fs::read_to_string(extension.join("package.json"))
-        .ok()
-        .and_then(|text| zed::parse_jsonc(&text))
-    else {
+    let Some(manifest) = zed::read_jsonc(&extension.join("package.json")) else {
         return Vec::new();
     };
     let Some(entries) = manifest
@@ -244,11 +241,7 @@ fn vs_code_theme(extension: &Path, entry: &Value) -> Option<Theme> {
         _ => Appearance::Dark,
     };
     let colors = vs_code_colors(&extension.join(entry.get("path")?.as_str()?), 0)?;
-    let palette = palette_from(
-        appearance,
-        |keys| keys.iter().find_map(|key| solid(colors.get(*key)?)),
-        VS_CODE_KEYS,
-    )?;
+    let palette = palette_from(appearance, &colors, VS_CODE_KEYS)?;
     Some(Theme {
         name: name.to_owned().into(),
         source: Source::VsCode,
@@ -258,7 +251,7 @@ fn vs_code_theme(extension: &Path, entry: &Value) -> Option<Theme> {
 
 fn vs_code_colors(path: &Path, depth: usize) -> Option<Map<String, Value>> {
     const MOST_INCLUDES: usize = 4;
-    let file = zed::parse_jsonc(&fs::read_to_string(path).ok()?)?;
+    let file = zed::read_jsonc(path)?;
     let mut colors = file
         .get("include")
         .and_then(Value::as_str)
@@ -275,26 +268,15 @@ fn zed_themes() -> Vec<Theme> {
     let Some(dirs) = zed::Dirs::find() else {
         return Vec::new();
     };
-    zed::theme_files(&dirs)
-        .filter_map(|path| zed::parse_jsonc(&fs::read_to_string(path).ok()?))
-        .flat_map(|file| {
-            file.get("themes")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        })
+    zed::theme_entries(&dirs)
         .filter_map(|entry| zed_theme(&entry))
         .collect()
 }
 
 fn zed_theme(entry: &Value) -> Option<Theme> {
     let appearance = zed::theme_appearance(entry)?;
-    let style = entry.get("style")?;
-    let palette = palette_from(
-        appearance,
-        |keys| keys.iter().find_map(|key| solid(style.get(*key)?)),
-        ZED_KEYS,
-    )?;
+    let style = entry.get("style")?.as_object()?;
+    let palette = palette_from(appearance, style, ZED_KEYS)?;
     Some(Theme {
         name: entry.get("name")?.as_str()?.to_owned().into(),
         source: Source::Zed,
@@ -330,24 +312,19 @@ const ZED_KEYS: Keys = Keys {
 
 fn palette_from(
     appearance: Appearance,
-    lookup: impl Fn(&[&str]) -> Option<Rgba>,
+    colors: &Map<String, Value>,
     keys: Keys,
 ) -> Option<Palette> {
-    let background = lookup(keys.background)?;
-    let text = lookup(keys.text)?;
+    const LEAST_ALPHA: f32 = 0.5;
+    let background = zed::pick_rgba(colors, keys.background, LEAST_ALPHA)?;
+    let text = zed::pick_rgba(colors, keys.text, LEAST_ALPHA)?;
     Some(Palette::new(
         appearance,
         background,
-        lookup(keys.panel).unwrap_or(background),
+        zed::pick_rgba(colors, keys.panel, LEAST_ALPHA).unwrap_or(background),
         text,
-        lookup(keys.accent).unwrap_or(text),
+        zed::pick_rgba(colors, keys.accent, LEAST_ALPHA).unwrap_or(text),
     ))
-}
-
-fn solid(value: &Value) -> Option<Rgba> {
-    const LEAST_ALPHA: f32 = 0.5;
-    let color = zed::rgba(value)?;
-    (color.a >= LEAST_ALPHA).then_some(color)
 }
 
 #[cfg(test)]

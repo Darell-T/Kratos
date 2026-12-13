@@ -248,14 +248,13 @@ impl Shell {
         match action {
             Act::Toggle(step) => turn.toggle(step),
             Act::Fold(run, open) => turn.set_open(run, open),
-            Act::Answer(answer) if turn.live.is_some() => {
+            Act::Answer(answer) if turn.live_state().is_some() => {
                 let request = turn.live_request();
                 self.answer_live(request, answer, cx);
             }
             Act::Answer(answer) => {
                 turn.answer(answer);
-                let allowed = turn.allowed.clone();
-                thread.allowed = allowed;
+                thread.allowed = turn.allowed();
                 self.start_playback(cx);
             }
             _ => {}
@@ -332,7 +331,7 @@ impl Shell {
         };
         thread.defaults.access = access;
         if let Some(turn) = thread.last_turn() {
-            turn.allow_all = access == Access::Full;
+            turn.set_allow_all(access == Access::Full);
         }
     }
 
@@ -506,7 +505,7 @@ fn append_message(
         Runner::Samples => (thread.turn(agent::SAMPLE), false),
         Runner::Missing(reason) => {
             let mut turn = Turn::live();
-            if let Some(live) = turn.live.as_mut() {
+            if let Some(live) = turn.live_state_mut() {
                 live.fail(reason);
             }
             (turn, false)

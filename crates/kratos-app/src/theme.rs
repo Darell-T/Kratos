@@ -273,7 +273,12 @@ pub(crate) fn ink(alpha: f32) -> Rgba {
 }
 
 pub(crate) fn surface(alpha: f32) -> Rgba {
-    translucent(current().panel, alpha)
+    match GLASS.get() {
+        Glass::Solid => opaque(current().panel),
+        Glass::SeeThrough => with_alpha(current().panel, alpha),
+        Glass::Clear if alpha >= 1. => opaque(current().panel),
+        Glass::Clear => clear_tint(current().panel),
+    }
 }
 
 pub(crate) fn well(alpha: f32) -> Rgba {
@@ -569,6 +574,27 @@ mod tests {
         assert!(palette.text_soft.r < palette.text_muted.r);
         assert!(palette.text_muted.r < palette.text_faint.r);
         assert!(palette.text_faint.r < 1.);
+    }
+
+    #[test]
+    fn surface_keeps_opaque_controls_visible_under_clear_glass_without_losing_translucent_surfaces()
+    {
+        set_desktop(Some(hex(0x101018)));
+        set(Palette::KRATOS_DARK, Glass::Clear);
+        assert_eq!(surface(1.).a, 1.);
+        assert_eq!(surface(0.5).a, 0.);
+        assert_eq!(wallpaper_backing().a, 0.);
+
+        set(Palette::KRATOS_DARK, Glass::SeeThrough);
+        assert_eq!(surface(1.).a, 1.);
+        assert_eq!(surface(0.5).a, 0.5);
+
+        set(Palette::KRATOS_DARK, Glass::Solid);
+        assert_eq!(surface(1.).a, 1.);
+        assert_eq!(surface(0.5).a, 1.);
+
+        set_desktop(None);
+        set(Palette::KRATOS_DARK, Glass::SeeThrough);
     }
 
     #[test]

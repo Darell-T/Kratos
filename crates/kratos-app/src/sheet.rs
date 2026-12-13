@@ -27,7 +27,7 @@ use crate::{
     notice::{notice, notice_button},
     search::Results,
     theme,
-    tree::Row,
+    tree::{Row, RowKind},
     ui::WindowAction,
 };
 
@@ -191,6 +191,7 @@ pub(crate) fn sheet(
     frosted(
         RADIUS,
         div()
+            .occlude()
             .size_full()
             .flex()
             .rounded(px(RADIUS))
@@ -368,17 +369,13 @@ fn tree(
         .map(|(index, row)| {
             let change = changes.iter().find(|diff| diff.path == row.path.as_ref());
             let is_selected = selected.as_ref() == Some(&row.path);
-            let action = if row.folder {
-                actions.folder.clone()
-            } else {
-                actions.open.clone()
+            let (action, icon) = match row.kind {
+                RowKind::Folder { open } => {
+                    (actions.folder.clone(), FileIcon::folder(&row.name, open))
+                }
+                RowKind::File => (actions.open.clone(), FileIcon::file(&row.name)),
             };
             let path = row.path.clone();
-            let icon = if row.folder {
-                FileIcon::folder(&row.name, row.open)
-            } else {
-                FileIcon::file(&row.name)
-            };
             list_row(("file", index), is_selected)
                 .pl(px(10. + row.depth as f32 * 14.))
                 .on_click(move |_, window, cx| action(path.clone(), window, cx))

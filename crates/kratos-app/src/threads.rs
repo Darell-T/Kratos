@@ -358,10 +358,8 @@ impl Thread {
 
     pub(crate) fn running_live(&mut self) -> Option<&mut Live> {
         self.entries.iter_mut().rev().find_map(|entry| match entry {
-            Entry::Agent(Turn {
-                live: Some(live), ..
-            }) if live.end.is_none() => Some(live),
-            _ => None,
+            Entry::Agent(turn) => turn.live_state_mut().filter(|live| live.end.is_none()),
+            Entry::You { .. } => None,
         })
     }
 
@@ -408,8 +406,8 @@ impl Thread {
 
     pub(crate) fn turn(&self, steps: &'static [agent::Step]) -> Turn {
         let mut turn = Turn::new(steps);
-        turn.allow_all = self.defaults.access == Access::Full;
-        turn.allowed = self.allowed.clone();
+        turn.set_allowed(self.allowed.clone());
+        turn.set_allow_all(self.defaults.access == Access::Full);
         turn
     }
 
@@ -703,7 +701,7 @@ mod tests {
             .parts
             .push(live::Part::Trouble("second".into()));
         let first_has_parts = match &thread.entries[0] {
-            Entry::Agent(turn) => !turn.live.as_ref().unwrap().parts.is_empty(),
+            Entry::Agent(turn) => !turn.live_state().unwrap().parts.is_empty(),
             Entry::You { .. } => false,
         };
         assert!(!first_has_parts);

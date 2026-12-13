@@ -4,7 +4,7 @@ use std::{
 };
 
 use gpui::{Hsla, Rgba};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{
     code::{CodeStyle, Paint, Token},
@@ -13,18 +13,16 @@ use crate::{
 
 pub(crate) fn code_style(appearance: Appearance) -> CodeStyle {
     let kratos = CodeStyle::kratos(appearance);
-    let Some((dirs, settings)) = Dirs::find().and_then(|dirs| {
-        let settings = parse_jsonc(&fs::read_to_string(dirs.config.join("settings.json")).ok()?)?;
-        Some((dirs, settings))
-    }) else {
+    let Some(dirs) = Dirs::find() else {
+        return kratos;
+    };
+    let Some(settings) = read_jsonc(&dirs.config.join("settings.json")) else {
         return kratos;
     };
     let Some(name) = theme_name(&settings, appearance) else {
         return with_buffer_font(kratos, &settings);
     };
-    let theme = theme_files(&dirs)
-        .filter_map(|path| parse_jsonc(&fs::read_to_string(path).ok()?))
-        .find_map(|file| find_theme(&file, &name, appearance));
+    let theme = theme_entries(&dirs).find_map(|entry| match_theme(&entry, &name, appearance));
     match theme {
         Some(theme) => style_from(kratos, &theme, &settings, &name),
         None => with_buffer_font(kratos, &settings),
@@ -38,33 +36,43 @@ pub(crate) struct Dirs {
 
 impl Dirs {
     pub(crate) fn find() -> Option<Self> {
-        let home = || env::var_os("HOME").map(PathBuf::from);
+        let env = |name| env::var_os(name).map(PathBuf::from);
         let (config, data) = if cfg!(windows) {
-            (
-                PathBuf::from(env::var_os("APPDATA")?).join("Zed"),
-                PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Zed"),
-            )
+            let (cfg, data) = env("APPDATA").zip(env("LOCALAPPDATA"))?;
+            (cfg.join("Zed"), data.join("Zed"))
         } else if cfg!(target_os = "macos") {
+            let home = env("HOME")?;
             (
-                home()?.join(".config/zed"),
-                home()?.join("Library/Application Support/Zed"),
+                home.join(".config/zed"),
+                home.join("Library/Application Support/Zed"),
             )
         } else {
-            let xdg = |name: &str, fallback: &str| {
-                env::var_os(name)
-                    .map(PathBuf::from)
-                    .or_else(|| home().map(|home| home.join(fallback)))
-            };
-            (
-                xdg("XDG_CONFIG_HOME", ".config")?.join("zed"),
-                xdg("XDG_DATA_HOME", ".local/share")?.join("zed"),
-            )
+            let home = env("HOME");
+            let xdg = |name, sub| env(name).or(home.as_ref().map(|h| h.join(sub)));
+            let (cfg, data) =
+                xdg("XDG_CONFIG_HOME", ".config").zip(xdg("XDG_DATA_HOME", ".local/share"))?;
+            (cfg.join("zed"), data.join("zed"))
         };
         Some(Self {
             config,
             extensions: data.join("extensions").join("installed"),
         })
     }
+}
+
+pub(crate) fn read_jsonc(path: &Path) -> Option<Value> {
+    parse_jsonc(&fs::read_to_string(path).ok()?)
+}
+
+pub(crate) fn theme_entries(dirs: &Dirs) -> impl Iterator<Item = Value> {
+    theme_files(dirs)
+        .filter_map(|path| read_jsonc(&path))
+        .flat_map(|file| {
+            file.get("themes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        })
 }
 
 pub(crate) fn theme_files(dirs: &Dirs) -> impl Iterator<Item = PathBuf> {
@@ -108,16 +116,22 @@ pub(crate) fn theme_appearance(theme: &Value) -> Option<Appearance> {
     }
 }
 
-fn find_theme(file: &Value, name: &str, appearance: Appearance) -> Option<Value> {
-    let theme = file
-        .get("themes")?
-        .as_array()?
-        .iter()
-        .find(|theme| theme.get("name").and_then(Value::as_str) == Some(name))?;
+fn match_theme(theme: &Value, name: &str, appearance: Appearance) -> Option<Value> {
+    if theme.get("name").and_then(Value::as_str) != Some(name) {
+        return None;
+    }
     if theme_appearance(theme)? != appearance {
         return None;
     }
     theme.get("style").cloned()
+}
+
+#[cfg(test)]
+fn find_theme(file: &Value, name: &str, appearance: Appearance) -> Option<Value> {
+    file.get("themes")?
+        .as_array()?
+        .iter()
+        .find_map(|theme| match_theme(theme, name, appearance))
 }
 
 fn style_from(base: CodeStyle, theme: &Value, settings: &Value, name: &str) -> CodeStyle {
@@ -211,23 +225,25 @@ pub(crate) fn color(value: &Value) -> Option<Hsla> {
     rgba(value).map(Into::into)
 }
 
+pub(crate) fn pick_rgba(map: &Map<String, Value>, keys: &[&str], min_alpha: f32) -> Option<Rgba> {
+    keys.iter().find_map(|key| {
+        let color = rgba(map.get(*key)?)?;
+        (color.a >= min_alpha).then_some(color)
+    })
+}
+
 pub(crate) fn rgba(value: &Value) -> Option<Rgba> {
     let hex = value.as_str()?.strip_prefix('#')?;
-    let channel = |index: usize| {
-        let pair = hex.get(index * 2..index * 2 + 2)?;
-        Some(f32::from(u8::from_str_radix(pair, 16).ok()?) / 255.)
+    if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let raw = u32::from_str_radix(hex, 16).ok()?;
+    let packed = if hex.len() == 6 {
+        (raw << 8) | 0xFF
+    } else {
+        raw
     };
-    let alpha = match hex.len() {
-        6 => 1.,
-        8 => channel(3)?,
-        _ => return None,
-    };
-    Some(Rgba {
-        r: channel(0)?,
-        g: channel(1)?,
-        b: channel(2)?,
-        a: alpha,
-    })
+    Some(gpui::rgba(packed))
 }
 
 pub(crate) fn parse_jsonc(text: &str) -> Option<Value> {
@@ -236,32 +252,29 @@ pub(crate) fn parse_jsonc(text: &str) -> Option<Value> {
 
 fn strip_jsonc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
+    let mut chars = text.chars();
     while let Some(char) = chars.next() {
-        let next = chars.peek().copied();
-        match (char, next) {
-            ('"', _) => {
-                out.push(char);
-                copy_string(&mut chars, &mut out);
-            }
-            ('/', Some('/')) => while chars.next_if(|&next| next != '\n').is_some() {},
-            ('/', Some('*')) => {
-                chars.next();
-                while let Some(next) = chars.next() {
-                    if next == '*' && chars.next_if_eq(&'/').is_some() {
-                        break;
-                    }
-                }
-            }
-            ('}' | ']', _) => {
-                let kept = out.trim_end().len();
-                if out[..kept].ends_with(',') {
-                    out.truncate(kept - 1);
-                }
-                out.push(char);
-            }
-            _ => out.push(char),
+        let rest = chars.as_str();
+        if char == '"' {
+            out.push(char);
+            copy_string(&mut chars, &mut out);
+            continue;
         }
+        if char == '/' {
+            if rest.starts_with('/') {
+                chars = rest[rest.find('\n').unwrap_or(rest.len())..].chars();
+                continue;
+            }
+            if let Some(after_star) = rest.strip_prefix('*') {
+                chars = rest[after_star.find("*/").map_or(rest.len(), |end| end + 3)..].chars();
+                continue;
+            }
+        }
+        if matches!(char, '}' | ']') {
+            let kept = out.trim_end().strip_suffix(',').map_or(out.len(), str::len);
+            out.truncate(kept);
+        }
+        out.push(char);
     }
     out
 }

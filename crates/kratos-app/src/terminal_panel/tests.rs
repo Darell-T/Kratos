@@ -121,7 +121,7 @@ fn the_search_finds_printed_text_and_typing_goes_to_it_not_the_shell(cx: &mut Te
             .search
             .as_ref()
             .expect("Ctrl+Shift+F opens the search");
-        (search.query.clone(), search.found.clone())
+        (search.query.clone(), search.found_match().cloned())
     });
     assert_eq!(query, "needle");
     let found = found.expect("the search found the echoed word");

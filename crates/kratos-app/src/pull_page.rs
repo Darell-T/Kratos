@@ -41,6 +41,26 @@ enum Reading<T> {
     Read(T),
 }
 
+struct LoadedDetails {
+    details: Details,
+    viewer: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DiffScope {
+    #[default]
+    All,
+    Commit(usize),
+}
+
+#[derive(Default)]
+enum Prompt {
+    #[default]
+    None,
+    MergeMenu,
+    ConfirmDelete(String),
+}
+
 impl<T> From<Result<T, CommandError>> for Reading<T> {
     fn from(read: Result<T, CommandError>) -> Self {
         match read {
@@ -74,11 +94,10 @@ impl Section {
 pub(crate) struct PullPage {
     folder: PathBuf,
     pull: PullRequest,
-    details: Reading<Details>,
-    viewer: Option<String>,
+    details: Reading<LoadedDetails>,
     diffs: HashMap<Option<String>, Reading<Vec<Diff>>>,
     section: Section,
-    commit: Option<usize>,
+    scope: DiffScope,
     picked: usize,
     style: CodeStyle,
     scroll: ScrollHandle,
@@ -87,9 +106,7 @@ pub(crate) struct PullPage {
     reply: Entity<TextareaState>,
     _reply_changed: Subscription,
     sending: act::Sending,
-    merge_menu: bool,
-    confirm_delete: Option<String>,
-    send_work: Option<Task<()>>,
+    prompt: Prompt,
     work: Option<Task<()>>,
     diff_work: HashMap<Option<String>, Task<()>>,
 }
@@ -126,10 +143,9 @@ impl PullPage {
             folder,
             pull,
             details: Reading::Loading,
-            viewer: None,
             diffs: HashMap::new(),
             section: Section::Conversation,
-            commit: None,
+            scope: DiffScope::default(),
             picked: 0,
             style,
             scroll: ScrollHandle::new(),
@@ -138,9 +154,7 @@ impl PullPage {
             reply,
             _reply_changed: reply_changed,
             sending: act::Sending::Idle,
-            merge_menu: false,
-            confirm_delete: None,
-            send_work: None,
+            prompt: Prompt::default(),
             work: None,
             diff_work: HashMap::new(),
         };
@@ -160,6 +174,13 @@ impl PullPage {
         self.style = style.clone();
     }
 
+    fn viewer(&self) -> Option<&str> {
+        match &self.details {
+            Reading::Read(loaded) => loaded.viewer.as_deref(),
+            Reading::Loading | Reading::Failed(_) => None,
+        }
+    }
+
     fn load(&mut self, cx: &mut Context<Self>) {
         if let Reading::Failed(_) = self.details {
             self.details = Reading::Loading;
@@ -173,11 +194,20 @@ impl PullPage {
                 .await;
             let (read, viewer) = read;
             page.update(cx, |page, cx| {
-                page.viewer = viewer;
-                if let Ok(details) = &read {
-                    page.pull = details.pull.clone();
-                }
-                page.details = read.into();
+                page.details = match read {
+                    Ok(details) => {
+                        page.pull = details.pull.clone();
+                        if matches!(page.scope, DiffScope::Commit(index) if index >= details.commits.len())
+                        {
+                            page.scope = DiffScope::All;
+                        }
+                        if page.section == Section::Files {
+                            page.need_diff(cx);
+                        }
+                        Reading::Read(LoadedDetails { details, viewer })
+                    }
+                    Err(error) => Reading::Failed(pulls::explain(&error).into()),
+                };
                 cx.notify();
             })
             .ok();
@@ -192,12 +222,17 @@ impl PullPage {
     }
 
     fn shown_sha(&self) -> Option<String> {
-        let Reading::Read(details) = &self.details else {
+        let Reading::Read(loaded) = &self.details else {
             return None;
         };
-        self.commit
-            .and_then(|index| details.commits.get(index))
-            .map(|commit| commit.sha.clone())
+        match self.scope {
+            DiffScope::All => None,
+            DiffScope::Commit(index) => loaded
+                .details
+                .commits
+                .get(index)
+                .map(|commit| commit.sha.clone()),
+        }
     }
 
     fn load_diff(&mut self, sha: Option<String>, cx: &mut Context<Self>) {
@@ -242,8 +277,8 @@ impl PullPage {
         cx.notify();
     }
 
-    fn inspect(&mut self, commit: Option<usize>, cx: &mut Context<Self>) {
-        self.commit = commit;
+    fn inspect(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
+        self.scope = scope;
         self.section = Section::Files;
         self.pick(0, cx);
         self.need_diff(cx);
@@ -259,7 +294,7 @@ impl PullPage {
         let pull = &self.pull;
         let url = pull.url.clone();
         let opened = match &self.details {
-            Reading::Read(details) => since(&details.opened, now()),
+            Reading::Read(loaded) => since(&loaded.details.opened, now()),
             Reading::Loading | Reading::Failed(_) => String::new(),
         };
         div()
@@ -326,7 +361,7 @@ impl PullPage {
             return None;
         }
         let conflicts = match &self.details {
-            Reading::Read(details) => details.conflicts,
+            Reading::Read(loaded) => loaded.details.conflicts,
             Reading::Loading | Reading::Failed(_) => Conflicts::Unknown,
         };
         Some(
@@ -347,9 +382,9 @@ impl PullPage {
     fn tabs(&self, cx: &mut Context<Self>) -> Div {
         let count = |section| match (&self.details, section) {
             (_, Section::Checks) => Some(self.pull.checks.len()),
-            (Reading::Read(details), Section::Conversation) => Some(details.said.len()),
-            (Reading::Read(details), Section::Commits) => Some(details.commits.len()),
-            (Reading::Read(details), Section::Files) => Some(details.files.len()),
+            (Reading::Read(loaded), Section::Conversation) => Some(loaded.details.said.len()),
+            (Reading::Read(loaded), Section::Commits) => Some(loaded.details.commits.len()),
+            (Reading::Read(loaded), Section::Files) => Some(loaded.details.files.len()),
             (Reading::Loading | Reading::Failed(_), _) => None,
         };
         let tab = |section: Section| {
@@ -412,19 +447,20 @@ impl PullPage {
     }
 
     fn section(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let details = match &self.details {
+        let loaded = match &self.details {
             Reading::Loading => {
                 return notice("Reading the pull request…")
                     .p(px(20.))
                     .into_any_element();
             }
             Reading::Failed(why) => return self.failed(why, "retry-details", cx),
-            Reading::Read(details) => details,
+            Reading::Read(loaded) => loaded,
         };
+        let details = &loaded.details;
         let now = now();
         let content = match self.section {
             Section::Files => return self.files(details, cx),
-            Section::Conversation => self.conversation(details, self.viewer.as_deref(), now, cx),
+            Section::Conversation => self.conversation(details, loaded.viewer.as_deref(), now, cx),
             Section::Commits => commits(&details.commits, now, cx),
             Section::Checks => checks(&self.pull.checks),
         };
@@ -644,7 +680,7 @@ fn commit_row(
         .id(("commit", index))
         .cursor_pointer()
         .hover(|style| style.bg(theme::on_glass()))
-        .on_click(cx.listener(move |page, _, _, cx| page.inspect(Some(index), cx)))
+        .on_click(cx.listener(move |page, _, _, cx| page.inspect(DiffScope::Commit(index), cx)))
         .px(px(14.))
         .py(px(9.))
         .flex()

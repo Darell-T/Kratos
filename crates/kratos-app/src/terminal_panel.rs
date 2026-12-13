@@ -236,18 +236,27 @@ impl TerminalPanel {
         let Some(session) = self.session() else {
             return;
         };
-        let session = session.borrow();
+        if !self.handle_key(&event.keystroke, &session.borrow(), cx) {
+            return;
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn handle_key(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        session: &Session,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let selected = session
             .term
             .lock()
             .selection_to_string()
             .filter(|text| !text.is_empty());
-        match Press::of(&event.keystroke, selected.is_some()) {
-            Press::Window | Press::Text => return,
-            Press::Find => {
-                drop(session);
-                self.open_search(cx);
-            }
+        match Press::of(keystroke, selected.is_some()) {
+            Press::Window | Press::Text => return false,
+            Press::Find => self.open_search(cx),
             Press::Copy => {
                 if let Some(text) = selected {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -259,19 +268,21 @@ impl TerminalPanel {
                     session.paste(&text);
                 }
             }
-            Press::Shell => {
-                let mut term = session.term.lock();
-                let Some(bytes) = terminal::encode(&event.keystroke, *term.mode()) else {
-                    return;
-                };
-                term.selection = None;
-                term.scroll_display(Scroll::Bottom);
-                drop(term);
-                session.write(bytes);
-            }
+            Press::Shell => return Self::send_to_shell(keystroke, session),
         }
-        cx.stop_propagation();
-        cx.notify();
+        true
+    }
+
+    fn send_to_shell(keystroke: &gpui::Keystroke, session: &Session) -> bool {
+        let mut term = session.term.lock();
+        let Some(bytes) = terminal::encode(keystroke, *term.mode()) else {
+            return false;
+        };
+        term.selection = None;
+        term.scroll_display(Scroll::Bottom);
+        drop(term);
+        session.write(bytes);
+        true
     }
 
     fn cell_at(&self, position: Point<Pixels>, display_offset: usize) -> (GridPoint, Side) {
@@ -389,6 +400,7 @@ impl Render for TerminalPanel {
         frosted(
             RADIUS,
             div()
+                .occlude()
                 .size_full()
                 .flex()
                 .flex_col()
@@ -594,10 +606,13 @@ impl TerminalPanel {
             session,
             font: self.font.clone(),
             ansi: self.ansi,
-            focused,
+            cursor: if focused {
+                CursorPaint::Focused(self.composing.clone())
+            } else {
+                CursorPaint::Unfocused
+            },
             grid: self.grid.clone(),
             cell: self.cell.clone(),
-            composing: self.composing.clone(),
             link: self.link.clone(),
             found,
         };
@@ -640,14 +655,19 @@ impl TerminalPanel {
 }
 
 #[derive(Clone)]
+enum CursorPaint {
+    Unfocused,
+    Focused(Option<SharedString>),
+}
+
+#[derive(Clone)]
 struct Painter {
     session: Rc<RefCell<Session>>,
     font: Font,
     ansi: [Hsla; 16],
-    focused: bool,
+    cursor: CursorPaint,
     grid: Rc<Cell<Bounds<Pixels>>>,
     cell: Rc<Cell<f32>>,
-    composing: Option<SharedString>,
     link: Option<Match>,
     found: Vec<Match>,
 }
@@ -659,7 +679,6 @@ struct Stretch {
     fg: Hsla,
     bg: Option<Hsla>,
     flags: Flags,
-    wide: bool,
 }
 
 impl Painter {
@@ -727,7 +746,7 @@ impl Painter {
             let column = indexed.point.column.0;
             let continues = row.last().is_some_and(|last: &Stretch| {
                 !wide
-                    && !last.wide
+                    && last.cells == 1
                     && last.column + last.cells == column
                     && last.fg == fg
                     && last.bg == bg
@@ -749,7 +768,6 @@ impl Painter {
                     fg,
                     bg,
                     flags: look,
-                    wide,
                 });
             }
         }
@@ -791,21 +809,18 @@ impl Painter {
             origin.x + width * cursor.point.column.0 as f32,
             origin.y + line * row as f32,
         );
-        if let Some(text) = &self.composing {
-            self.compose(text, at, window, cx);
-            return;
-        }
         let color: Hsla = theme::text().into();
         let block = Bounds::new(at, size(width, line));
-        match (self.focused, cursor.shape) {
-            (true, CursorShape::Beam) => {
+        match (&self.cursor, cursor.shape) {
+            (CursorPaint::Focused(Some(text)), _) => self.compose(text, at, window, cx),
+            (CursorPaint::Focused(None), CursorShape::Beam) => {
                 window.paint_quad(fill(Bounds::new(at, size(px(2.), line)), color));
             }
-            (true, CursorShape::Underline) => window.paint_quad(fill(
+            (CursorPaint::Focused(None), CursorShape::Underline) => window.paint_quad(fill(
                 Bounds::new(point(at.x, at.y + line - px(2.)), size(width, px(2.))),
                 color,
             )),
-            (true, _) => {
+            (CursorPaint::Focused(None), _) => {
                 window.paint_quad(fill(block, color.opacity(0.9)));
                 let under = term.grid()[cursor.point].c;
                 if under != ' ' {
@@ -820,7 +835,9 @@ impl Painter {
                     );
                 }
             }
-            (false, _) => window.paint_quad(outline(block, color.opacity(0.6), BorderStyle::Solid)),
+            (CursorPaint::Unfocused, _) => {
+                window.paint_quad(outline(block, color.opacity(0.6), BorderStyle::Solid))
+            }
         }
     }
 

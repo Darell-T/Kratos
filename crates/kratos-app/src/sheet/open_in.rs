@@ -127,6 +127,7 @@ impl OpenIn {
                         .bg(theme::surface(1.))
                         .text_size(px(12.5))
                         .text_color(theme::text_soft())
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                             this.open = false;
                             cx.notify();

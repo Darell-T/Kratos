@@ -4,12 +4,12 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px, relative,
 };
 
-use super::{PullPage, Section, act::Send, since};
+use super::{DiffScope, Prompt, PullPage, Section, act::Send, since};
 use crate::{
     assets::Icon,
     github,
     markdown::{self, InlineCode, Scope},
-    pulls::{Commit, Details, PullRequest, State, Verdict},
+    pulls::{Commit, Details, PullRequest, SaidKind, State, Verdict},
     pulls_page::merged_color,
     theme,
 };
@@ -21,12 +21,33 @@ const BUBBLE_RADIUS: f32 = 16.;
 const TUCKED_RADIUS: f32 = 5.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MessageKind<'a> {
+    Comment { delete_id: Option<&'a str> },
+    Review(Verdict),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Message<'a> {
     author: &'a str,
     body: &'a str,
     when: &'a str,
-    verdict: Option<Verdict>,
-    delete_id: Option<&'a str>,
+    kind: MessageKind<'a>,
+}
+
+impl<'a> Message<'a> {
+    fn verdict(self) -> Option<Verdict> {
+        match self.kind {
+            MessageKind::Review(verdict) => Some(verdict),
+            MessageKind::Comment { .. } => None,
+        }
+    }
+
+    fn delete_id(self) -> Option<&'a str> {
+        match self.kind {
+            MessageKind::Comment { delete_id } => delete_id,
+            MessageKind::Review(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,37 +71,41 @@ enum Entry<'a> {
     Notices(Vec<Event<'a>>),
 }
 
-fn entries<'a>(pull: &'a PullRequest, details: &'a Details) -> Vec<Entry<'a>> {
-    let opening = Message {
-        author: &pull.author,
-        body: &details.description,
-        when: &details.opened,
-        verdict: None,
-        delete_id: None,
-    };
-    let said =
-        details.said.iter().map(|said| match said.verdict {
-            Some(
-                verdict @ (Verdict::Approved | Verdict::ChangesRequested | Verdict::Dismissed),
-            ) if said.body.trim().is_empty() => (
-                said.when.as_str(),
-                Err(Event::Reviewed {
-                    author: &said.author,
-                    verdict,
-                    when: &said.when,
-                }),
-            ),
-            verdict => (
-                said.when.as_str(),
+fn timeline<'a>(
+    pull: &'a PullRequest,
+    details: &'a Details,
+) -> Vec<(&'a str, Result<Message<'a>, Event<'a>>)> {
+    let said = details.said.iter().map(|said| {
+        let when = said.when.as_str();
+        match &said.kind {
+            SaidKind::Review(verdict)
+                if *verdict != Verdict::Commented && said.body.trim().is_empty() =>
+            {
+                (
+                    when,
+                    Err(Event::Reviewed {
+                        author: &said.author,
+                        verdict: *verdict,
+                        when,
+                    }),
+                )
+            }
+            kind => (
+                when,
                 Ok(Message {
                     author: &said.author,
                     body: &said.body,
-                    when: &said.when,
-                    verdict,
-                    delete_id: said.delete_id.as_deref(),
+                    when,
+                    kind: match kind {
+                        SaidKind::Comment { delete_id } => MessageKind::Comment {
+                            delete_id: delete_id.as_deref(),
+                        },
+                        SaidKind::Review(verdict) => MessageKind::Review(*verdict),
+                    },
                 }),
             ),
-        });
+        }
+    });
     let pushed = details
         .commits
         .iter()
@@ -93,11 +118,22 @@ fn entries<'a>(pull: &'a PullRequest, details: &'a Details) -> Vec<Entry<'a>> {
     let mut moments: Vec<(&str, Result<Message, Event>)> =
         said.chain(pushed).chain(finished).collect();
     moments.sort_by(|one, other| one.0.cmp(other.0));
+    moments
+}
+
+fn entries<'a>(pull: &'a PullRequest, details: &'a Details) -> Vec<Entry<'a>> {
+    let opening = Message {
+        author: &pull.author,
+        body: &details.description,
+        when: &details.opened,
+        kind: MessageKind::Comment { delete_id: None },
+    };
     let mut entries = vec![Entry::Run(vec![opening])];
-    for (_, moment) in moments {
+    for (_, moment) in timeline(pull, details) {
         match (moment, entries.last_mut()) {
             (Ok(message), Some(Entry::Run(run)))
-                if message.verdict.is_none() && run[0].author == message.author =>
+                if matches!(message.kind, MessageKind::Comment { .. })
+                    && run[0].author == message.author =>
             {
                 run.push(message);
             }
@@ -106,15 +142,14 @@ fn entries<'a>(pull: &'a PullRequest, details: &'a Details) -> Vec<Entry<'a>> {
             (Err(event), _) => entries.push(Entry::Notices(vec![event])),
         }
     }
-    for entry in &mut entries {
-        if let Entry::Notices(events) = entry {
-            fold_commits(events);
-        }
-    }
+    entries.iter_mut().for_each(fold_commits);
     entries
 }
 
-fn fold_commits(events: &mut Vec<Event>) {
+fn fold_commits(entry: &mut Entry) {
+    let Entry::Notices(events) = entry else {
+        return;
+    };
     let mut folded = Vec::with_capacity(events.len());
     for group in events.chunk_by(|one, other| {
         matches!(one, Event::Pushed(..)) && matches!(other, Event::Pushed(..))
@@ -152,11 +187,15 @@ impl PullPage {
             .into_iter()
             .map(|entry| match entry {
                 Entry::Run(run) => {
-                    let mine =
-                        viewer.is_some_and(|login| login.eq_ignore_ascii_case(run[0].author));
+                    let sender =
+                        if viewer.is_some_and(|login| login.eq_ignore_ascii_case(run[0].author)) {
+                            Sender::Mine
+                        } else {
+                            Sender::Theirs
+                        };
                     let first = written;
                     written += run.len();
-                    self.messages(&run, first, mine, now, &scope, cx)
+                    self.messages(&run, first, sender, now, &scope, cx)
                 }
                 Entry::Notices(events) => {
                     groups += 1;
@@ -177,13 +216,14 @@ impl PullPage {
         &self,
         run: &[Message],
         first: usize,
-        mine: bool,
+        sender: Sender,
         now: i64,
         scope: &Scope,
         cx: &mut Context<Self>,
     ) -> Div {
         let head = run[0];
-        let verdict = head.verdict.map(verdict_words);
+        let verdict = head.verdict().map(verdict_words);
+        let mine = sender == Sender::Mine;
         let header = div()
             .flex()
             .items_center()
@@ -210,7 +250,7 @@ impl PullPage {
                 )
             })
             .child(since(head.when, now));
-        let last = run.len() - 1;
+        let len = run.len();
         let bubbles = run.iter().enumerate().map(|(index, message)| {
             let words = if message.body.trim().is_empty() {
                 div()
@@ -220,7 +260,7 @@ impl PullPage {
                 markdown::render(message.body, (first + index, 0), scope)
             };
             let delete = message
-                .delete_id
+                .delete_id()
                 .map(|id| self.delete_control(id, first + index, cx));
             div()
                 .group(SharedString::from(format!("message-{}", first + index)))
@@ -230,7 +270,7 @@ impl PullPage {
                 .gap(px(8.))
                 .when(mine, |row| row.justify_end())
                 .children(delete)
-                .child(bubble(words, mine, index > 0, index < last))
+                .child(bubble(words, sender, RunPlace::at(index, len)))
         });
         div()
             .w_full()
@@ -243,7 +283,7 @@ impl PullPage {
     }
 
     fn delete_control(&self, id: &str, number: usize, cx: &mut Context<Self>) -> Stateful<Div> {
-        let armed = self.confirm_delete.as_deref() == Some(id);
+        let armed = matches!(&self.prompt, Prompt::ConfirmDelete(armed) if armed == id);
         let id = id.to_owned();
         let control = div()
             .id(("delete-comment", number))
@@ -258,10 +298,10 @@ impl PullPage {
             .cursor_pointer()
             .text_size(px(12.))
             .on_click(cx.listener(move |page, _, window, cx| {
-                if page.confirm_delete.as_deref() == Some(id.as_str()) {
-                    page.send(Send::Delete, window, cx);
+                if matches!(&page.prompt, Prompt::ConfirmDelete(armed) if armed == &id) {
+                    page.send(Send::Delete(id.clone()), window, cx);
                 } else {
-                    page.confirm_delete = Some(id.clone());
+                    page.prompt = Prompt::ConfirmDelete(id.clone());
                     cx.notify();
                 }
             }));
@@ -285,8 +325,47 @@ impl PullPage {
     }
 }
 
-fn bubble(words: Div, mine: bool, after: bool, before: bool) -> Div {
-    let corner = |tucked: bool| px(if tucked { TUCKED_RADIUS } else { BUBBLE_RADIUS });
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sender {
+    Mine,
+    Theirs,
+}
+
+#[derive(Clone, Copy)]
+enum RunPlace {
+    Solo,
+    First,
+    Middle,
+    Last,
+}
+
+impl RunPlace {
+    fn at(index: usize, len: usize) -> Self {
+        match (index > 0, index + 1 < len) {
+            (false, false) => Self::Solo,
+            (false, true) => Self::First,
+            (true, true) => Self::Middle,
+            (true, false) => Self::Last,
+        }
+    }
+
+    fn top_radius(self) -> gpui::Pixels {
+        px(match self {
+            Self::Middle | Self::Last => TUCKED_RADIUS,
+            Self::Solo | Self::First => BUBBLE_RADIUS,
+        })
+    }
+
+    fn bottom_radius(self) -> gpui::Pixels {
+        px(match self {
+            Self::First | Self::Middle => TUCKED_RADIUS,
+            Self::Solo | Self::Last => BUBBLE_RADIUS,
+        })
+    }
+}
+
+fn bubble(words: Div, sender: Sender, place: RunPlace) -> Div {
+    let (top, bottom) = (place.top_radius(), place.bottom_radius());
     let bubble = div()
         .min_w_0()
         .max_w(relative(0.8))
@@ -294,18 +373,17 @@ fn bubble(words: Div, mine: bool, after: bool, before: bool) -> Div {
         .py(px(10.))
         .rounded(px(BUBBLE_RADIUS))
         .text_color(theme::text());
-    if mine {
-        bubble
-            .rounded_tr(corner(after))
-            .rounded_br(corner(before))
+    match sender {
+        Sender::Mine => bubble
+            .rounded_tr(top)
+            .rounded_br(bottom)
             .bg(theme::ink(0.08))
-            .child(words)
-    } else {
-        bubble
-            .rounded_tl(corner(after))
-            .rounded_bl(corner(before))
+            .child(words),
+        Sender::Theirs => bubble
+            .rounded_tl(top)
+            .rounded_bl(bottom)
             .bg(theme::ink(0.035))
-            .child(words)
+            .child(words),
     }
 }
 
@@ -346,11 +424,9 @@ fn notices(
                     .child(github::avatar(&commit.author, 16.))
                     .child(who(&commit.author))
                     .child("committed")
-                    .child(
-                        link(id, commit.headline.clone()).on_click(
-                            cx.listener(move |page, _, _, cx| page.inspect(Some(at), cx)),
-                        ),
-                    )
+                    .child(link(id, commit.headline.clone()).on_click(
+                        cx.listener(move |page, _, _, cx| page.inspect(DiffScope::Commit(at), cx)),
+                    ))
                     .child(when(&commit.when, now)),
                 Event::Earlier(count) => line.child(
                     link(id, format!("{count} earlier commits"))
@@ -439,8 +515,10 @@ mod tests {
             author: author.into(),
             body: body.into(),
             when: when.into(),
-            verdict,
-            delete_id: None,
+            kind: match verdict {
+                Some(verdict) => SaidKind::Review(verdict),
+                None => SaidKind::Comment { delete_id: None },
+            },
         }
     }
 
@@ -558,7 +636,7 @@ mod tests {
         let Entry::Run(review) = &entries[3] else {
             panic!("the review is a run of its own");
         };
-        assert_eq!(review[0].verdict, Some(Verdict::ChangesRequested));
+        assert_eq!(review[0].verdict(), Some(Verdict::ChangesRequested));
     }
 
     #[test]

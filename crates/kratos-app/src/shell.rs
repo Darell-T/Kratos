@@ -670,6 +670,7 @@ impl Render for Shell {
                         named: self.team_named(cx),
                     },
                     Self::callback(cx, Self::handle_team_action),
+                    cx,
                 )
                 .into_any_element(),
             ),
@@ -825,10 +826,7 @@ mod tests {
         let project = dir.path().to_path_buf();
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(
-                Chosen {
-                    path: None,
-                    image: None,
-                },
+                Chosen::None,
                 project.clone(),
                 (Saved::default(), None),
                 window,
@@ -864,10 +862,10 @@ mod tests {
         crate::saved::store(&settings_path, &initial).unwrap();
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(
-                Chosen {
-                    path: initial.wallpaper.clone(),
-                    image: None,
-                },
+                initial
+                    .wallpaper
+                    .clone()
+                    .map_or(Chosen::None, Chosen::Missing),
                 PathBuf::new(),
                 (initial.clone(), Some(settings_path.clone())),
                 window,
@@ -893,10 +891,7 @@ mod tests {
         crate::saved::store(&settings_path, &initial).unwrap();
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(
-                Chosen {
-                    path: None,
-                    image: None,
-                },
+                Chosen::None,
                 PathBuf::new(),
                 (initial.clone(), Some(settings_path.clone())),
                 window,

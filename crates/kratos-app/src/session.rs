@@ -72,6 +72,7 @@ pub(crate) fn card(contents: &Contents, actions: &Actions) -> impl IntoElement {
         CORNER_RADIUS,
         drop_shadow(12., 32., 0.35),
         div()
+            .occlude()
             .w_full()
             .p(px(6.))
             .flex()

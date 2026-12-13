@@ -1,4 +1,4 @@
-use std::{path::Path, sync::OnceLock};
+use std::path::Path;
 
 use serde::Deserialize;
 
@@ -7,12 +7,26 @@ use crate::{
     provider::Provider,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Review {
     Approved,
     ChangesRequested,
     Required,
+    #[default]
     None,
+}
+
+impl<'de> Deserialize<'de> for Review {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(
+            match Option::<String>::deserialize(deserializer)?.as_deref() {
+                Some("APPROVED") => Self::Approved,
+                Some("CHANGES_REQUESTED") => Self::ChangesRequested,
+                Some("REVIEW_REQUIRED") => Self::Required,
+                _ => Self::None,
+            },
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +34,18 @@ pub(crate) enum State {
     Open,
     Merged,
     Closed,
+}
+
+impl<'de> Deserialize<'de> for State {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(
+            match Option::<String>::deserialize(deserializer)?.as_deref() {
+                Some("MERGED") => Self::Merged,
+                Some("CLOSED") => Self::Closed,
+                _ => Self::Open,
+            },
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,21 +61,32 @@ pub(crate) struct Check {
     pub(crate) outcome: Outcome,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct PullRequest {
     pub(crate) number: u32,
     pub(crate) title: String,
+    #[serde(deserialize_with = "de_login")]
     pub(crate) author: String,
+    #[serde(rename = "headRefName")]
     pub(crate) branch: String,
+    #[serde(rename = "baseRefName")]
     pub(crate) base: String,
     pub(crate) state: State,
+    #[serde(rename = "isDraft")]
     pub(crate) draft: bool,
+    #[serde(default, rename = "reviewDecision")]
     pub(crate) review: Review,
+    #[serde(default, rename = "statusCheckRollup")]
     pub(crate) checks: Vec<Check>,
+    #[serde(rename = "additions")]
     pub(crate) added: u32,
+    #[serde(rename = "deletions")]
     pub(crate) removed: u32,
+    #[serde(rename = "updatedAt")]
     pub(crate) updated: String,
     pub(crate) url: String,
+    #[serde(default, rename = "reviewRequests", deserialize_with = "de_reviewers")]
     pub(crate) reviewers: Vec<String>,
 }
 
@@ -123,11 +160,24 @@ pub(crate) struct Details {
     pub(crate) finished: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Conflicts {
     None,
     Some,
+    #[default]
     Unknown,
+}
+
+impl<'de> Deserialize<'de> for Conflicts {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(
+            match Option::<String>::deserialize(deserializer)?.as_deref() {
+                Some("MERGEABLE") => Self::None,
+                Some("CONFLICTING") => Self::Some,
+                _ => Self::Unknown,
+            },
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,11 +197,19 @@ fn agent_of(email: &str) -> Option<Provider> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub(crate) struct ChangedFile {
     pub(crate) path: String,
+    #[serde(rename = "additions")]
     pub(crate) added: u32,
+    #[serde(rename = "deletions")]
     pub(crate) removed: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SaidKind {
+    Comment { delete_id: Option<String> },
+    Review(Verdict),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,8 +217,24 @@ pub(crate) struct Said {
     pub(crate) author: String,
     pub(crate) body: String,
     pub(crate) when: String,
-    pub(crate) verdict: Option<Verdict>,
-    pub(crate) delete_id: Option<String>,
+    pub(crate) kind: SaidKind,
+}
+
+impl Said {
+    pub(crate) fn verdict(&self) -> Option<Verdict> {
+        match self.kind {
+            SaidKind::Review(verdict) => Some(verdict),
+            SaidKind::Comment { .. } => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn delete_id(&self) -> Option<&str> {
+        match &self.kind {
+            SaidKind::Comment { delete_id } => delete_id.as_deref(),
+            SaidKind::Review(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,13 +246,9 @@ pub(crate) enum Verdict {
 }
 
 pub(crate) fn viewer(folder: &Path) -> Option<String> {
-    static VIEWER: OnceLock<String> = OnceLock::new();
-    if let Some(login) = VIEWER.get() {
-        return Some(login.clone());
-    }
     let login = run("gh", folder, &["api", "user", "--jq", ".login"]).ok()?;
     let login = login.trim();
-    (!login.is_empty()).then(|| VIEWER.get_or_init(|| login.to_owned()).clone())
+    (!login.is_empty()).then(|| login.to_owned())
 }
 
 pub(crate) fn details(folder: &Path, number: u32) -> Result<Details, CommandError> {
@@ -365,269 +435,109 @@ pub(crate) fn explain(error: &CommandError) -> String {
 }
 
 fn parse_details(json: &str) -> Result<Details, CommandError> {
-    let viewed: Viewed = serde_json::from_str(json)
-        .map_err(|error| CommandError::Failed(format!("gh's pull request didn't read: {error}")))?;
-    Ok(Details::from(viewed))
+    serde_json::from_str(json)
+        .map_err(|error| CommandError::Failed(format!("gh's pull request didn't read: {error}")))
 }
 
 fn parse(json: &str) -> Result<Vec<PullRequest>, CommandError> {
-    let listed: Vec<Listed> = serde_json::from_str(json).map_err(|error| {
+    serde_json::from_str(json).map_err(|error| {
         CommandError::Failed(format!("gh's pull request list didn't read: {error}"))
-    })?;
-    Ok(listed.into_iter().map(PullRequest::from).collect())
+    })
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Listed {
-    number: u32,
-    title: String,
-    author: Login,
-    head_ref_name: String,
-    base_ref_name: String,
-    state: String,
-    is_draft: bool,
-    #[serde(default)]
-    review_decision: String,
-    #[serde(default)]
-    status_check_rollup: Vec<ListedCheck>,
-    additions: u32,
-    deletions: u32,
-    updated_at: String,
-    url: String,
-    #[serde(default)]
-    review_requests: Vec<Requested>,
+fn de_login<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    struct Login {
+        #[serde(default)]
+        login: String,
+    }
+    Ok(Login::deserialize(deserializer)?.login)
 }
 
-#[derive(Deserialize)]
-struct Login {
-    #[serde(default)]
-    login: String,
+fn de_reviewers<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    struct Requested {
+        login: Option<String>,
+    }
+    Ok(Vec::<Requested>::deserialize(deserializer)?
+        .into_iter()
+        .filter_map(|requested| requested.login)
+        .collect())
 }
 
-#[derive(Deserialize)]
-struct Requested {
-    login: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "__typename")]
-enum ListedCheck {
-    CheckRun {
-        #[serde(default)]
-        name: String,
-        #[serde(default)]
-        status: String,
-        #[serde(default)]
-        conclusion: String,
-    },
-    StatusContext {
-        #[serde(default)]
-        context: String,
-        #[serde(default)]
-        state: String,
-    },
-}
-
-impl From<ListedCheck> for Check {
-    fn from(check: ListedCheck) -> Self {
-        let (name, outcome) = match check {
-            ListedCheck::CheckRun { name, status, .. } if status != "COMPLETED" => {
-                (name, Outcome::Running)
+impl<'de> Deserialize<'de> for Check {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "__typename")]
+        enum RawCheck {
+            CheckRun {
+                #[serde(default)]
+                name: String,
+                #[serde(default)]
+                status: String,
+                #[serde(default)]
+                conclusion: String,
+            },
+            StatusContext {
+                #[serde(default)]
+                context: String,
+                #[serde(default)]
+                state: String,
+            },
+        }
+        let (name, outcome) = match RawCheck::deserialize(deserializer)? {
+            RawCheck::CheckRun {
+                name,
+                status,
+                conclusion,
+            } => {
+                let outcome = if status != "COMPLETED" {
+                    Outcome::Running
+                } else if matches!(conclusion.as_str(), "SUCCESS" | "NEUTRAL" | "SKIPPED") {
+                    Outcome::Passed
+                } else {
+                    Outcome::Failed
+                };
+                (name, outcome)
             }
-            ListedCheck::CheckRun {
-                name, conclusion, ..
-            } => match conclusion.as_str() {
-                "SUCCESS" | "NEUTRAL" | "SKIPPED" => (name, Outcome::Passed),
-                _ => (name, Outcome::Failed),
-            },
-            ListedCheck::StatusContext { context, state } => match state.as_str() {
-                "SUCCESS" => (context, Outcome::Passed),
-                "PENDING" | "EXPECTED" => (context, Outcome::Running),
-                _ => (context, Outcome::Failed),
-            },
+            RawCheck::StatusContext { context, state } => {
+                let outcome = if state == "SUCCESS" {
+                    Outcome::Passed
+                } else if matches!(state.as_str(), "PENDING" | "EXPECTED") {
+                    Outcome::Running
+                } else {
+                    Outcome::Failed
+                };
+                (context, outcome)
+            }
         };
-        Self { name, outcome }
+        Ok(Self { name, outcome })
     }
 }
 
-impl From<Listed> for PullRequest {
-    fn from(listed: Listed) -> Self {
-        Self {
-            number: listed.number,
-            title: listed.title,
-            author: listed.author.login,
-            branch: listed.head_ref_name,
-            base: listed.base_ref_name,
-            state: match listed.state.as_str() {
-                "MERGED" => State::Merged,
-                "CLOSED" => State::Closed,
-                _ => State::Open,
-            },
-            draft: listed.is_draft,
-            review: match listed.review_decision.as_str() {
-                "APPROVED" => Review::Approved,
-                "CHANGES_REQUESTED" => Review::ChangesRequested,
-                "REVIEW_REQUIRED" => Review::Required,
-                _ => Review::None,
-            },
-            checks: listed
-                .status_check_rollup
-                .into_iter()
-                .map(Check::from)
-                .collect(),
-            added: listed.additions,
-            removed: listed.deletions,
-            updated: listed.updated_at,
-            url: listed.url,
-            reviewers: listed
-                .review_requests
-                .into_iter()
-                .filter_map(|requested| requested.login)
-                .collect(),
+impl<'de> Deserialize<'de> for Commit {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawCommit {
+            oid: String,
+            message_headline: String,
+            committed_date: String,
+            #[serde(default)]
+            authors: Vec<CommitAuthor>,
         }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Viewed {
-    #[serde(flatten)]
-    listed: Listed,
-    #[serde(default)]
-    body: String,
-    created_at: String,
-    #[serde(default)]
-    mergeable: String,
-    #[serde(default)]
-    commits: Vec<ViewedCommit>,
-    #[serde(default)]
-    files: Vec<ViewedFile>,
-    #[serde(default)]
-    comments: Vec<ViewedComment>,
-    #[serde(default)]
-    reviews: Vec<ViewedReview>,
-    #[serde(default)]
-    merged_at: Option<String>,
-    #[serde(default)]
-    closed_at: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ViewedCommit {
-    oid: String,
-    message_headline: String,
-    committed_date: String,
-    #[serde(default)]
-    authors: Vec<CommitAuthor>,
-}
-
-#[derive(Deserialize)]
-struct CommitAuthor {
-    #[serde(default)]
-    login: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    email: String,
-}
-
-#[derive(Deserialize)]
-struct ViewedFile {
-    path: String,
-    additions: u32,
-    deletions: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ViewedComment {
-    #[serde(default)]
-    id: String,
-    author: Login,
-    #[serde(default)]
-    body: String,
-    created_at: String,
-    #[serde(default)]
-    viewer_did_author: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ViewedReview {
-    author: Login,
-    #[serde(default)]
-    body: String,
-    state: String,
-    #[serde(default)]
-    submitted_at: String,
-}
-
-impl ViewedReview {
-    fn said(self) -> Option<Said> {
-        let verdict = match self.state.as_str() {
-            "APPROVED" => Verdict::Approved,
-            "CHANGES_REQUESTED" => Verdict::ChangesRequested,
-            "DISMISSED" => Verdict::Dismissed,
-            "COMMENTED" if !self.body.trim().is_empty() => Verdict::Commented,
-            _ => return None,
-        };
-        Some(Said {
-            author: self.author.login,
-            body: self.body,
-            when: self.submitted_at,
-            verdict: Some(verdict),
-            delete_id: None,
-        })
-    }
-}
-
-impl From<Viewed> for Details {
-    fn from(viewed: Viewed) -> Self {
-        let comments = viewed.comments.into_iter().map(|comment| Said {
-            author: comment.author.login,
-            body: comment.body,
-            when: comment.created_at,
-            verdict: None,
-            delete_id: (comment.viewer_did_author && !comment.id.is_empty()).then_some(comment.id),
-        });
-        let reviews = viewed.reviews.into_iter().filter_map(ViewedReview::said);
-        let mut said: Vec<Said> = comments.chain(reviews).collect();
-        said.sort_by(|one, other| one.when.cmp(&other.when));
-        let pull = PullRequest::from(viewed.listed);
-        let finished = match pull.state {
-            State::Merged => viewed.merged_at,
-            State::Closed => viewed.closed_at,
-            State::Open => None,
-        };
-        Self {
-            pull,
-            description: viewed.body,
-            opened: viewed.created_at,
-            conflicts: match viewed.mergeable.as_str() {
-                "MERGEABLE" => Conflicts::None,
-                "CONFLICTING" => Conflicts::Some,
-                _ => Conflicts::Unknown,
-            },
-            commits: viewed.commits.into_iter().map(Commit::from).collect(),
-            files: viewed
-                .files
-                .into_iter()
-                .map(|file| ChangedFile {
-                    path: file.path,
-                    added: file.additions,
-                    removed: file.deletions,
-                })
-                .collect(),
-            said,
-            finished: finished.filter(|when| !when.is_empty()),
+        #[derive(Deserialize)]
+        struct CommitAuthor {
+            #[serde(default)]
+            login: String,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            email: String,
         }
-    }
-}
-
-impl From<ViewedCommit> for Commit {
-    fn from(commit: ViewedCommit) -> Self {
+        let commit = RawCommit::deserialize(deserializer)?;
         let mut agents: Vec<Provider> = Vec::new();
         for agent in commit
             .authors
@@ -650,13 +560,111 @@ impl From<ViewedCommit> for Commit {
                 }
             })
             .unwrap_or_default();
-        Self {
+        Ok(Self {
             sha: commit.oid,
             headline: commit.message_headline,
             author,
             agents,
             when: commit.committed_date,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Details {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawDetails {
+            #[serde(flatten)]
+            pull: PullRequest,
+            #[serde(default)]
+            body: String,
+            created_at: String,
+            #[serde(default)]
+            mergeable: Conflicts,
+            #[serde(default)]
+            commits: Vec<Commit>,
+            #[serde(default)]
+            files: Vec<ChangedFile>,
+            #[serde(default)]
+            comments: Vec<RawComment>,
+            #[serde(default)]
+            reviews: Vec<RawReview>,
+            #[serde(default)]
+            merged_at: Option<String>,
+            #[serde(default)]
+            closed_at: Option<String>,
         }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawComment {
+            #[serde(default)]
+            id: String,
+            #[serde(deserialize_with = "de_login")]
+            author: String,
+            #[serde(default)]
+            body: String,
+            created_at: String,
+            #[serde(default)]
+            viewer_did_author: bool,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawReview {
+            #[serde(deserialize_with = "de_login")]
+            author: String,
+            #[serde(default)]
+            body: String,
+            state: String,
+            #[serde(default)]
+            submitted_at: String,
+        }
+        let raw = RawDetails::deserialize(deserializer)?;
+        let comments = raw.comments.into_iter().map(|comment| Said {
+            author: comment.author,
+            body: comment.body,
+            when: comment.created_at,
+            kind: SaidKind::Comment {
+                delete_id: (comment.viewer_did_author && !comment.id.is_empty())
+                    .then_some(comment.id),
+            },
+        });
+        let reviews = raw.reviews.into_iter().filter_map(|review| {
+            let verdict = if review.state == "COMMENTED" {
+                (!review.body.trim().is_empty()).then_some(Verdict::Commented)
+            } else {
+                [
+                    ("APPROVED", Verdict::Approved),
+                    ("CHANGES_REQUESTED", Verdict::ChangesRequested),
+                    ("DISMISSED", Verdict::Dismissed),
+                ]
+                .into_iter()
+                .find_map(|(tag, verdict)| (tag == review.state).then_some(verdict))
+            };
+            verdict.map(|verdict| Said {
+                author: review.author,
+                body: review.body,
+                when: review.submitted_at,
+                kind: SaidKind::Review(verdict),
+            })
+        });
+        let mut said: Vec<Said> = comments.chain(reviews).collect();
+        said.sort_by(|one, other| one.when.cmp(&other.when));
+        let finished = match raw.pull.state {
+            State::Merged => raw.merged_at,
+            State::Closed => raw.closed_at,
+            State::Open => None,
+        };
+        Ok(Self {
+            pull: raw.pull,
+            description: raw.body,
+            opened: raw.created_at,
+            conflicts: raw.mergeable,
+            commits: raw.commits,
+            files: raw.files,
+            said,
+            finished: finished.filter(|when| !when.is_empty()),
+        })
     }
 }
 
@@ -793,7 +801,7 @@ mod tests {
         let said: Vec<(&str, Option<Verdict>)> = details
             .said
             .iter()
-            .map(|said| (said.body.as_str(), said.verdict))
+            .map(|said| (said.body.as_str(), said.verdict()))
             .collect();
         assert_eq!(
             said,
@@ -883,11 +891,7 @@ mod tests {
             ]
         }"#;
         let details = parse_details(json).expect("the pull request reads");
-        let ids: Vec<Option<&str>> = details
-            .said
-            .iter()
-            .map(|said| said.delete_id.as_deref())
-            .collect();
+        let ids: Vec<Option<&str>> = details.said.iter().map(Said::delete_id).collect();
         assert_eq!(
             ids,
             [Some("IC_mine"), None, None],

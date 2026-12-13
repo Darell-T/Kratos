@@ -79,7 +79,7 @@ fn faint(text: &'static str) -> Div {
 fn reviewers(pull: &PullRequest, details: &Details) -> Vec<Reviewer> {
     let mut reviewers: Vec<Reviewer> = Vec::new();
     for said in &details.said {
-        let Some(verdict) = said.verdict else {
+        let Some(verdict) = said.verdict() else {
             continue;
         };
         match reviewers.iter_mut().find(|each| each.name == said.author) {
@@ -282,15 +282,17 @@ fn branches_part(pull: &PullRequest) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pulls::{Conflicts, Review, Said, State};
+    use crate::pulls::{Conflicts, Review, Said, SaidKind, State};
 
     fn said(author: &str, verdict: Option<Verdict>) -> Said {
         Said {
             author: author.into(),
             body: String::new(),
             when: String::new(),
-            verdict,
-            delete_id: None,
+            kind: match verdict {
+                Some(verdict) => SaidKind::Review(verdict),
+                None => SaidKind::Comment { delete_id: None },
+            },
         }
     }
 

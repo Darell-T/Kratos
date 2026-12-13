@@ -2,6 +2,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::{
@@ -100,44 +101,51 @@ fn parse_status(porcelain: &str) -> (Branch, Vec<ChangedFile>) {
     let mut files = Vec::new();
     let mut entries = porcelain.split('\0').filter(|entry| !entry.is_empty());
     while let Some(entry) = entries.next() {
-        let file = |change, path: &str| ChangedFile {
-            path: path.to_owned(),
-            change,
-            added: 0,
-            removed: 0,
-        };
-        match entry.split_at(entry.find(' ').unwrap_or(entry.len())) {
-            ("#", header) => read_header(&mut branch, header.trim_start()),
-            ("1", fields) => {
-                let mut fields = fields.trim_start().splitn(8, ' ');
-                let (Some(xy), Some(path)) = (fields.next(), fields.nth(6)) else {
-                    continue;
-                };
-                files.push(file(change_of(xy), path));
-            }
-            ("2", fields) => {
-                let mut fields = fields.trim_start().splitn(9, ' ');
-                let (Some(xy), Some(path)) = (fields.next(), fields.nth(7)) else {
-                    continue;
-                };
-                let from = entries.next().unwrap_or_default().to_owned();
-                let change = if xy.contains('R') {
-                    Change::Renamed { from }
-                } else {
-                    change_of(xy)
-                };
-                files.push(file(change, path));
-            }
-            ("u", fields) => {
-                if let Some(path) = fields.trim_start().splitn(10, ' ').nth(9) {
-                    files.push(file(Change::Conflicted, path));
-                }
-            }
-            ("?", path) => files.push(file(Change::Untracked, path.trim_start())),
+        let (tag, rest) = entry.split_at(entry.find(' ').unwrap_or(entry.len()));
+        let rest = rest.trim_start();
+        match tag {
+            "#" => read_header(&mut branch, rest),
+            "?" => files.push(changed_file(Change::Untracked, rest)),
+            "u" => files.extend(
+                rest.splitn(10, ' ')
+                    .nth(9)
+                    .map(|path| changed_file(Change::Conflicted, path)),
+            ),
+            "1" | "2" => files.extend(parse_tracked(tag, rest, &mut entries)),
             _ => {}
         }
     }
     (branch, files)
+}
+
+fn changed_file(change: Change, path: &str) -> ChangedFile {
+    ChangedFile {
+        path: path.to_owned(),
+        change,
+        added: 0,
+        removed: 0,
+    }
+}
+
+fn parse_tracked<'a>(
+    tag: &str,
+    fields: &'a str,
+    entries: &mut impl Iterator<Item = &'a str>,
+) -> Option<ChangedFile> {
+    let (n, skip) = if tag == "1" { (8, 6) } else { (9, 7) };
+    let mut parts = fields.splitn(n, ' ');
+    let (xy, path) = parts.next().zip(parts.nth(skip))?;
+    let change = if tag == "2" {
+        let from = entries.next().unwrap_or_default().to_owned();
+        if xy.contains('R') {
+            Change::Renamed { from }
+        } else {
+            change_of(xy)
+        }
+    } else {
+        change_of(xy)
+    };
+    Some(changed_file(change, path))
 }
 
 fn read_header(branch: &mut Branch, header: &str) {
@@ -202,29 +210,50 @@ pub(crate) enum Scope {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum History {
+    Unborn,
+    Committed { base: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Snapshot {
     pub(crate) status: Status,
-    pub(crate) base: Option<String>,
     pub(crate) diffs: Vec<Diff>,
-    pub(crate) committed: bool,
+    pub(crate) history: History,
+}
+
+impl Snapshot {
+    pub(crate) fn base(&self) -> Option<&str> {
+        match &self.history {
+            History::Unborn => None,
+            History::Committed { base } => base.as_deref(),
+        }
+    }
+
+    pub(crate) fn is_committed(&self) -> bool {
+        matches!(self.history, History::Committed { .. })
+    }
 }
 
 pub(crate) fn snapshot(folder: &Path, scope: Scope) -> Result<Snapshot, CommandError> {
     let status = status(folder)?;
-    let base = base(folder);
-    let diffs = match (scope, &base) {
-        (Scope::Uncommitted, _) => uncommitted(folder, &status.files)?,
-        (Scope::Branch, Some(base)) => {
+    let history = if has_commits(folder) {
+        History::Committed { base: base(folder) }
+    } else {
+        History::Unborn
+    };
+    let diffs = match (scope, &history) {
+        (Scope::Uncommitted, _) => uncommitted(folder, &status.files, history != History::Unborn)?,
+        (Scope::Branch, History::Committed { base: Some(base) }) => {
             let fork = git(folder, &["merge-base", "HEAD", base])?;
             diff_against(folder, fork.trim())?
         }
-        (Scope::Branch, None) => Vec::new(),
+        (Scope::Branch, _) => Vec::new(),
     };
     Ok(Snapshot {
         status,
-        base,
         diffs,
-        committed: has_commits(folder),
+        history,
     })
 }
 
@@ -244,12 +273,12 @@ fn diff_against(folder: &Path, commit: &str) -> Result<Vec<Diff>, CommandError> 
     Ok(diff::parse(&text))
 }
 
-fn uncommitted(folder: &Path, files: &[ChangedFile]) -> Result<Vec<Diff>, CommandError> {
-    let against = if has_commits(folder) {
-        "HEAD"
-    } else {
-        EMPTY_TREE
-    };
+fn uncommitted(
+    folder: &Path,
+    files: &[ChangedFile],
+    committed: bool,
+) -> Result<Vec<Diff>, CommandError> {
+    let against = if committed { "HEAD" } else { EMPTY_TREE };
     let mut diffs = diff_against(folder, against)?;
     for file in files {
         let new = matches!(file.change, Change::Added | Change::Untracked);
@@ -280,12 +309,14 @@ fn base(folder: &Path) -> Option<String> {
 }
 
 pub(crate) fn undo(folder: &Path, diff: &Diff, index: usize) -> Result<(), CommandError> {
+    static NEXT_PATCH: AtomicU64 = AtomicU64::new(0);
     let Some(hunk) = diff.hunks.get(index) else {
         return Err(CommandError::Failed(
             "That change is no longer there.".into(),
         ));
     };
-    let patch = env::temp_dir().join(format!("kratos-undo-{}.patch", process::id()));
+    let seq = NEXT_PATCH.fetch_add(1, Ordering::Relaxed);
+    let patch = env::temp_dir().join(format!("kratos-undo-{}-{seq}.patch", process::id()));
     fs::write(&patch, hunk.patch(&diff.path))
         .map_err(|error| CommandError::Failed(format!("Couldn't write the undo: {error}")))?;
     let undone = git(folder, &["apply", "--reverse", &patch.to_string_lossy()]);
@@ -625,8 +656,8 @@ mod tests {
         );
         assert_eq!(snapshot.diffs[0].counts(), (1, 1));
         assert_eq!(snapshot.diffs[1].counts(), (2, 0));
-        assert_eq!(snapshot.base.as_deref(), Some("main"));
-        assert!(snapshot.committed);
+        assert_eq!(snapshot.base(), Some("main"));
+        assert!(snapshot.is_committed());
     }
 
     #[test]

@@ -213,59 +213,61 @@ impl Render for UsageStack {
         let fan_progress = self.fan_transition.progress(window);
         let spacing = CARD_SPACING + (CARD_SPACING_HOVERED - CARD_SPACING) * fan_progress;
         let stack_width = CARD_SIZE + spacing * (visible_count - 1) as f32;
-        let stack =
-            div()
-                .id("subscriptions")
-                .occlude()
-                .relative()
-                .h(px(CARD_SIZE))
-                .w(px(stack_width))
-                .cursor_pointer()
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    this.fan_transition.set_visible(*hovered);
-                    cx.notify();
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        if !open {
-                            this.open = true;
-                            cx.notify();
-                        }
-                    }),
-                )
-                .children(entries[..visible_count].iter().enumerate().rev().map(
-                    |(index, entry)| {
+        let stack = div()
+            .id("subscriptions")
+            .occlude()
+            .relative()
+            .h(px(CARD_SIZE))
+            .w(px(stack_width))
+            .cursor_pointer()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.fan_transition.set_visible(*hovered);
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if !open {
+                        this.open = true;
+                        cx.notify();
+                    }
+                }),
+            )
+            .children(
+                entries[..visible_count]
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .map(|(index, entry)| {
                         let lift_y = CARD_LIFT_STEP * fan_progress * (visible_count - index) as f32;
                         stacked_card(spacing * index as f32, lift_y, entry)
-                    },
+                    }),
+            )
+            .when(self.open, |stack| {
+                stack.child(deferred(
+                    anchored()
+                        .position_mode(AnchoredPositionMode::Local)
+                        .anchor(Anchor::TopRight)
+                        .position(point(px(stack_width), px(CARD_SIZE + 10.)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(
+                            div()
+                                .id("usage-panel")
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                    this.open = false;
+                                    cx.notify();
+                                }))
+                                .child(usage_panel(&entries))
+                                .with_animation(
+                                    "appear",
+                                    motion::appear(motion::QUICK_DURATION),
+                                    |panel, shown| panel.opacity(shown).mt(px(-4. * (1. - shown))),
+                                ),
+                        ),
                 ))
-                .when(self.open, |stack| {
-                    stack.child(deferred(
-                        anchored()
-                            .position_mode(AnchoredPositionMode::Local)
-                            .anchor(Anchor::TopRight)
-                            .position(point(px(stack_width), px(CARD_SIZE + 10.)))
-                            .snap_to_window_with_margin(px(8.))
-                            .child(
-                                div()
-                                    .id("usage-panel")
-                                    .occlude()
-                                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                        this.open = false;
-                                        cx.notify();
-                                    }))
-                                    .child(usage_panel(&entries))
-                                    .with_animation(
-                                        "appear",
-                                        motion::appear(motion::QUICK_DURATION),
-                                        |panel, shown| {
-                                            panel.opacity(shown).mt(px(-4. * (1. - shown)))
-                                        },
-                                    ),
-                            ),
-                    ))
-                });
+            });
         div()
             .mr(px(12.))
             .flex()

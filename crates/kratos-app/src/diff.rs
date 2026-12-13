@@ -142,27 +142,28 @@ fn emphasis(lines: &[Line]) -> Vec<Option<Range<usize>>> {
     let mut marks = vec![None; lines.len()];
     let mut index = 0;
     while index < lines.len() {
-        let removed = run(&lines[index..], |line| matches!(line, Line::Removed(_)));
-        let added = run(&lines[index + removed..], |line| {
-            matches!(line, Line::Added(_))
-        });
-        for pair in 0..removed.min(added) {
-            let (Line::Removed(old), Line::Added(new)) =
-                (&lines[index + pair], &lines[index + removed + pair])
-            else {
-                unreachable!("the runs hold only removed and added lines");
-            };
+        let removed: Vec<&str> = lines[index..]
+            .iter()
+            .map_while(|line| match line {
+                Line::Removed(text) => Some(text.as_ref()),
+                _ => None,
+            })
+            .collect();
+        let added: Vec<&str> = lines[index + removed.len()..]
+            .iter()
+            .map_while(|line| match line {
+                Line::Added(text) => Some(text.as_ref()),
+                _ => None,
+            })
+            .collect();
+        for (pair, (old, new)) in removed.iter().zip(&added).enumerate() {
             let (old_part, new_part) = changed(old, new);
             marks[index + pair] = Some(old_part);
-            marks[index + removed + pair] = Some(new_part);
+            marks[index + removed.len() + pair] = Some(new_part);
         }
-        index += (removed + added).max(1);
+        index += (removed.len() + added.len()).max(1);
     }
     marks
-}
-
-fn run(lines: &[Line], matches: impl Fn(&Line) -> bool) -> usize {
-    lines.iter().take_while(|line| matches(line)).count()
 }
 
 struct Look {
@@ -392,7 +393,11 @@ pub(crate) fn parse(text: &str) -> Vec<Diff> {
 #[derive(Default)]
 struct Reading {
     done: Vec<Diff>,
-    path: Option<String>,
+    file: Option<FileReading>,
+}
+
+struct FileReading {
+    path: String,
     hunks: Vec<Hunk>,
     hunk: Option<(u32, u32, Vec<Line>)>,
 }
@@ -400,16 +405,27 @@ struct Reading {
 impl Reading {
     fn file(&mut self, names: &str) {
         self.end_file();
-        self.path = names.rsplit_once(" b/").map(|(_, new)| new.to_owned());
+        self.file = names.rsplit_once(" b/").map(|(_, new)| FileReading {
+            path: new.to_owned(),
+            hunks: Vec::new(),
+            hunk: None,
+        });
     }
 
     fn hunk(&mut self, header: &str) {
         self.end_hunk();
-        self.hunk = starts(header).map(|(old, new)| (old, new, Vec::new()));
+        if let Some(file) = &mut self.file {
+            file.hunk = starts(header).map(|(old, new)| (old, new, Vec::new()));
+        }
     }
 
     fn line(&mut self, line: &str) {
-        let Some((_, _, lines)) = &mut self.hunk else {
+        let Some(lines) = self
+            .file
+            .as_mut()
+            .and_then(|file| file.hunk.as_mut())
+            .map(|(_, _, lines)| lines)
+        else {
             return;
         };
         let text = |rest: &str| Cow::Owned(rest.to_owned());
@@ -423,8 +439,11 @@ impl Reading {
     }
 
     fn end_hunk(&mut self) {
-        if let Some((old_start, new_start, lines)) = self.hunk.take() {
-            self.hunks.push(Hunk {
+        let Some(file) = &mut self.file else {
+            return;
+        };
+        if let Some((old_start, new_start, lines)) = file.hunk.take() {
+            file.hunks.push(Hunk {
                 old_start,
                 new_start,
                 lines: Cow::Owned(lines),
@@ -434,11 +453,10 @@ impl Reading {
 
     fn end_file(&mut self) {
         self.end_hunk();
-        let hunks = std::mem::take(&mut self.hunks);
-        if let Some(path) = self.path.take() {
+        if let Some(file) = self.file.take() {
             self.done.push(Diff {
-                path: Cow::Owned(path),
-                hunks: Cow::Owned(hunks),
+                path: Cow::Owned(file.path),
+                hunks: Cow::Owned(file.hunks),
             });
         }
     }
