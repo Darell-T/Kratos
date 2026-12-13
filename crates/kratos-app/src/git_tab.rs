@@ -92,6 +92,19 @@ impl GitTab {
         }
     }
 
+    pub(crate) fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.project = folder;
+        self.read = Reading::Loading;
+        self.flipped.clear();
+        self.selected = None;
+        self.said = None;
+        self.reading = None;
+        if self.watching.is_some() {
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn count(&self) -> Option<usize> {
         match &self.read {
             Reading::Read(snapshot) => Some(snapshot.status.files.len()),

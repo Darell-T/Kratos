@@ -94,6 +94,41 @@ pub struct ThreadSettings {
     pub context_limit_tokens: Option<ContextLimit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_format: Option<ReportFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+    Ultra,
+}
+
+impl Effort {
+    pub const ALL: [Effort; 6] = [
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::Xhigh,
+        Effort::Max,
+        Effort::Ultra,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::Xhigh => "xhigh",
+            Effort::Max => "max",
+            Effort::Ultra => "ultra",
+        }
+    }
 }
 
 impl Default for ThreadSettings {
@@ -104,6 +139,7 @@ impl Default for ThreadSettings {
             plan_mode: false,
             context_limit_tokens: None,
             report_format: None,
+            effort: None,
         }
     }
 }

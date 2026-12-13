@@ -1,22 +1,24 @@
 use std::{
     cmp::Reverse,
-    env,
+    env, fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
-use kratos_api_client::{Client, ClientError, Followed};
+use kratos_api_client::{Client, ClientError, EventSocket, Followed, Incoming};
 use kratos_protocol::{
-    ApprovalDecision, ApprovalId, ArchiveThread, CreateThread, CreateWorkspace, DEFAULT_PORT,
-    DecideApproval, HOME_VAR, MessageInput, Permission, Place, PlaceRequest,
-    Provider as EngineProvider, RequiredText, SendMessage, Seq, Thread as EngineThread,
-    ThreadDetails, ThreadId, ThreadSettings, Workspace, engine_home, routes,
+    ApprovalDecision, ApprovalId, ArchiveThread, ClientMessage, CreateThread, CreateWorkspace,
+    DEFAULT_PORT, DecideApproval, Effort as EngineEffort, HOME_VAR, MessageInput, Permission,
+    Place, PlaceRequest, Provider as EngineProvider, RequiredText, SendMessage, Seq, ServerMessage,
+    Thread as EngineThread, ThreadDetails, ThreadId, ThreadSettings, UsageReport, Workspace,
+    engine_home, routes,
 };
 
 use crate::{
     access::Access,
+    effort::Effort,
     provider::Provider,
     threads::{self, Thread},
 };
@@ -25,9 +27,18 @@ const QUIET: Duration = Duration::from_secs(1);
 const LAUNCH_WAIT: Duration = Duration::from_secs(15);
 const LAUNCH_POLL: Duration = Duration::from_millis(200);
 
+pub(crate) enum UsageStep {
+    Report(UsageReport),
+    Quiet,
+    Closed,
+}
+
+const NO_PROJECT_FOLDER: &str = "no-project";
+
 #[derive(Clone)]
 pub(crate) struct Engine {
     client: Client,
+    home: PathBuf,
 }
 
 pub(crate) struct Saved {
@@ -83,7 +94,7 @@ impl Engine {
         let alive = client
             .get(routes::HEALTH)
             .is_ok_and(|reply| reply.status == 200);
-        alive.then_some(Self { client })
+        alive.then_some(Self { client, home })
     }
 
     pub(crate) fn saved_threads(&self) -> Result<Vec<Saved>, ClientError> {
@@ -98,8 +109,13 @@ impl Engine {
                 let details: ThreadDetails =
                     self.client.get(&routes::thread(&thread.id))?.parse()?;
                 if details.archived_at.is_none() {
+                    let in_no_project = Path::new(&workspace.path) == self.no_project_folder();
                     saved.push(Saved {
-                        project: workspace.name.clone(),
+                        project: if in_no_project {
+                            String::new()
+                        } else {
+                            workspace.name.clone()
+                        },
                         folder: workspace.path.clone(),
                         details,
                     });
@@ -117,6 +133,9 @@ impl Engine {
         order: Order,
         text: &str,
     ) -> Result<ThreadId, ClientError> {
+        if folder == self.no_project_folder() {
+            let _ = fs::create_dir_all(folder);
+        }
         let workspace = self.workspace(folder)?;
         let thread = self.client.create_thread(&CreateThread {
             workspace_id: workspace.id,
@@ -142,6 +161,35 @@ impl Engine {
             .map(drop)
     }
 
+    pub(crate) fn usage(&self) -> Result<UsageReport, ClientError> {
+        self.client.get(routes::USAGE)?.parse()
+    }
+
+    pub(crate) fn no_project_folder(&self) -> PathBuf {
+        self.home.join(NO_PROJECT_FOLDER)
+    }
+
+    pub(crate) fn send_with(
+        &self,
+        thread: &ThreadId,
+        settings: &ThreadSettings,
+        text: &str,
+    ) -> Result<(), ClientError> {
+        let details: ThreadDetails = self.client.get(&routes::thread(thread))?.parse()?;
+        if details.settings != *settings {
+            self.client
+                .put(&routes::thread_settings(thread), settings)?
+                .parse::<serde_json::Value>()?;
+        }
+        self.send(thread, text)?;
+        if details.paused.is_some() {
+            self.client
+                .post(&routes::thread_resume(thread), &serde_json::json!({}))?
+                .parse::<serde_json::Value>()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn stop(&self, thread: &ThreadId) -> Result<(), ClientError> {
         self.client
             .post(&routes::thread_stop(thread), &serde_json::json!({}))
@@ -163,6 +211,24 @@ impl Engine {
         self.client
             .post(&routes::approval(approval), &DecideApproval { decision })
             .map(drop)
+    }
+
+    pub(crate) fn open_usage_watch(&self) -> Option<EventSocket> {
+        let mut socket = self.client.connect_events(&[]).ok()?;
+        let watch = serde_json::to_string(&ClientMessage::WatchUsage).ok()?;
+        socket.send_text(watch).ok()?;
+        Some(socket)
+    }
+
+    pub(crate) fn next_usage(socket: &mut EventSocket) -> UsageStep {
+        match socket.next_incoming(QUIET) {
+            Ok(Some(Incoming::Text(text))) => match serde_json::from_str(&text) {
+                Ok(ServerMessage::Usage { report }) => UsageStep::Report(report),
+                _ => UsageStep::Quiet,
+            },
+            Ok(None) => UsageStep::Quiet,
+            Ok(Some(Incoming::Closed(_))) | Err(_) => UsageStep::Closed,
+        }
     }
 
     pub(crate) fn follow(&self, thread: ThreadId) -> async_channel::Receiver<Followed> {
@@ -204,7 +270,7 @@ pub(crate) fn order(thread: &Thread) -> Option<Order> {
     let provider = match thread.model.subscription {
         Provider::Claude => EngineProvider::Claude,
         Provider::OpenAi => EngineProvider::Codex,
-        Provider::Grok | Provider::Cursor => return None,
+        Provider::GrokBuild => return None,
     };
     let permission = match thread.access {
         Access::Ask => Permission::AskMe,
@@ -218,6 +284,14 @@ pub(crate) fn order(thread: &Thread) -> Option<Order> {
             model,
             permission,
             plan_mode: thread.plan,
+            effort: Some(match thread.effort {
+                Effort::Low => EngineEffort::Low,
+                Effort::Medium => EngineEffort::Medium,
+                Effort::High => EngineEffort::High,
+                Effort::ExtraHigh => EngineEffort::Xhigh,
+                Effort::Ultra => EngineEffort::Ultra,
+                Effort::Max | Effort::Ultrathink | Effort::Ultracode => EngineEffort::Max,
+            }),
             ..ThreadSettings::default()
         },
         place: if thread.worktree {
@@ -260,6 +334,14 @@ pub(crate) fn saved_thread(id: threads::ThreadId, saved: Saved) -> Thread {
         Permission::FullAccess => Access::Full,
     };
     thread.plan = details.settings.plan_mode;
+    thread.effort = match details.settings.effort {
+        Some(EngineEffort::Low) => Effort::Low,
+        Some(EngineEffort::Medium) => Effort::Medium,
+        Some(EngineEffort::High) | None => Effort::High,
+        Some(EngineEffort::Xhigh) => Effort::ExtraHigh,
+        Some(EngineEffort::Max) => Effort::Max,
+        Some(EngineEffort::Ultra) => Effort::Ultra,
+    };
     thread.project = project.into();
     thread.worktree = matches!(details.place, Place::Worktree(_));
     thread.when = "earlier";
@@ -405,6 +487,52 @@ mod tests {
         engine.archive(&id).expect("the thread is archived");
         let left = engine.saved_threads().expect("the threads load");
         assert!(left.iter().all(|saved| saved.details.thread.id != id));
+    }
+
+    #[test]
+    #[ignore = "drives a real CLI through a running engine"]
+    fn a_thread_with_no_project_runs_in_its_own_folder_and_reopens_outside_any_project() {
+        use crate::{agent::Turn, threads::Entry};
+        let engine = Engine::local_or_launched().expect("the engine runs");
+        let wanted = env::var("KRATOS_LIVE_MODEL").expect("a model name such as Haiku 5.5");
+        let chosen = [Provider::Claude, Provider::OpenAi]
+            .iter()
+            .flat_map(|provider| provider.models().iter().copied())
+            .find(|model| model.name == wanted)
+            .expect("a Claude or OpenAI model");
+        let mut thread = Thread::new(0, "No project check".into(), chosen);
+        let ask = "Reply with only the word ready.";
+        thread.entries.push(Entry::You {
+            text: ask.into(),
+            files: Vec::new(),
+        });
+        thread.entries.push(Entry::Agent(Turn::live()));
+        thread.sent_to_engine();
+        let folder = engine.no_project_folder();
+        let id = engine
+            .start(
+                &folder,
+                "No project check",
+                order(&thread).expect("runs"),
+                ask,
+            )
+            .expect("the thread starts");
+        let followed = engine.follow(id.clone());
+        settle(&mut thread, &followed, |thread| !thread.is_busy());
+        assert!(
+            said(&mut thread).to_lowercase().contains("ready"),
+            "{}",
+            said(&mut thread)
+        );
+        let saved = engine
+            .saved_threads()
+            .expect("the threads load")
+            .into_iter()
+            .find(|saved| saved.details.thread.id == id)
+            .expect("the new thread is saved");
+        assert_eq!(Path::new(&saved.folder), folder);
+        assert_eq!(saved_thread(1, saved).project, "");
+        engine.archive(&id).expect("the thread is archived");
     }
 
     fn said_first(thread: &Thread) -> String {

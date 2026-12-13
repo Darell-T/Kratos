@@ -12,13 +12,14 @@ use gpui_base::{Textarea, input::TextareaState};
 use crate::{
     agent::Answer,
     assets::Icon,
+    environment,
     frost::drop_shadow,
     keys, menu,
     motion::{self, Glide},
     team::face,
     theme,
     threads::{Place, ThreadId},
-    ui::icon_button,
+    ui::{file_name, icon_button},
     working::grid,
 };
 
@@ -37,6 +38,7 @@ pub(crate) struct ThreadRow {
     pub(crate) question: Option<SharedString>,
     pub(crate) pinned: bool,
     pub(crate) active: bool,
+    pub(crate) folder: PathBuf,
     pub(crate) facts: Facts,
 }
 
@@ -86,7 +88,7 @@ impl Render for Peek {
                     .child(self.title.clone()),
             )
             .child(fact(Icon::FOLDER, facts.project))
-            .child(fact(Icon::MONITOR, "This machine".into()))
+            .child(fact(Icon::MONITOR, environment::machine_name()))
             .child(fact(Icon::BRANCH, facts.worktree.into()))
             .child(fact(facts.mark, facts.model))
     }
@@ -111,7 +113,7 @@ impl TeamCard {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum SidebarAction {
     Search,
     Team(Option<usize>),
@@ -124,14 +126,26 @@ pub(crate) enum SidebarAction {
     Delete(ThreadId),
     Answer(ThreadId, Answer),
     ToggleSection(Section),
-    NewThreadInProject,
+    NewThreadInProject(PathBuf),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Section {
     Teams,
     Pinned,
     Threads,
+    Project(PathBuf),
+}
+
+impl Section {
+    fn key(&self) -> SharedString {
+        match self {
+            Self::Teams => "section-teams".into(),
+            Self::Pinned => "section-pinned".into(),
+            Self::Threads => "section-threads".into(),
+            Self::Project(path) => format!("section-project-{}", path.display()).into(),
+        }
+    }
 }
 
 pub(crate) type OnSidebarAction = Rc<dyn Fn(SidebarAction, &mut Window, &mut App)>;
@@ -140,7 +154,7 @@ pub(crate) struct SidebarProps<'a> {
     pub(crate) rows: Vec<ThreadRow>,
     pub(crate) open_menu: Option<ThreadId>,
     pub(crate) renaming: Option<(ThreadId, &'a Entity<TextareaState>)>,
-    pub(crate) project: SharedString,
+    pub(crate) project_folder: PathBuf,
     pub(crate) scroll: &'a Glide,
     pub(crate) engine: EngineLink,
     pub(crate) folded: &'a [Section],
@@ -178,31 +192,37 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
             .cursor_pointer()
             .hover(|style| style.bg(theme::hover()))
             .active(|style| style.bg(theme::ink(0.08)))
-            .on_click(move |_, window, cx| on_action(action, window, cx))
+            .on_click(move |_, window, cx| on_action(action.clone(), window, cx))
     };
-    let section = |section: Section, icon: Option<Icon>, title: SharedString, rows: Vec<_>| {
+    let section = |section: Section,
+                   icon: Option<Icon>,
+                   title: SharedString,
+                   add_folder: Option<PathBuf>,
+                   rows: Vec<&ThreadRow>,
+                   show_empty: bool| {
         let folded = props.folded.contains(&section);
-        let empty = props.rows.is_empty();
         let heading = section_heading(section, icon, title, folded, on_action);
-        div()
-            .child(if section == Section::Threads {
-                heading.pr(px(2.)).child(new_thread_button(on_action))
-            } else {
-                heading
+        let heading = match add_folder {
+            Some(folder) => heading
+                .pr(px(2.))
+                .child(new_thread_button(folder, on_action)),
+            None => heading,
+        };
+        div().child(heading).when(!folded, |list| {
+            list.children(render_rows(rows)).when(show_empty, |list| {
+                list.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .text_size(px(12.5))
+                        .text_color(theme::text_faint())
+                        .child("No threads yet"),
+                )
             })
-            .when(!folded, |list| {
-                list.children(render_rows(rows)).when(empty, |list| {
-                    list.child(
-                        div()
-                            .px(px(8.))
-                            .py(px(6.))
-                            .text_size(px(12.5))
-                            .text_color(theme::text_faint())
-                            .child("No threads yet"),
-                    )
-                })
-            })
+        })
     };
+    let (project_groups, loose_rows) = group_by_project(&unpinned, &props.project_folder);
+    let show_loose = !loose_rows.is_empty() || project_groups.is_empty();
     let panel = div()
         .flex_1()
         .min_w_0()
@@ -266,15 +286,32 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
                                         Section::Pinned,
                                         None,
                                         "Pinned".into(),
+                                        None,
                                         pinned,
+                                        false,
                                     ))
                                 })
-                                .child(section(
-                                    Section::Threads,
-                                    Some(Icon::FOLDER),
-                                    props.project.clone(),
-                                    unpinned,
-                                )),
+                                .children(project_groups.into_iter().map(|(folder, rows)| {
+                                    let empty = rows.is_empty() && props.rows.is_empty();
+                                    section(
+                                        Section::Project(folder.clone()),
+                                        Some(Icon::FOLDER),
+                                        file_name(&folder),
+                                        Some(folder),
+                                        rows,
+                                        empty,
+                                    )
+                                }))
+                                .when(show_loose, |threads| {
+                                    threads.child(section(
+                                        Section::Threads,
+                                        None,
+                                        "Threads".into(),
+                                        Some(PathBuf::new()),
+                                        loose_rows,
+                                        props.rows.is_empty(),
+                                    ))
+                                }),
                         ),
                     )
                     .child(machine_footer(props.engine, on_action.clone())),
@@ -282,13 +319,53 @@ pub(crate) fn sidebar(props: &SidebarProps<'_>, on_action: &OnSidebarAction) -> 
         )
 }
 
-fn new_thread_button(on_action: &OnSidebarAction) -> Stateful<Div> {
+fn group_by_project<'a>(
+    rows: &[&'a ThreadRow],
+    active_project: &std::path::Path,
+) -> (Vec<(PathBuf, Vec<&'a ThreadRow>)>, Vec<&'a ThreadRow>) {
+    let mut folders: Vec<PathBuf> = Vec::new();
+    let mut loose = Vec::new();
+    for &row in rows {
+        if row.folder.as_os_str().is_empty() {
+            loose.push(row);
+        } else if !folders.contains(&row.folder) {
+            folders.push(row.folder.clone());
+        }
+    }
+    if !active_project.as_os_str().is_empty() && !folders.iter().any(|each| each == active_project)
+    {
+        folders.insert(0, active_project.to_path_buf());
+    }
+    let groups = folders
+        .into_iter()
+        .map(|folder| {
+            let group_rows = rows
+                .iter()
+                .copied()
+                .filter(|row| row.folder == folder)
+                .collect();
+            (folder, group_rows)
+        })
+        .collect();
+    (groups, loose)
+}
+
+fn new_thread_button(folder: PathBuf, on_action: &OnSidebarAction) -> Stateful<Div> {
     let on_action = on_action.clone();
-    icon_button("new-thread-in-project", 22., 6.)
+    let id: SharedString = if folder.as_os_str().is_empty() {
+        "new-thread-in-project".into()
+    } else {
+        format!("new-thread-{}", folder.display()).into()
+    };
+    icon_button(id, 22., 6.)
         .debug_selector(|| "new-thread-in-project".to_owned())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            on_action(SidebarAction::NewThreadInProject, window, cx);
+            on_action(
+                SidebarAction::NewThreadInProject(folder.clone()),
+                window,
+                cx,
+            );
         })
         .child(Icon::PLUS.render(13., theme::text_faint()))
 }
@@ -478,8 +555,9 @@ fn section_heading(
 ) -> Stateful<Div> {
     let on_action = on_action.clone();
     let to = if folded { 0.75 } else { 1. };
+    let key = section.key();
     div()
-        .id(("section", section as usize))
+        .id(key.clone())
         .group("section-heading")
         .flex()
         .items_center()
@@ -494,7 +572,9 @@ fn section_heading(
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme::text_muted())
         .hover(|style| style.text_color(theme::text_soft()).bg(theme::ink(0.03)))
-        .on_click(move |_, window, cx| on_action(SidebarAction::ToggleSection(section), window, cx))
+        .on_click(move |_, window, cx| {
+            on_action(SidebarAction::ToggleSection(section.clone()), window, cx)
+        })
         .children(icon.map(|icon| icon.render(14., theme::text_faint())))
         .child(div().flex_1().min_w_0().truncate().child(title))
         .child(
@@ -508,7 +588,7 @@ fn section_heading(
                     Icon::CHEVRON_DOWN
                         .render(11., theme::text_faint())
                         .with_animation(
-                            SharedString::from(format!("section-{section:?}-{folded}")),
+                            SharedString::from(format!("{key}-{folded}")),
                             motion::appear(motion::QUICK_DURATION),
                             move |chevron, turned| {
                                 chevron.with_transformation(Transformation::rotate(percentage(
@@ -768,7 +848,7 @@ fn thread_menu(thread: &ThreadRow, on_action: &OnSidebarAction) -> impl IntoElem
             let on_action = on_action.clone();
             menu::item(label)
                 .when_some(danger, Styled::text_color)
-                .on_click(move |_, window, cx| on_action(action, window, cx))
+                .on_click(move |_, window, cx| on_action(action.clone(), window, cx))
                 .child(icon.render(14., danger.unwrap_or(theme::text_muted())))
                 .child(label)
                 .into_any_element()
@@ -870,9 +950,10 @@ mod tests {
                 question: question.map(SharedString::from),
                 pinned: false,
                 active: false,
+                folder: PathBuf::from("kratos"),
                 facts: Facts {
                     project: "kratos".into(),
-                    worktree: "This checkout",
+                    worktree: "Local checkout",
                     model: "Opus 5.5 · High".into(),
                     mark: Icon::CLAUDE,
                 },
@@ -881,7 +962,7 @@ mod tests {
             let new_threads = self.new_threads.clone();
             let on_action: OnSidebarAction = Rc::new(move |action, _, _| match action {
                 SidebarAction::Answer(id, answer) => answered.borrow_mut().push((id, answer)),
-                SidebarAction::NewThreadInProject => new_threads.set(new_threads.get() + 1),
+                SidebarAction::NewThreadInProject(_) => new_threads.set(new_threads.get() + 1),
                 _ => {}
             });
             sidebar(
@@ -889,7 +970,7 @@ mod tests {
                     rows: vec![row(1, Some("git push origin main")), row(2, None)],
                     open_menu: None,
                     renaming: None,
-                    project: "kratos".into(),
+                    project_folder: PathBuf::from("kratos"),
                     scroll: &self.scroll,
                     engine: EngineLink::On,
                     folded: &[],
@@ -906,6 +987,47 @@ mod tests {
                 &on_action,
             )
         }
+    }
+
+    #[test]
+    fn group_by_project_omits_projects_until_chosen_and_groups_threads_by_folder() {
+        let make = |id: ThreadId, folder: &str| ThreadRow {
+            id,
+            title: "t".into(),
+            working: false,
+            agent_color: theme::text(),
+            question: None,
+            pinned: false,
+            active: false,
+            folder: PathBuf::from(folder),
+            facts: Facts {
+                project: folder.into(),
+                worktree: "Local checkout",
+                model: "Opus 5.5 · High".into(),
+                mark: Icon::CLAUDE,
+            },
+        };
+        let (groups, loose) = group_by_project(&[], std::path::Path::new(""));
+        assert!(groups.is_empty());
+        assert!(loose.is_empty());
+
+        let a = make(1, "/work/kratos");
+        let b = make(2, "");
+        let c = make(3, "/work/other");
+        let rows = [&a, &b, &c];
+        let (groups, loose) = group_by_project(&rows, std::path::Path::new(""));
+        let names: Vec<_> = groups
+            .iter()
+            .map(|(path, items)| (path.clone(), items.iter().map(|r| r.id).collect::<Vec<_>>()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                (PathBuf::from("/work/kratos"), vec![1]),
+                (PathBuf::from("/work/other"), vec![3]),
+            ]
+        );
+        assert_eq!(loose.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2]);
     }
 
     #[test]

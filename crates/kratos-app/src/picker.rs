@@ -214,6 +214,7 @@ impl ModelPicker {
         match choice {
             Choice::Model(model) => {
                 self.current.0 = model;
+                self.current.1 = self.current.1.within(model);
                 self.close(cx);
             }
             Choice::Effort(effort) => self.current.1 = effort,
@@ -319,11 +320,13 @@ impl ModelPicker {
         let searching = !self.query(cx).is_empty();
         let active_provider = match self.tab {
             ModelTab::Subscription(provider) if !searching => provider,
-            _ => self.current.0.subscription,
+            _ => self
+                .visible_models(cx)
+                .get(self.highlighted)
+                .map(|model| model.subscription)
+                .unwrap_or(self.current.0.subscription),
         };
-        let headline = (!searching)
-            .then(|| usage::subscription(active_provider).and_then(usage::headline))
-            .flatten();
+        let headline = usage::subscription(active_provider, cx).and_then(usage::headline);
         let contents = div()
             .m(px(-4.))
             .flex()
@@ -567,8 +570,9 @@ impl ModelPicker {
     }
 
     fn effort_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let model = self.current.0;
         let levels = self.effort_levels();
-        let effort = self.current.1.within(self.current.0);
+        let effort = self.current.1.within(model);
         if self.thumb.held().is_none() {
             self.thumb.glide_to(effort);
         }
@@ -610,7 +614,6 @@ impl ModelPicker {
             },
         )
         .size_full();
-        let model = self.current.0;
         div()
             .px(px(14.))
             .pt(px(12.))
@@ -713,9 +716,7 @@ fn key_hints() -> impl IntoElement {
 }
 
 fn rail_providers() -> impl Iterator<Item = Provider> {
-    Provider::ALL
-        .into_iter()
-        .filter(|provider| usage::subscription(*provider).is_some())
+    Provider::ALL.into_iter()
 }
 
 fn rail_slot(tab: ModelTab) -> Option<usize> {
@@ -810,14 +811,12 @@ mod tests {
                 .map(|model| (model.subscription, model.name))
                 .collect()
         };
+        assert_eq!(find("opus"), [(Provider::Claude, "Opus 5.5")]);
+        assert_eq!(find("Claude HAIKU"), [(Provider::Claude, "Haiku 5.5")]);
         assert_eq!(
-            find("opus"),
-            [
-                (Provider::Claude, "Opus 5.5"),
-                (Provider::Cursor, "Opus 5.5")
-            ]
+            find("build fast"),
+            [(Provider::GrokBuild, "Grok 4.7 Build Fast")]
         );
-        assert_eq!(find("Cursor OPUS"), [(Provider::Cursor, "Opus 5.5")]);
         assert!(find("opus grok").is_empty());
     }
 }

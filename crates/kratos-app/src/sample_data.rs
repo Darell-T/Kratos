@@ -92,7 +92,7 @@ fn worst_threads() -> Vec<Thread> {
             let mut thread = Thread::new(
                 id as u32,
                 title.into(),
-                Provider::ALL[id % 4].default_model(),
+                Provider::ALL[id % Provider::ALL.len()].default_model(),
             );
             thread.entries.push(threads::Entry::You {
                 text: "Go.".into(),
@@ -130,7 +130,7 @@ pub(crate) fn teams() -> Vec<Team> {
         picture: picture.map(PathBuf::from),
         orchestrator: orchestrator.then(|| Provider::Claude.models()[1]),
         builder: Provider::OpenAi.models()[1],
-        reviewer: Provider::Cursor.default_model(),
+        reviewer: Provider::GrokBuild.default_model(),
     };
     vec![
         team("Night shift", None, true),

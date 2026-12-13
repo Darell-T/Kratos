@@ -50,6 +50,7 @@ pub struct Launch {
     pub program: PathBuf,
     pub cwd: PathBuf,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub permission_mode: PermissionMode,
     pub setting_sources: Vec<SettingSource>,
     pub session: SessionStart,
@@ -68,6 +69,7 @@ impl Launch {
             cwd,
             session,
             model: None,
+            effort: None,
             permission_mode: PermissionMode::Default,
             setting_sources: Vec::new(),
             disallowed_tools: Vec::new(),
@@ -112,6 +114,9 @@ pub(crate) fn spawn(launch: &Launch) -> Result<OwnedChild, ConnectError> {
         .stderr(Stdio::piped());
     if let Some(model) = &launch.model {
         command.arg(format!("--model={model}"));
+    }
+    if let Some(effort) = &launch.effort {
+        command.arg(format!("--effort={effort}"));
     }
     if launch.permission_mode == PermissionMode::BypassPermissions {
         command.arg("--allow-dangerously-skip-permissions");

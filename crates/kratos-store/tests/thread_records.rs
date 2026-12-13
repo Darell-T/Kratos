@@ -964,6 +964,7 @@ fn settings_pauses_and_running_turns_survive_reopening() {
             )
             .unwrap(),
         ),
+        effort: Some(kratos_protocol::Effort::Xhigh),
     };
     let reason = PauseReason::TimedOut {
         turn_id: TurnId::new("turn-0".into()),

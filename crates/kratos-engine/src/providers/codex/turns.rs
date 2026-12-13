@@ -759,6 +759,10 @@ fn turn_start_params(
         .model
         .as_ref()
         .map(|model| model.as_str().to_owned());
+    let effort = settings
+        .effort
+        .and_then(|effort| types::ReasoningEffort::try_from(effort.as_str()).ok());
+    params.effort = effort.clone();
     params.approval_policy = Some(policy::APPROVAL_POLICY);
     params.approvals_reviewer = Some(policy::APPROVALS_REVIEWER);
     params.permissions = Some(Profile::for_settings(settings).id().to_owned());
@@ -774,7 +778,7 @@ fn turn_start_params(
         settings: types::Settings {
             developer_instructions: None,
             model: model.to_owned(),
-            reasoning_effort: None,
+            reasoning_effort: effort,
         },
     });
     params

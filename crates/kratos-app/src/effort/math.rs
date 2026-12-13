@@ -23,8 +23,20 @@ static TAPES: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
         .collect()
 });
 
+fn tier(effort: Effort) -> usize {
+    match effort {
+        Effort::Low => 0,
+        Effort::Medium => 1,
+        Effort::High => 2,
+        Effort::ExtraHigh => 3,
+        Effort::Max => 4,
+        Effort::Ultra | Effort::Ultrathink => 5,
+        Effort::Ultracode => 6,
+    }
+}
+
 pub(super) fn etched(effort: Effort, column: usize, row: usize, time: f32) -> bool {
-    let tape = &TAPES[effort as usize];
+    let tape = &TAPES[tier(effort)];
     let at = (column + (time * DRIFT) as usize) % tape.len();
     row < 8 && tape[at] & (1 << row) != 0
 }
@@ -84,7 +96,7 @@ mod tests {
     use super::*;
 
     fn etched_share(effort: Effort) -> f32 {
-        let tape = &TAPES[effort as usize];
+        let tape = &TAPES[tier(effort)];
         tape.iter().filter(|&&column| column != 0).count() as f32 / tape.len() as f32
     }
 

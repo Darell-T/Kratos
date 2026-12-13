@@ -14,6 +14,7 @@ const LONGEST_RESTART_WAIT: Duration = Duration::from_secs(60);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SessionConfig {
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub mode: PermissionMode,
     pub report_format: Option<ReportFormat>,
 }
@@ -25,6 +26,7 @@ impl SessionConfig {
                 .model
                 .as_ref()
                 .map(|model| model.as_str().to_owned()),
+            effort: settings.effort.map(|effort| effort.as_str().to_owned()),
             mode: if settings.plan_mode {
                 PermissionMode::Plan
             } else {

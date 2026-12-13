@@ -248,8 +248,8 @@ impl ClaudeProvider {
         .await
     }
 
-    pub async fn refresh_open_usage(&self) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::RefreshOpenUsage { reply })
+    pub async fn refresh_account_usage(&self) -> Result<(), ProviderError> {
+        self.ask(|reply| actor::Command::RefreshAccountUsage { reply })
             .await
     }
 

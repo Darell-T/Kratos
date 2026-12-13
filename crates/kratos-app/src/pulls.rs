@@ -142,7 +142,7 @@ pub(crate) struct Commit {
 fn agent_of(email: &str) -> Option<Provider> {
     match email.rsplit_once('@')?.1.to_lowercase().as_str() {
         "anthropic.com" => Some(Provider::Claude),
-        "cursor.com" => Some(Provider::Cursor),
+        "cursor.com" => Some(Provider::GrokBuild),
         _ => None,
     }
 }
@@ -779,7 +779,7 @@ mod tests {
             .collect();
         assert_eq!(
             agents,
-            [&[Provider::Claude, Provider::Cursor][..], &[]],
+            [&[Provider::Claude, Provider::GrokBuild][..], &[]],
             "each agent once, by its address; a person is no agent"
         );
         assert_eq!(
@@ -826,7 +826,10 @@ mod tests {
     #[test]
     fn a_commit_email_names_the_agent_only_for_a_known_address() {
         assert_eq!(agent_of("noreply@anthropic.com"), Some(Provider::Claude));
-        assert_eq!(agent_of("cursoragent@Cursor.com"), Some(Provider::Cursor));
+        assert_eq!(
+            agent_of("cursoragent@Cursor.com"),
+            Some(Provider::GrokBuild)
+        );
         assert_eq!(agent_of("someone@example.com"), None);
         assert_eq!(agent_of("no address"), None);
     }

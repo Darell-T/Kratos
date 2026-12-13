@@ -160,13 +160,15 @@ impl Shell {
             SidebarAction::Delete(id) => self.delete_thread(id, window, cx),
             SidebarAction::Answer(id, answer) => self.answer_waiting(id, answer, cx),
             SidebarAction::ToggleSection(section) => self.fold_sidebar_section(section),
-            SidebarAction::NewThreadInProject => self.new_thread_in_project(window, cx),
+            SidebarAction::NewThreadInProject(folder) => {
+                self.new_thread_in_project(folder, window, cx)
+            }
         }
         cx.notify();
     }
 
     fn fold_sidebar_section(&mut self, section: Section) {
-        match self.folded_sections.iter().position(|&s| s == section) {
+        match self.folded_sections.iter().position(|s| *s == section) {
             Some(at) => drop(self.folded_sections.remove(at)),
             None => self.folded_sections.push(section),
         }
@@ -221,10 +223,13 @@ impl Shell {
         cx.notify();
     }
 
-    fn new_thread_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = self.project.clone();
-        self.environment
-            .update(cx, |environment, _| environment.folder = folder);
+    fn new_thread_in_project(
+        &mut self,
+        folder: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_project(folder, cx);
         self.navigate_to(Place::Home, window, cx);
         self.message.update(cx, |state, cx| state.focus(window, cx));
     }
@@ -374,8 +379,13 @@ impl Shell {
                 question: thread.question(),
                 pinned: thread.pinned,
                 active: active_id == Some(thread.id),
+                folder: thread.folder.clone(),
                 facts: Facts {
-                    project: thread.project.clone(),
+                    project: if thread.project.is_empty() {
+                        "No project".into()
+                    } else {
+                        thread.project.clone()
+                    },
                     worktree: Environment::worktree_label(thread.worktree),
                     model: format!("{} · {}", thread.model.name, thread.effort.name()).into(),
                     mark: thread.model.maker.mark(),
@@ -388,7 +398,7 @@ impl Shell {
                 rows,
                 open_menu: self.thread_menu,
                 renaming: self.renaming.as_ref().map(|(id, input)| (*id, input)),
-                project: ui::file_name(&self.project),
+                project_folder: self.project.clone(),
                 scroll: &self.sidebar_scroll,
                 engine: self.engine.link_status(),
                 folded: &self.folded_sections,

@@ -72,7 +72,7 @@ impl Actor {
                 let _ = reply.send(continued);
                 self.dispatch(&thread_id).await;
             }
-            Command::RefreshOpenUsage { reply } => self.refresh_open_usage(reply),
+            Command::RefreshAccountUsage { reply } => self.refresh_account_usage(reply),
             Command::HoldForUpdate { reply } => self.hold_for_update(reply).await,
             Command::EndUpdateHold { reply } => {
                 let ended = self.end_update_hold().await;

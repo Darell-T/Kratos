@@ -484,6 +484,7 @@ fn launch(
         start,
     );
     launch.model = config.model.clone();
+    launch.effort = config.effort.clone();
     launch.permission_mode = config.mode;
     launch.setting_sources = vec![SettingSource::User];
     launch.disallowed_tools = DISALLOWED_TOOLS.map(str::to_owned).to_vec();

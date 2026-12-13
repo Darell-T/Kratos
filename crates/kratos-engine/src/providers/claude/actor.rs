@@ -73,7 +73,7 @@ pub(super) enum Command {
         continuation_id: ContinuationId,
         reply: Reply<Continued>,
     },
-    RefreshOpenUsage {
+    RefreshAccountUsage {
         reply: Reply<()>,
     },
     HoldForUpdate {
@@ -178,6 +178,11 @@ pub(super) enum Done {
         result: Result<UsageRead, RequestError>,
         reply: Option<Reply<()>>,
     },
+    UsageProbed {
+        generation: u64,
+        plan: Option<String>,
+        result: Result<UsageRead, String>,
+    },
 }
 
 pub(super) enum ProviderLifecycle {
@@ -203,6 +208,7 @@ pub(crate) struct Actor {
     pub(super) store: StoreThread,
     pub(super) usage: UsageTracker,
     pub(super) signed_in: Option<String>,
+    pub(super) usage_probe: Vec<Reply<()>>,
     pub(super) limit_stops: mpsc::UnboundedSender<LimitStop>,
     pub(super) threads: HashMap<ThreadId, ThreadState>,
     pub(super) lifecycle: ProviderLifecycle,
@@ -229,6 +235,7 @@ impl Actor {
             store,
             usage,
             signed_in: None,
+            usage_probe: Vec::new(),
             limit_stops,
             threads: HashMap::new(),
             lifecycle: ProviderLifecycle::Running,
@@ -320,6 +327,11 @@ impl Actor {
                 result,
                 reply,
             } => self.on_usage_read(generation, plan, result, reply),
+            Done::UsageProbed {
+                generation,
+                plan,
+                result,
+            } => self.on_usage_probed(generation, plan, result),
         }
     }
 

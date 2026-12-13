@@ -1,25 +1,27 @@
 use gpui::{Rgba, rgb};
 
-use crate::{assets::Icon, theme};
+use crate::{
+    assets::Icon,
+    effort::{CLAUDE_ULTRA, Effort, OPENAI_ULTRA, UP_TO_MAX, UP_TO_XHIGH},
+    theme,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Provider {
     #[default]
     Claude,
     OpenAi,
-    Grok,
-    Cursor,
+    GrokBuild,
 }
 
 impl Provider {
-    pub(crate) const ALL: [Self; 4] = [Self::Claude, Self::OpenAi, Self::Grok, Self::Cursor];
+    pub(crate) const ALL: [Self; 3] = [Self::Claude, Self::OpenAi, Self::GrokBuild];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Claude => "Claude",
             Self::OpenAi => "ChatGPT",
-            Self::Grok => "Grok",
-            Self::Cursor => "Cursor",
+            Self::GrokBuild => "Grok Build",
         }
     }
 
@@ -27,8 +29,7 @@ impl Provider {
         match self {
             Self::Claude => CLAUDE_MODELS,
             Self::OpenAi => OPENAI_MODELS,
-            Self::Grok => GROK_MODELS,
-            Self::Cursor => CURSOR_MODELS,
+            Self::GrokBuild => GROK_BUILD_MODELS,
         }
     }
 
@@ -40,8 +41,7 @@ impl Provider {
         match self {
             Self::Claude => Icon::CLAUDE,
             Self::OpenAi => Icon::OPENAI,
-            Self::Grok => Icon::GROK,
-            Self::Cursor => Icon::CURSOR,
+            Self::GrokBuild => Icon::GROK,
         }
     }
 
@@ -49,15 +49,14 @@ impl Provider {
         match self {
             Self::Claude => 0xD97757,
             Self::OpenAi => 0x19C37D,
-            Self::Grok => 0xA99CF2,
-            Self::Cursor => 0x5FC4D9,
+            Self::GrokBuild => 0xA99CF2,
         }
     }
 
     pub(crate) fn tint(self) -> Rgba {
         match self {
             Self::Claude => theme::claude_brand(),
-            Self::OpenAi | Self::Grok | Self::Cursor => theme::text(),
+            Self::OpenAi | Self::GrokBuild => theme::text(),
         }
     }
 }
@@ -95,6 +94,7 @@ pub(crate) struct Model {
     pub(crate) maker: Provider,
     pub(crate) name: &'static str,
     pub(crate) context: &'static str,
+    pub(crate) efforts: &'static [Effort],
 }
 
 impl Default for Model {
@@ -103,41 +103,41 @@ impl Default for Model {
     }
 }
 
-const fn own(subscription: Provider, name: &'static str, context: &'static str) -> Model {
+const fn own(
+    subscription: Provider,
+    name: &'static str,
+    context: &'static str,
+    efforts: &'static [Effort],
+) -> Model {
     Model {
         subscription,
         maker: subscription,
         name,
         context,
-    }
-}
-
-const fn via_cursor(maker: Provider, name: &'static str, context: &'static str) -> Model {
-    Model {
-        subscription: Provider::Cursor,
-        maker,
-        name,
-        context,
+        efforts,
     }
 }
 
 const CLAUDE_MODELS: &[Model] = &[
-    own(Provider::Claude, "Opus 5.5", "1M"),
-    own(Provider::Claude, "Fable 5.2", "1M"),
-    own(Provider::Claude, "Sonnet 5.5", "1M"),
-    own(Provider::Claude, "Haiku 5.5", "200K"),
+    own(Provider::Claude, "Opus 5.5", "1M", CLAUDE_ULTRA),
+    own(Provider::Claude, "Fable 5.2", "1M", CLAUDE_ULTRA),
+    own(Provider::Claude, "Sonnet 5.5", "1M", CLAUDE_ULTRA),
+    own(Provider::Claude, "Haiku 5.5", "200K", UP_TO_MAX),
 ];
 const OPENAI_MODELS: &[Model] = &[
-    own(Provider::OpenAi, "GPT-6-Luna", "272K"),
-    own(Provider::OpenAi, "GPT-5.6-Luna", "272K"),
+    own(Provider::OpenAi, "GPT-6-Luna", "272K", UP_TO_MAX),
+    own(Provider::OpenAi, "GPT-5.6-Luna", "272K", UP_TO_MAX),
+    own(Provider::OpenAi, "GPT-5.6-Terra", "272K", OPENAI_ULTRA),
 ];
-const GROK_MODELS: &[Model] = &[
-    own(Provider::Grok, "Grok 5", "2M"),
-    own(Provider::Grok, "Grok Code", "256K"),
-];
-const CURSOR_MODELS: &[Model] = &[
-    own(Provider::Cursor, "Composer 2", "200K"),
-    via_cursor(Provider::Claude, "Opus 5.5", "1M"),
-    via_cursor(Provider::Claude, "Sonnet 5.5", "1M"),
-    via_cursor(Provider::OpenAi, "GPT-5.5", "400K"),
+const GROK_BUILD_MODELS: &[Model] = &[
+    own(Provider::GrokBuild, "Grok 4.7", "256K", UP_TO_XHIGH),
+    own(
+        Provider::GrokBuild,
+        "Grok 4.7 Build Fast",
+        "256K",
+        UP_TO_XHIGH,
+    ),
+    own(Provider::GrokBuild, "Grok 4.6", "256K", UP_TO_XHIGH),
+    own(Provider::GrokBuild, "Grok 4.5", "256K", UP_TO_XHIGH),
+    own(Provider::GrokBuild, "DeepSeek V4 Flash", "1M", UP_TO_XHIGH),
 ];

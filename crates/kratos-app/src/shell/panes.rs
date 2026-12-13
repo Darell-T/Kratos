@@ -532,11 +532,23 @@ impl Shell {
         let thread = self.current();
         session::Facts {
             project: thread.map_or_else(
-                || ui::file_name(&environment.folder),
-                |thread| thread.project.clone(),
+                || {
+                    if environment.folder.as_os_str().is_empty() {
+                        "No project".into()
+                    } else {
+                        ui::file_name(&environment.folder)
+                    }
+                },
+                |thread| {
+                    if thread.project.is_empty() {
+                        "No project".into()
+                    } else {
+                        thread.project.clone()
+                    }
+                },
             ),
             worktree: Environment::worktree_label(
-                thread.map_or(environment.worktree, |thread| thread.worktree),
+                thread.map_or(environment.uses_worktree(), |thread| thread.worktree),
             ),
             model: thread.map_or(self.model, |thread| thread.model),
             effort: thread.map_or(self.effort, |thread| thread.effort),

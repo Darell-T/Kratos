@@ -29,7 +29,7 @@ impl AgentCli {
         match self {
             Self::ClaudeCode => Provider::Claude,
             Self::Codex => Provider::OpenAi,
-            Self::Grok => Provider::Grok,
+            Self::Grok => Provider::GrokBuild,
         }
     }
 

@@ -1,4 +1,8 @@
-use std::{env, fs, path::Path, process};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process,
+};
 
 use crate::{
     cli::{CommandError, run},
@@ -311,6 +315,70 @@ pub(crate) fn push(folder: &Path, branch: &Branch) -> Result<(), CommandError> {
     .map(drop)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorktreeEntry {
+    pub(crate) path: PathBuf,
+    pub(crate) label: String,
+    pub(crate) is_main: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RepoState {
+    #[default]
+    NoRepo,
+    Git {
+        branch: String,
+        worktrees: Vec<WorktreeEntry>,
+    },
+}
+
+pub(crate) fn worktrees(folder: &Path) -> RepoState {
+    if folder.as_os_str().is_empty() {
+        return RepoState::NoRepo;
+    }
+    match git(folder, &["worktree", "list", "--porcelain"]) {
+        Ok(output) => parse_worktrees(&output),
+        Err(_) => RepoState::NoRepo,
+    }
+}
+
+fn parse_worktrees(porcelain: &str) -> RepoState {
+    let mut entries = Vec::new();
+    let mut path: Option<PathBuf> = None;
+    let mut branch: Option<String> = None;
+    for line in porcelain.lines().chain(std::iter::once("")) {
+        let line = line.trim();
+        if line.is_empty() {
+            if let Some(worktree_path) = path.take() {
+                let is_main = entries.is_empty();
+                let label = branch.take().unwrap_or_else(|| {
+                    worktree_path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "HEAD".to_owned())
+                });
+                entries.push(WorktreeEntry {
+                    path: worktree_path,
+                    label,
+                    is_main,
+                });
+            }
+            branch = None;
+        } else if let Some(rest) = line.strip_prefix("worktree ") {
+            path = Some(PathBuf::from(rest));
+        } else if let Some(rest) = line.strip_prefix("branch ") {
+            branch = Some(rest.strip_prefix("refs/heads/").unwrap_or(rest).to_owned());
+        }
+    }
+    let Some(main) = entries.first() else {
+        return RepoState::NoRepo;
+    };
+    RepoState::Git {
+        branch: main.label.clone(),
+        worktrees: entries,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,6 +444,49 @@ mod tests {
         let (branch, _) = parse_status("# branch.oid abc\0# branch.head (detached)\0");
         assert_eq!(branch.head, Head::Detached);
         assert_eq!(branch.upstream, None);
+    }
+
+    #[test]
+    fn parse_worktrees_lists_main_branch_and_linked_worktrees() {
+        let porcelain = [
+            "worktree /repo/dev-tool",
+            "HEAD 1111111",
+            "branch refs/heads/main",
+            "",
+            "worktree /repo/.worktrees/feature-a",
+            "HEAD 2222222",
+            "branch refs/heads/feature-a",
+            "",
+            "worktree /repo/.worktrees/detached-wt",
+            "HEAD 3333333",
+            "detached",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(
+            parse_worktrees(&porcelain),
+            RepoState::Git {
+                branch: "main".to_owned(),
+                worktrees: vec![
+                    WorktreeEntry {
+                        path: PathBuf::from("/repo/dev-tool"),
+                        label: "main".to_owned(),
+                        is_main: true,
+                    },
+                    WorktreeEntry {
+                        path: PathBuf::from("/repo/.worktrees/feature-a"),
+                        label: "feature-a".to_owned(),
+                        is_main: false,
+                    },
+                    WorktreeEntry {
+                        path: PathBuf::from("/repo/.worktrees/detached-wt"),
+                        label: "detached-wt".to_owned(),
+                        is_main: false,
+                    },
+                ],
+            }
+        );
+        assert_eq!(parse_worktrees(""), RepoState::NoRepo);
     }
 
     #[test]

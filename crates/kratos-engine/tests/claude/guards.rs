@@ -5,6 +5,20 @@ use crate::harness::{A, B, C, D, E, Harness, Launch, Options};
 use crate::requests::{approval, response, send};
 
 #[tokio::test]
+async fn the_thread_s_effort_launches_claude_with_the_effort_flag() {
+    let harness = Harness::start(Options {
+        settings: ThreadSettings {
+            effort: Some(kratos_protocol::Effort::Max),
+            ..ThreadSettings::default()
+        },
+        ..Options::default()
+    })
+    .await;
+    let first = harness.begin(A, 1).await;
+    assert_eq!(first.value("--effort"), Some("max"));
+}
+
+#[tokio::test]
 async fn launches_in_native_plan_mode_denies_exit_plan_mode_asks_before_tools_and_keeps_the_setting_across_changes_and_restarts()
  {
     let mut harness = Harness::start(Options {
