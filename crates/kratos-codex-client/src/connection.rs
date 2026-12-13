@@ -8,21 +8,18 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use kratos_process::OwnedChild;
-use kratos_process::output::{self, Line};
+use kratos_process::output::Line;
+use kratos_process::{OwnedChild, StdoutReader, Transport, TransportLease, WriteQueue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::BufReader;
-use tokio::process::{ChildStdin, ChildStdout, Command};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::process::Command;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::locate::INSTALL_COMMAND;
 use crate::protocol::{Method, Notification, ServerRequest, ServerResponse, Unhandled, methods};
 use crate::{INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND, types};
 
 const INCOMING_CAPACITY: usize = 256;
-const STDERR_BYTES_KEPT: usize = 16 * 1024;
-const STDERR_LINES_KEPT: usize = 20;
 
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -38,7 +35,7 @@ pub struct Launch {
 }
 
 const HISTORY_REPLY_CODEX_SENT_FOR_A_13_MB_SESSION: usize = 3_195_219;
-pub const MAX_LINE_BYTES: usize = 256 * 1024 * 1024;
+pub use kratos_process::MAX_LINE_BYTES;
 const _: () = assert!(MAX_LINE_BYTES > HISTORY_REPLY_CODEX_SENT_FOR_A_13_MB_SESSION);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -160,17 +157,17 @@ fn error_reply(id: &RequestId, code: i64, message: &str) -> Value {
 #[derive(Clone, Debug)]
 pub struct Codex {
     shared: Arc<Shared>,
-    close: Arc<Mutex<Option<oneshot::Sender<Duration>>>>,
+    _lease: Arc<TransportLease>,
 }
 
 #[derive(Debug)]
 struct Shared {
-    writer: mpsc::UnboundedSender<Write>,
+    writer: mpsc::UnboundedSender<String>,
     next_id: AtomicI64,
     state: Mutex<State>,
     request_timeout: Duration,
     close_timeout: Duration,
-    tree_ended: watch::Receiver<bool>,
+    transport: Transport,
 }
 
 #[derive(Debug, Default)]
@@ -180,12 +177,6 @@ struct State {
     ended: Option<Exit>,
 }
 
-#[derive(Debug)]
-enum Write {
-    Line(String),
-    Close,
-}
-
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -193,7 +184,19 @@ impl Shared {
 
     fn write(&self, message: &Value) -> bool {
         let line = serde_json::to_string(message).expect("a JSON value serializes");
-        self.writer.send(Write::Line(line)).is_ok()
+        self.writer.send(line).is_ok()
+    }
+
+    fn finish(&self, exit: Exit) {
+        let pending = {
+            let mut state = self.state();
+            state.ended = Some(exit.clone());
+            state.awaiting_answer.clear();
+            std::mem::take(&mut state.awaiting_reply)
+        };
+        for settle in pending.into_values() {
+            let _ = settle.send(Err(RequestError::Exited(exit.clone())));
+        }
     }
 }
 
@@ -238,57 +241,46 @@ pub async fn connect(
     launch: Launch,
     capabilities: types::InitializeCapabilities,
 ) -> Result<(Codex, mpsc::Receiver<Incoming>), ConnectError> {
-    let mut child = spawn(&launch)?;
-    let stdin = child.take_stdin().expect("stdin is piped");
-    let stdout = child.take_stdout().expect("stdout is piped");
-    let stderr = child.take_stderr().expect("stderr is piped");
-
+    let child = spawn(&launch)?;
     let (writer, writes) = mpsc::unbounded_channel();
-    let (tree_ended_sender, tree_ended) = watch::channel(false);
-    let (close_sender, close_requested) = oneshot::channel();
     let (incoming_sender, incoming) = mpsc::channel(INCOMING_CAPACITY);
+    let (transport, starter) = Transport::prepare();
     let shared = Arc::new(Shared {
         writer,
         next_id: AtomicI64::new(1),
         state: Mutex::new(State::default()),
         request_timeout: launch.request_timeout,
         close_timeout: launch.close_timeout,
-        tree_ended,
+        transport: transport.clone(),
     });
-    tokio::spawn(write_lines(stdin, writes));
-    let stderr = tokio::spawn(output::read_tail_lines(
-        stderr,
-        STDERR_BYTES_KEPT,
-        STDERR_LINES_KEPT,
-    ));
-    let (exited_sender, exited) = oneshot::channel();
-    let (unreadable_sender, unreadable) = oneshot::channel();
-    tokio::spawn(keep(
-        child,
-        Ending {
-            close_requested,
-            unreadable,
-        },
-        tree_ended_sender,
-        exited_sender,
-    ));
+    let on_exit = shared.clone();
+    let stdout = starter
+        .start(
+            child,
+            WriteQueue::Unbounded(writes),
+            launch.max_line_bytes,
+            move |exit| {
+                on_exit.finish(Exit {
+                    code: exit.code,
+                    stderr: exit.stderr,
+                });
+            },
+        )
+        .map_err(|source| ConnectError::Spawn {
+            program: launch.program.clone(),
+            source,
+        })?;
     tokio::spawn(read(
         Reader {
             shared: shared.clone(),
             incoming: incoming_sender,
-            stderr,
         },
         stdout,
-        Keeper {
-            unreadable: unreadable_sender,
-            exited,
-        },
-        launch.max_line_bytes,
     ));
 
     let codex = Codex {
         shared,
-        close: Arc::new(Mutex::new(Some(close_sender))),
+        _lease: Arc::new(TransportLease(transport)),
     };
     let params = types::InitializeParams {
         capabilities: Some(capabilities),
@@ -401,82 +393,35 @@ impl Codex {
     }
 
     async fn close_within(&self, timeout: Duration) {
-        let close = self
-            .close
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(close) = close {
-            let _ = self.shared.writer.send(Write::Close);
-            let _ = close.send(timeout);
-        }
-        let mut tree_ended = self.shared.tree_ended.clone();
-        let _ = tree_ended.wait_for(|ended| *ended).await;
+        self.shared.transport.shutdown(timeout);
+        let _ = self.shared.transport.wait_exit().await;
     }
-}
-
-async fn write_lines(mut stdin: ChildStdin, mut writes: mpsc::UnboundedReceiver<Write>) {
-    while let Some(write) = writes.recv().await {
-        let Write::Line(line) = write else { return };
-        if output::write_line(&mut stdin, &line).await.is_err() {
-            return;
-        }
-    }
-}
-
-struct Ending {
-    close_requested: oneshot::Receiver<Duration>,
-    unreadable: oneshot::Receiver<()>,
-}
-
-async fn keep(
-    mut child: OwnedChild,
-    ending: Ending,
-    tree_ended: watch::Sender<bool>,
-    exited: oneshot::Sender<Option<i32>>,
-) {
-    let Ending {
-        close_requested,
-        unreadable,
-    } = ending;
-    let status = kratos_process::wait_with_shutdown(&mut child, async {
-        tokio::select! {
-            _ = unreadable => Duration::ZERO,
-            requested = close_requested => requested.unwrap_or(Duration::ZERO),
-        }
-    })
-    .await;
-    tree_ended.send_replace(true);
-    let _ = exited.send(status.ok().and_then(|status| status.code()));
 }
 
 struct Reader {
     shared: Arc<Shared>,
     incoming: mpsc::Sender<Incoming>,
-    stderr: tokio::task::JoinHandle<Vec<String>>,
 }
 
-struct Keeper {
-    unreadable: oneshot::Sender<()>,
-    exited: oneshot::Receiver<Option<i32>>,
-}
-
-async fn read(reader: Reader, stdout: ChildStdout, keeper: Keeper, max_line_bytes: usize) {
-    let mut stdout = BufReader::new(stdout);
+async fn read(reader: Reader, mut stdout: StdoutReader) {
     loop {
-        match Next::of(output::read_line(&mut stdout, max_line_bytes).await) {
+        match Next::of(stdout.next_line().await) {
             Next::Message(message) => reader.dispatch(message).await,
             Next::NotJson => {}
             Next::Unreadable(why) => {
                 eprintln!("codex: {why}");
-                let _ = keeper.unreadable.send(());
+                reader.shared.transport.shutdown(Duration::ZERO);
                 break;
             }
             Next::End => break,
         }
     }
-    let code = keeper.exited.await.unwrap_or(None);
-    reader.finish(code).await;
+    let exit = reader.shared.transport.wait_exit().await;
+    let exit = Exit {
+        code: exit.code,
+        stderr: exit.stderr,
+    };
+    let _ = reader.incoming.send(Incoming::Exited(exit)).await;
 }
 
 enum Next {
@@ -589,21 +534,5 @@ impl Reader {
             None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
         };
         let _ = settle.send(outcome);
-    }
-
-    async fn finish(self, code: Option<i32>) {
-        let stderr = self.stderr.await.unwrap_or_default();
-        let exit = Exit { code, stderr };
-        let pending = {
-            let mut state = self.shared.state();
-            state.ended = Some(exit.clone());
-            state.awaiting_answer.clear();
-            std::mem::take(&mut state.awaiting_reply)
-        };
-        for settle in pending.into_values() {
-            let _ = settle.send(Err(RequestError::Exited(exit.clone())));
-        }
-        let _ = self.shared.writer.send(Write::Close);
-        let _ = self.incoming.send(Incoming::Exited(exit)).await;
     }
 }

@@ -5,12 +5,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use kratos_process::OwnedChild;
-use kratos_process::output::{self, Line};
+use kratos_process::output::Line;
+use kratos_process::{StdoutReader, Transport, TransportLease, WriteQueue};
 use serde_json::{Value, json};
-use tokio::io::BufReader;
-use tokio::process::{ChildStdin, ChildStdout};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::launch::spawn;
@@ -19,11 +17,9 @@ use crate::{
 };
 
 const LINE_CLAUDE_SENT_FOR_AN_EDIT_OF_A_3_MB_FILE: usize = 3_082_014;
-pub const MAX_LINE_BYTES: usize = 256 * 1024 * 1024;
+pub use kratos_process::MAX_LINE_BYTES;
 const _: () = assert!(MAX_LINE_BYTES > LINE_CLAUDE_SENT_FOR_AN_EDIT_OF_A_3_MB_FILE);
 const QUEUE_CAPACITY: usize = 256;
-const STDERR_BYTES_KEPT: usize = 16 * 1024;
-const STDERR_LINES_KEPT: usize = 20;
 
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -188,18 +184,7 @@ fn send_control_response(
 #[derive(Clone, Debug)]
 pub struct Claude {
     shared: Arc<Shared>,
-    _lease: Arc<Lease>,
-}
-
-#[derive(Debug)]
-struct Lease {
-    shared: Arc<Shared>,
-}
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        self.shared.shutdown(Duration::ZERO);
-    }
+    _lease: Arc<TransportLease>,
 }
 
 #[derive(Debug)]
@@ -208,11 +193,9 @@ struct Shared {
     next_id: AtomicU64,
     state: Mutex<State>,
     control_slots: Arc<Semaphore>,
-    close: watch::Sender<Option<Duration>>,
-    exited: watch::Receiver<Option<Exit>>,
+    transport: Transport,
     control_timeout: Duration,
     close_timeout: Duration,
-    max_line_bytes: usize,
 }
 
 #[derive(Debug)]
@@ -264,17 +247,10 @@ impl Shared {
             Lifecycle::Exited(_) => {}
             starting_or_running => *starting_or_running = Lifecycle::Closing { cause },
         }
-        self.close.send_if_modified(|value| {
-            if value.is_none() {
-                *value = Some(timeout);
-                true
-            } else {
-                false
-            }
-        });
+        self.transport.shutdown(timeout);
     }
 
-    fn finish(&self, code: Option<i32>, stderr: Vec<String>) -> Exit {
+    fn finish(&self, code: Option<i32>, stderr: Vec<String>) {
         self.control_slots.close();
         let (exit, pending) = {
             let mut state = self.state();
@@ -294,7 +270,13 @@ impl Shared {
         for sender in pending.into_values() {
             let _ = sender.send(Err(RequestError::Exited(exit.clone())));
         }
-        exit
+    }
+
+    fn exited(&self) -> Option<Exit> {
+        match &self.state().lifecycle {
+            Lifecycle::Exited(exit) => Some(exit.clone()),
+            _ => None,
+        }
     }
 }
 
@@ -343,15 +325,11 @@ pub async fn connect(
     initialize: Initialize,
     mut on_startup_control: impl FnMut(IncomingControl),
 ) -> Result<(Claude, mpsc::Receiver<Incoming>, Initialized), ConnectError> {
-    let mut child = spawn(&launch)?;
-    let stdin = child.take_stdin().expect("stdin was piped");
-    let stdout = child.take_stdout().expect("stdout was piped");
-    let stderr = child.take_stderr().expect("stderr was piped");
+    let child = spawn(&launch)?;
     let (writer, writes) = mpsc::channel(QUEUE_CAPACITY);
     let (incoming_sender, incoming) = mpsc::channel(QUEUE_CAPACITY);
     let (startup_sender, mut startup) = mpsc::unbounded_channel();
-    let (close, close_requested) = watch::channel(None);
-    let (exit_sender, exited) = watch::channel(None);
+    let (transport, starter) = Transport::prepare();
     let shared = Arc::new(Shared {
         writer,
         next_id: AtomicU64::new(1),
@@ -363,36 +341,28 @@ pub async fn connect(
             awaiting_answer: HashSet::new(),
         }),
         control_slots: Arc::new(Semaphore::new(QUEUE_CAPACITY)),
-        close,
-        exited,
+        transport: transport.clone(),
         control_timeout: launch.control_timeout,
         close_timeout: launch.close_timeout,
-        max_line_bytes: launch.max_line_bytes,
     });
+    let on_exit = shared.clone();
+    let stdout = starter
+        .start(
+            child,
+            WriteQueue::Bounded(writes),
+            launch.max_line_bytes,
+            move |exit| {
+                on_exit.finish(exit.code, exit.stderr);
+            },
+        )
+        .map_err(|source| ConnectError::Spawn {
+            program: launch.program.clone(),
+            source,
+        })?;
     let claude = Claude {
         shared: shared.clone(),
-        _lease: Arc::new(Lease {
-            shared: shared.clone(),
-        }),
+        _lease: Arc::new(TransportLease(transport)),
     };
-    let stderr = tokio::spawn(output::read_tail_lines(
-        stderr,
-        STDERR_BYTES_KEPT,
-        STDERR_LINES_KEPT,
-    ));
-    tokio::spawn(write_lines(
-        shared.clone(),
-        stdin,
-        writes,
-        close_requested.clone(),
-    ));
-    tokio::spawn(keep(
-        shared.clone(),
-        child,
-        stderr,
-        close_requested,
-        exit_sender,
-    ));
     tokio::spawn(read(shared.clone(), stdout, incoming_sender));
     let initialized = {
         let reply = claude.control(Control::Initialize(initialize));
@@ -513,67 +483,13 @@ impl Claude {
 
     pub async fn close(&self) {
         self.shared.shutdown(self.shared.close_timeout);
-        let mut exited = self.shared.exited.clone();
-        let _ = exited.wait_for(Option::is_some).await;
+        let _ = self.shared.transport.wait_exit().await;
     }
 }
 
-async fn write_lines(
-    shared: Arc<Shared>,
-    mut stdin: ChildStdin,
-    mut writes: mpsc::Receiver<String>,
-    mut close: watch::Receiver<Option<Duration>>,
-) {
+async fn read(shared: Arc<Shared>, mut stdout: StdoutReader, incoming: mpsc::Sender<Incoming>) {
     loop {
-        let line = tokio::select! {
-            biased;
-            _ = close.wait_for(Option::is_some) => return,
-            line = writes.recv() => match line { Some(line) => line, None => return },
-        };
-        tokio::select! {
-            biased;
-            _ = close.wait_for(Option::is_some) => return,
-            result = output::write_line(&mut stdin, &line) => {
-                if result.is_err() {
-                    shared.shutdown(Duration::ZERO);
-                    return;
-                }
-            }
-        }
-    }
-}
-
-async fn keep(
-    shared: Arc<Shared>,
-    mut child: OwnedChild,
-    stderr: tokio::task::JoinHandle<Vec<String>>,
-    mut close: watch::Receiver<Option<Duration>>,
-    exited: watch::Sender<Option<Exit>>,
-) {
-    let status = kratos_process::wait_with_shutdown(&mut child, async {
-        let _ = close.wait_for(Option::is_some).await;
-        (*close.borrow()).unwrap_or(Duration::ZERO)
-    })
-    .await;
-    let mut stderr = stderr
-        .await
-        .unwrap_or_else(|error| vec![format!("Claude stderr task failed: {error}")]);
-    let code = match status {
-        Ok(status) => status.code(),
-        Err(error) => {
-            stderr.push(format!("cannot wait for Claude: {error}"));
-            None
-        }
-    };
-    let exit = shared.finish(code, stderr);
-    shared.close.send_replace(Some(Duration::ZERO));
-    exited.send_replace(Some(exit));
-}
-
-async fn read(shared: Arc<Shared>, stdout: ChildStdout, incoming: mpsc::Sender<Incoming>) {
-    let mut reader = BufReader::new(stdout);
-    loop {
-        let event = match output::read_line(&mut reader, shared.max_line_bytes).await {
+        let event = match stdout.next_line().await {
             Ok(Line::Eof) => break,
             Ok(Line::Oversized(bytes)) => Some(Incoming::Oversized { bytes }),
             Ok(Line::Data(line)) => match serde_json::from_slice::<Value>(&line) {
@@ -594,13 +510,8 @@ async fn read(shared: Arc<Shared>, stdout: ChildStdout, incoming: mpsc::Sender<I
         }
     }
     shared.shutdown(shared.close_timeout);
-    let mut exited = shared.exited.clone();
-    let exit = exited
-        .wait_for(Option::is_some)
-        .await
-        .ok()
-        .and_then(|exit| exit.clone());
-    if let Some(exit) = exit {
+    let _ = shared.transport.wait_exit().await;
+    if let Some(exit) = shared.exited() {
         let _ = incoming.send(Incoming::Exited(exit)).await;
     }
 }
