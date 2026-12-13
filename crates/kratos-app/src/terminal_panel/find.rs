@@ -48,8 +48,9 @@ fn link(text: &str, folder: &Path) -> Option<Link> {
         return Some(Link::Web(text.to_owned()));
     }
     let (path, line) = with_line(text);
-    let file = folder.join(path);
-    let inside = file.strip_prefix(folder).ok()?;
+    let root = folder.canonicalize().ok()?;
+    let file = root.join(path).canonicalize().ok()?;
+    let inside = file.strip_prefix(&root).ok()?;
     file.is_file().then(|| Link::File {
         path: inside.to_string_lossy().replace('\\', "/").into(),
         line,
@@ -71,34 +72,50 @@ fn with_line(text: &str) -> (&str, Option<u32>) {
     (path, line)
 }
 
+struct CompiledSearch {
+    regex: RegexSearch,
+    found: Option<Match>,
+}
+
 pub(super) struct Search {
     pub(super) query: String,
-    pub(super) regex: Option<RegexSearch>,
-    pub(super) found: Option<Match>,
+    compiled: Option<CompiledSearch>,
 }
 
 impl Search {
     pub(super) fn new() -> Self {
         Self {
             query: String::new(),
-            regex: None,
-            found: None,
+            compiled: None,
         }
     }
 
+    pub(super) fn has_match(&self) -> bool {
+        self.compiled
+            .as_ref()
+            .is_some_and(|compiled| compiled.found.is_some())
+    }
+
+    pub(super) fn found_match(&self) -> Option<&Match> {
+        self.compiled
+            .as_ref()
+            .and_then(|compiled| compiled.found.as_ref())
+    }
+
     pub(super) fn retype<T>(&mut self, query: String, term: &Term<T>) {
-        self.regex = RegexSearch::new(&literal(&query)).ok();
+        self.compiled = (!query.is_empty())
+            .then(|| RegexSearch::new(&literal(&query)).ok())
+            .flatten()
+            .map(|regex| CompiledSearch { regex, found: None });
         self.query = query;
-        self.found = None;
         self.step(Direction::Left, term);
     }
 
     pub(super) fn step<T>(&mut self, direction: Direction, term: &Term<T>) {
-        let Some(regex) = self.regex.as_mut().filter(|_| !self.query.is_empty()) else {
-            self.found = None;
+        let Some(compiled) = self.compiled.as_mut() else {
             return;
         };
-        let origin = match (&self.found, direction) {
+        let origin = match (&compiled.found, direction) {
             (Some(found), Direction::Left) => found.start().sub(term, Boundary::None, 1),
             (Some(found), Direction::Right) => found.end().add(term, Boundary::None, 1),
             (None, _) => GridPoint::new(term.bottommost_line(), term.last_column()),
@@ -107,11 +124,15 @@ impl Search {
             Direction::Left => Side::Left,
             Direction::Right => Side::Right,
         };
-        self.found = term.search_next(regex, origin, direction, side, None);
+        compiled.found = term.search_next(&mut compiled.regex, origin, direction, side, None);
     }
 
     pub(super) fn in_view<T>(&self, term: &Term<T>) -> Vec<Match> {
-        let Some(mut regex) = self.regex.clone().filter(|_| !self.query.is_empty()) else {
+        let Some(mut regex) = self
+            .compiled
+            .as_ref()
+            .map(|compiled| compiled.regex.clone())
+        else {
             return Vec::new();
         };
         let offset = term.grid().display_offset() as i32;
@@ -190,7 +211,7 @@ impl TerminalPanel {
         let session = session.borrow();
         let mut term = session.term.lock();
         change(search, &term);
-        if let Some(found) = &search.found {
+        if let Some(found) = search.found_match() {
             term.scroll_to_point(*found.start());
         }
         cx.notify();
@@ -202,12 +223,12 @@ impl TerminalPanel {
         };
         let session = session.borrow();
         let term = session.term.lock();
-        let mut found: Vec<Match> = search.found.iter().cloned().collect();
+        let mut found: Vec<Match> = search.found_match().into_iter().cloned().collect();
         found.extend(
             search
                 .in_view(&term)
                 .into_iter()
-                .filter(|seen| Some(seen) != search.found.as_ref()),
+                .filter(|seen| Some(seen) != search.found_match()),
         );
         found
     }
@@ -266,7 +287,7 @@ impl TerminalPanel {
     }
 
     pub(super) fn search_bar(&self, search: &Search, cx: &mut Context<Self>) -> impl IntoElement {
-        let missing = !search.query.is_empty() && search.found.is_none();
+        let missing = !search.query.is_empty() && !search.has_match();
         let query = div().flex_1().min_w_0().truncate();
         let query = if search.query.is_empty() {
             query
@@ -378,6 +399,16 @@ mod tests {
         );
         assert_eq!(link("src/missing.rs", folder), None);
         assert_eq!(link("warning", folder), None);
+    }
+
+    #[test]
+    fn links_cannot_escape_the_project_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(temp.path().join("secret.txt"), "secret").unwrap();
+        assert_eq!(link("../secret.txt", &project), None);
+        assert_eq!(link("../secret.txt:1", &project), None);
     }
 
     #[test]

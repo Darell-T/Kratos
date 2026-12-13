@@ -2,10 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::evidence::{DropReason, EvidenceCheck, Rerun};
+use crate::decisions::DecisionKind;
+use crate::evidence::{CapturedText, DropReason, EvidenceCheck, Rerun};
 use crate::facts::{
     ChangeSize, ContinuationId, Declined, DeliveryId, Depth, FactSeq, MessageId, Outcome,
-    RulesSnapshot, Sha, StepId, TaskPolicy, UnixMillis,
+    PlanFirst, RulesSnapshot, Sha, StepId, TaskPolicy, UnixMillis,
 };
 use crate::members::{Bindings, MemberId, Role};
 use crate::reports::{
@@ -55,18 +56,19 @@ pub struct TaskView {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PlanRecord {
+    pub plan: TaskPlan,
+    pub author: Role,
+    pub revision: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PlanState {
     NoPlan,
-    Drafted {
-        plan: TaskPlan,
-        author: Role,
-        revision: u32,
-    },
+    Drafted(PlanRecord),
     Approved {
-        plan: TaskPlan,
-        author: Role,
-        revision: u32,
+        record: PlanRecord,
         conditions: Option<String>,
     },
 }
@@ -162,11 +164,20 @@ pub enum Trouble {
     RoleChange,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UsageLimitAsk {
     Handoff,
     LongWait { why: Declined },
+}
+
+impl UsageLimitAsk {
+    pub(crate) fn decisions(self) -> &'static [DecisionKind] {
+        match self {
+            UsageLimitAsk::Handoff => &[DecisionKind::ApproveHandoff, DecisionKind::DeclineHandoff],
+            UsageLimitAsk::LongWait { .. } => &[DecisionKind::KeepWaiting],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -338,15 +349,17 @@ impl Note {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitPolicy {
+    EnforceCap,
+    UserAcceptedWait,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "whether the provider got the message and whether the user chose to wait are unrelated"
-)]
 pub struct Stop {
     pub message: MessageId,
     pub delivered: bool,
-    pub user_accepted_wait: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -357,6 +370,7 @@ pub enum Hold {
     },
     ToScheduler {
         stop: Stop,
+        wait_policy: WaitPolicy,
     },
     Scheduled {
         continuation: ContinuationId,
@@ -502,6 +516,15 @@ pub enum ClosedHow {
     RuledNotBug,
 }
 
+impl ClosedHow {
+    pub(crate) fn explanation(self) -> &'static str {
+        match self {
+            ClosedHow::Fixed => "fixed",
+            ClosedHow::RuledNotBug => "ruled not a bug",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ListedWhy {
@@ -509,6 +532,19 @@ pub enum ListedWhy {
     PreExisting,
     Design,
     OutsideDiff,
+}
+
+impl ListedWhy {
+    pub(crate) fn explanation(self) -> &'static str {
+        match self {
+            ListedWhy::Nit => "listed for the user as a nit",
+            ListedWhy::PreExisting => "listed for the user as a pre-existing problem",
+            ListedWhy::Design => "listed for the user as a design opinion",
+            ListedWhy::OutsideDiff => {
+                "listed for the user, because it is outside the lines changed since the last review"
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -519,13 +555,17 @@ pub struct RulingRecord {
     pub by: Answerer,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProbeOrigin {
+    pub finding: FindingId,
+    pub showed: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Probe {
     pub path: String,
-    pub content: Option<String>,
-    pub truncated: bool,
-    pub finding: Option<FindingId>,
-    pub showed: Option<String>,
+    pub content: Option<CapturedText>,
+    pub origin: Option<ProbeOrigin>,
     pub status: ProbeStatus,
 }
 
@@ -570,7 +610,7 @@ pub enum DirectionStatus {
 
 impl TaskView {
     pub(crate) fn plans_first(&self) -> bool {
-        self.bindings.has_planner() || self.policy.plan_first
+        self.bindings.has_planner() || self.policy.plan_first == PlanFirst::On
     }
 
     pub(crate) fn plan_author(&self) -> Role {
@@ -583,7 +623,9 @@ impl TaskView {
 
     pub fn scope(&self) -> Scope {
         let (source, base) = match &self.plan {
-            PlanState::Approved { plan, .. } => (ScopeSource::ApprovedPlan, plan.scope.clone()),
+            PlanState::Approved { record, .. } => {
+                (ScopeSource::ApprovedPlan, record.plan.scope.clone())
+            }
             _ => (ScopeSource::TaskRequest, self.explicit_scope.clone()),
         };
         let widened = if base.is_empty() {
@@ -624,9 +666,8 @@ impl TaskView {
 
     pub fn quote_sources(&self) -> Vec<&str> {
         let plan = match &self.plan {
-            PlanState::Approved {
-                plan, conditions, ..
-            } => plan
+            PlanState::Approved { record, conditions } => record
+                .plan
                 .quotable()
                 .chain(conditions.as_deref())
                 .collect::<Vec<_>>(),
@@ -674,6 +715,25 @@ impl TaskView {
                 on: Pending::PlanChange { request },
                 ..
             }) => Some(request),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn pending_ruling(&self) -> Option<(&[FindingId], &Sha)> {
+        match &self.phase {
+            Phase::Waiting {
+                waiting: Waiting::Ruling { disputed, commit },
+            } => Some((disputed, commit)),
+            Phase::Waiting {
+                waiting:
+                    Waiting::Trouble {
+                        left: Activity::Turn { turn, .. },
+                        ..
+                    },
+            } => match &turn.work {
+                Work::Rule { disputed, commit } => Some((disputed, commit)),
+                _ => None,
+            },
             _ => None,
         }
     }

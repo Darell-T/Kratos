@@ -1,11 +1,9 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use kratos_codex_client::{Codex, Incoming, RequestError, types};
 use kratos_protocol::{
-    AccessLimit, ApprovalDecision, ApprovalId, ApprovalOutcome, CommandResult, ContextLimit,
-    ContinuationId, Message, MessageId, MessageInput, MessageOrigin, MessageStatus, QuestionId,
-    QuestionOutcome, Skill, ThreadId, ThreadSettings,
+    CommandResult, ContextLimit, Message, MessageId, MessageStatus, Skill, ThreadId,
 };
 use kratos_store::{StoreError, ThreadWrite};
 use tokio::sync::{mpsc, oneshot};
@@ -14,86 +12,30 @@ use super::connection::StartError;
 use super::profiles::NpmCache;
 use super::servers::{ServerKey, Servers};
 use super::threads::ThreadState;
-use super::turns::{Delivery, StartRequest, StopWaiters};
-use super::{CodexSettings, Continued, ProviderError, Sent};
+use super::turns::Delivery;
+use super::{CodexSettings, ProviderError};
 use crate::hub::Hub;
+pub(super) use crate::providers::commands::Reply;
+use crate::providers::commands::{CommonCommand, QueueCommand, ThreadCommand};
 use crate::store_thread::StoreThread;
 use crate::usage::UsageTracker;
 
-pub(super) type Reply<T> = oneshot::Sender<Result<T, ProviderError>>;
-
 pub(super) enum Command {
-    Send {
-        thread_id: ThreadId,
-        message_id: MessageId,
-        input: Vec<MessageInput>,
-        origin: MessageOrigin,
-        reply: Reply<Sent>,
-    },
-    Steer {
-        thread_id: ThreadId,
-        message_id: MessageId,
-        reply: Reply<Message>,
-    },
-    Remove {
-        thread_id: ThreadId,
-        message_id: MessageId,
-        reply: Reply<Message>,
-    },
-    Retry {
-        thread_id: ThreadId,
-        message_id: MessageId,
-        reply: Reply<Message>,
-    },
-    Stop {
-        thread_id: ThreadId,
-        reply: Reply<()>,
-    },
-    Resume {
-        thread_id: ThreadId,
-        reply: Reply<()>,
-    },
-    SetSettings {
-        thread_id: ThreadId,
-        settings: ThreadSettings,
-        reply: Reply<()>,
-    },
-    CheckSettings {
-        settings: ThreadSettings,
-        reply: Reply<()>,
-    },
-    Access {
-        thread_id: ThreadId,
-        reply: Reply<AccessLimit>,
-    },
-    RunsBackgroundWork {
-        thread_id: ThreadId,
-        reply: Reply<bool>,
-    },
-    Close {
-        thread_id: ThreadId,
-        reply: Reply<()>,
-    },
-    Decide {
-        approval_id: ApprovalId,
-        decision: ApprovalDecision,
-        reply: Reply<ApprovalOutcome>,
-    },
-    Answer {
-        question_id: QuestionId,
-        answers: BTreeMap<String, Vec<String>>,
-        limit: Option<AccessLimit>,
-        reply: Reply<QuestionOutcome>,
-    },
+    Common(CommonCommand),
     Deferrable(DeferrableCommand),
-    Continue {
-        thread_id: ThreadId,
-        continuation_id: ContinuationId,
-        reply: Reply<Continued>,
-    },
-    Shutdown {
-        reply: oneshot::Sender<()>,
-    },
+    Shutdown { reply: oneshot::Sender<()> },
+}
+
+impl From<QueueCommand> for Command {
+    fn from(command: QueueCommand) -> Self {
+        Self::Common(CommonCommand::Queue(command))
+    }
+}
+
+impl From<ThreadCommand> for Command {
+    fn from(command: ThreadCommand) -> Self {
+        Self::Common(CommonCommand::Thread(command))
+    }
 }
 
 pub(super) enum DeferrableCommand {
@@ -128,7 +70,7 @@ impl DeferrableCommand {
     }
 }
 
-pub(super) enum Done {
+pub(super) enum ServerDone {
     Connected {
         result: Result<(Codex, mpsc::Receiver<Incoming>), StartError>,
     },
@@ -138,15 +80,16 @@ pub(super) enum Done {
     Quiet {
         quiet: Result<bool, String>,
     },
-    Attached {
-        thread_id: ThreadId,
-        context_limit: Option<ContextLimit>,
-        access: AccessLimit,
-        npm_cache: NpmCache,
-        result: Result<Opened, RequestError>,
+    UsageRead {
+        tracker_generation: u64,
+        result: Result<Box<types::GetAccountRateLimitsResponse>, RequestError>,
+        reply: Option<Reply<()>>,
     },
+}
+
+pub(super) enum TurnDone {
     StartAnswered {
-        request: StartRequest,
+        request: super::turns::StartRequest,
         result: Result<Box<types::Turn>, RequestError>,
     },
     DeliveryChecked {
@@ -165,23 +108,41 @@ pub(super) enum Done {
         thread_id: ThreadId,
         turn_id: kratos_protocol::TurnId,
         result: Result<(), RequestError>,
-        waiters: StopWaiters,
     },
     StopExpired {
         thread_id: ThreadId,
         stop_id: uuid::Uuid,
     },
+}
+
+pub(super) enum Done {
+    Server(ServerDone),
+    Attached {
+        thread_id: ThreadId,
+        context_limit: Option<ContextLimit>,
+        access: kratos_protocol::AccessLimit,
+        npm_cache: NpmCache,
+        result: Result<Opened, RequestError>,
+    },
+    Turn(TurnDone),
     HistoryForDiscard {
         thread_id: ThreadId,
         message_id: MessageId,
         result: Result<Box<types::Thread>, RequestError>,
         reply: Reply<Message>,
     },
-    UsageRead {
-        tracker_generation: u64,
-        result: Result<Box<types::GetAccountRateLimitsResponse>, RequestError>,
-        reply: Option<Reply<()>>,
-    },
+}
+
+impl From<ServerDone> for Done {
+    fn from(done: ServerDone) -> Self {
+        Self::Server(done)
+    }
+}
+
+impl From<TurnDone> for Done {
+    fn from(done: TurnDone) -> Self {
+        Self::Turn(done)
+    }
 }
 
 pub(super) struct Completion {
@@ -213,23 +174,26 @@ fn process_exited() -> ProviderError {
 impl Done {
     pub(super) async fn discard_stale(self) {
         match self {
-            Done::Connected {
+            Done::Server(server) => server.discard_stale().await,
+            Done::HistoryForDiscard { reply, .. } => drop(reply.send(Err(process_exited()))),
+            Done::Attached { .. } | Done::Turn(_) => {}
+        }
+    }
+}
+
+impl ServerDone {
+    async fn discard_stale(self) {
+        match self {
+            ServerDone::Connected {
                 result: Ok((codex, _)),
             } => codex.close().await,
-            Done::HistoryForDiscard { reply, .. } => drop(reply.send(Err(process_exited()))),
-            Done::UsageRead {
+            ServerDone::UsageRead {
                 reply: Some(reply), ..
             } => drop(reply.send(Err(process_exited()))),
-            Done::Interrupted { waiters, .. } => waiters.tell(|| Ok(())),
-            Done::Connected { result: Err(_) }
-            | Done::UsageRead { reply: None, .. }
-            | Done::Account { .. }
-            | Done::Quiet { .. }
-            | Done::Attached { .. }
-            | Done::StartAnswered { .. }
-            | Done::DeliveryChecked { .. }
-            | Done::Steered { .. }
-            | Done::StopExpired { .. } => {}
+            ServerDone::Connected { result: Err(_) }
+            | ServerDone::Account { .. }
+            | ServerDone::Quiet { .. }
+            | ServerDone::UsageRead { reply: None, .. } => {}
         }
     }
 }
@@ -312,12 +276,9 @@ impl Actor {
         });
     }
 
-    // #lizard forgives
     async fn on_done(&mut self, key: ServerKey, done: Done) {
         match done {
-            Done::Connected { result } => self.on_connected(key, result).await,
-            Done::Account { plan } => self.plan = plan,
-            Done::Quiet { quiet } => self.on_quiet(key, quiet).await,
+            Done::Server(server) => self.on_server_done(key, server).await,
             Done::Attached {
                 thread_id,
                 context_limit,
@@ -328,38 +289,7 @@ impl Actor {
                 self.on_attached(thread_id, context_limit, access, npm_cache, result)
                     .await
             }
-            Done::StartAnswered { request, result } => {
-                self.on_start_answered(request, result).await
-            }
-            Done::DeliveryChecked {
-                thread_id,
-                message_id,
-                delivery,
-                error,
-                found,
-            } => {
-                self.on_delivery_checked(thread_id, message_id, delivery, error, found)
-                    .await;
-            }
-            Done::Steered {
-                thread_id,
-                message_id,
-                result,
-            } => self.on_steered(thread_id, message_id, result).await,
-            Done::Interrupted {
-                thread_id,
-                turn_id,
-                result,
-                waiters,
-            } => {
-                if let Err(error) = result {
-                    eprintln!(
-                        "Codex did not answer Stop for {thread_id:?} turn {turn_id}: {error}"
-                    );
-                }
-                waiters.tell(|| Ok(()));
-            }
-            Done::StopExpired { thread_id, stop_id } => self.on_stop_expired(&thread_id, stop_id),
+            Done::Turn(turn) => self.on_turn_done(turn).await,
             Done::HistoryForDiscard {
                 thread_id,
                 message_id,
@@ -369,11 +299,50 @@ impl Actor {
                 self.on_history_for_discard(thread_id, message_id, result, reply)
                     .await
             }
-            Done::UsageRead {
+        }
+    }
+
+    async fn on_server_done(&mut self, key: ServerKey, done: ServerDone) {
+        match done {
+            ServerDone::Connected { result } => self.on_connected(key, result).await,
+            ServerDone::Account { plan } => self.plan = plan,
+            ServerDone::Quiet { quiet } => self.on_quiet(key, quiet).await,
+            ServerDone::UsageRead {
                 tracker_generation,
                 result,
                 reply,
             } => self.on_usage_read(tracker_generation, result, reply),
+        }
+    }
+
+    async fn on_turn_done(&mut self, done: TurnDone) {
+        match done {
+            TurnDone::StartAnswered { request, result } => {
+                self.on_start_answered(request, result).await
+            }
+            TurnDone::DeliveryChecked {
+                thread_id,
+                message_id,
+                delivery,
+                error,
+                found,
+            } => {
+                self.on_delivery_checked(thread_id, message_id, delivery, error, found)
+                    .await;
+            }
+            TurnDone::Steered {
+                thread_id,
+                message_id,
+                result,
+            } => self.on_steered(thread_id, message_id, result).await,
+            TurnDone::Interrupted {
+                thread_id,
+                turn_id,
+                result,
+            } => self.on_interrupted(&thread_id, &turn_id, result),
+            TurnDone::StopExpired { thread_id, stop_id } => {
+                self.on_stop_expired(&thread_id, stop_id)
+            }
         }
     }
 

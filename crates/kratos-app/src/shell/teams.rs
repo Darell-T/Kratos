@@ -1,23 +1,23 @@
-use gpui::{AppContext as _, Context, PathPromptOptions, Window};
-
+use gpui::{AppContext as _, Context, Window};
 use gpui_base::input::InputState;
 
-use super::Shell;
+use super::{Overlay, Shell, settings::PathPick};
 use crate::{
     composer,
-    team::{Team, TeamAction, TeamDialog},
+    team::{Team, TeamAction, TeamDialog, TeamTarget},
 };
 
 impl Shell {
     pub(super) fn open_team(
         &mut self,
-        editing: Option<usize>,
+        target: TeamTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let draft = editing
-            .and_then(|at| self.teams.get(at).cloned())
-            .unwrap_or_default();
+        let draft = match target {
+            TeamTarget::Existing(at) => self.teams.get(at).cloned().unwrap_or_default(),
+            TeamTarget::New => Team::default(),
+        };
         let name = draft.name.clone();
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("Team name");
@@ -26,26 +26,39 @@ impl Shell {
             state.focus(window, cx);
             state
         });
-        self.team_dialog = Some(TeamDialog {
+        self.overlay = Overlay::Team(Box::new(TeamDialog {
             name: input,
             draft,
-            editing,
+            target,
             menu: None,
-        });
+        }));
         cx.notify();
     }
 
     pub(super) fn close_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.team_dialog = None;
+        if matches!(self.overlay, Overlay::Team(_)) {
+            self.overlay = Overlay::None;
+        }
         let input = self.active_input().clone();
         input.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
+    pub(super) fn escape_team_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Overlay::Team(dialog) = &mut self.overlay
+            && dialog.menu.is_some()
+        {
+            dialog.menu = None;
+            return;
+        }
+        self.close_team(window, cx);
+    }
+
     pub(super) fn team_named(&self, cx: &Context<Self>) -> bool {
-        self.team_dialog
-            .as_ref()
-            .is_some_and(|dialog| !dialog.name.read(cx).value().trim().is_empty())
+        matches!(
+            &self.overlay,
+            Overlay::Team(dialog) if !dialog.name.read(cx).value().trim().is_empty()
+        )
     }
 
     pub(super) fn handle_team_action(
@@ -59,7 +72,7 @@ impl Shell {
             TeamAction::Save => self.save_team(window, cx),
             TeamAction::ChoosePicture => self.choose_team_picture(cx),
             TeamAction::Edit(edit) => {
-                if let Some(dialog) = self.team_dialog.as_mut() {
+                if let Overlay::Team(dialog) = &mut self.overlay {
                     dialog.apply(edit);
                     cx.notify();
                 }
@@ -71,43 +84,33 @@ impl Shell {
         if !self.team_named(cx) {
             return;
         }
-        let Some(dialog) = self.team_dialog.as_ref() else {
+        let Overlay::Team(dialog) = &self.overlay else {
             return;
         };
         let team = Team {
             name: dialog.name.read(cx).value().trim().to_owned().into(),
             ..dialog.draft.clone()
         };
-        match dialog.editing.filter(|&at| at < self.teams.len()) {
-            Some(at) => self.teams[at] = team,
-            None => self.teams.push(team),
+        match dialog.target {
+            TeamTarget::Existing(at) if at < self.teams.len() => self.teams[at] = team,
+            TeamTarget::New | TeamTarget::Existing(_) => self.teams.push(team),
         }
         self.close_team(window, cx);
     }
 
     fn choose_team_picture(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose a team picture".into()),
-        });
-        cx.spawn(async move |shell, cx| {
-            let Ok(Ok(Some(mut paths))) = chosen.await else {
-                return;
-            };
-            let Some(path) = paths.pop() else {
-                return;
-            };
-            shell
-                .update(cx, |shell, cx| {
-                    if let Some(dialog) = shell.team_dialog.as_mut() {
-                        dialog.draft.picture = Some(path);
-                        cx.notify();
-                    }
-                })
-                .ok();
-        })
-        .detach();
+        self.pick_paths(
+            "Choose a team picture",
+            PathPick::File,
+            cx,
+            |shell, mut paths, cx| {
+                if let Some(path) = paths.pop()
+                    && let Overlay::Team(dialog) = &mut shell.overlay
+                {
+                    dialog.draft.picture = Some(path);
+                    cx.notify();
+                }
+            },
+        );
     }
 }

@@ -57,7 +57,7 @@ async fn a_limit_status_kratos_does_not_know_is_written_on_the_turn_and_never_co
         "{errors:?}"
     );
     assert!(
-        harness.stops.as_mut().unwrap().try_recv().is_err(),
+        harness.scheduler.stops_mut().unwrap().try_recv().is_err(),
         "an unknown status is never a limit stop"
     );
     assert!(open_continuations(&harness).await.is_empty());

@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use kratos_protocol::{AgentItem, LiveUpdate, ReplySoFar, ThreadEventBody, TurnChanges};
+use kratos_protocol::{
+    AgentItem, EditActivity, LiveUpdate, ReplySoFar, ThreadEventBody, TurnChanges,
+};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
@@ -117,8 +119,7 @@ async fn finished_items_are_logged_and_the_turn_reports_what_it_changed() {
         changes,
         TurnChanges {
             files: vec!["src/a.rs".into(), "src/b.rs".into()],
-            edited_since_command: true,
-            ran_command: true,
+            activity: EditActivity::EditedAfterCommand,
         }
     );
 }

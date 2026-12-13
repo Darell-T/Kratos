@@ -3,20 +3,23 @@ use std::rc::Rc;
 use gpui::{App, AppContext, Context, Entity, Focusable, IntoElement, SharedString, Window};
 use gpui_base::input::InputEvent;
 
-use super::Shell;
+use super::{Overlay, Shell, TeamSelection};
 use crate::{
-    environment::Environment,
+    assets::Icon,
     pull_page::PullPage,
     pulls::PullRequest,
     pulls_page::{DraggedPull, Opening, PullsPage},
     saved::Look,
     sheet::View,
     sidebar::{
-        self, Facts, OnSidebarAction, Section, SidebarAction, SidebarProps, TeamCard, ThreadRow,
+        self, Facts, OnSidebarAction, RowActivity, RowMode, RowSelection, Section, SidebarAction,
+        SidebarProps, TeamSidebarAction, ThreadAction, ThreadRow,
     },
-    team::Team,
     threads::{Place, Tab, Thread, ThreadId},
-    title_bar::{OnDropPull, TabAction, TabIcon, TabItem, TitleBarProps},
+    title_bar::{
+        NavButton, OnDropPull, PullDrop, TabAction, TabIcon, TabItem, ThreadActivity,
+        TitleBarProps, Toggle, WindowChrome,
+    },
     ui,
 };
 
@@ -46,7 +49,9 @@ impl Shell {
 
     pub(super) fn sync_after_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tab_scroll.scroll_to_item(self.active);
-        self.thread_menu = None;
+        if matches!(self.overlay, Overlay::ThreadMenu(_)) {
+            self.overlay = Overlay::None;
+        }
         if matches!(self.panes.view, Some(View::Diff { .. })) {
             self.panes.view = None;
         }
@@ -143,28 +148,65 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // #lizard forgives
         match action {
             SidebarAction::Search => self.open_palette(window, cx),
-            SidebarAction::Team(editing) => self.open_team(editing, window, cx),
-            SidebarAction::ToggleTeam(at) => {
-                self.open_team = (self.open_team != Some(at)).then_some(at);
-            }
             SidebarAction::Go(place) => self.navigate_to(place, window, cx),
-            SidebarAction::OpenMenu(id) => {
-                self.thread_menu = (self.thread_menu != Some(id)).then_some(id);
-            }
-            SidebarAction::CloseMenu => self.thread_menu = None,
-            SidebarAction::Pin(id) => self.toggle_pin(id, cx),
-            SidebarAction::Rename(id) => self.start_rename(id, window, cx),
-            SidebarAction::Delete(id) => self.delete_thread(id, window, cx),
-            SidebarAction::Answer(id, answer) => self.answer_waiting(id, answer, cx),
             SidebarAction::ToggleSection(section) => self.fold_sidebar_section(section),
             SidebarAction::NewThreadInProject(folder) => {
-                self.new_thread_in_project(folder, window, cx)
+                self.new_thread_in_project(folder, window, cx);
             }
+            SidebarAction::Team(team) => self.handle_team_sidebar_action(team, window, cx),
+            SidebarAction::Thread(thread) => self.handle_thread_action(thread, window, cx),
         }
         cx.notify();
+    }
+
+    fn handle_team_sidebar_action(
+        &mut self,
+        action: TeamSidebarAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            TeamSidebarAction::OpenDialog(target) => self.open_team(target, window, cx),
+            TeamSidebarAction::Toggle(at) => {
+                self.open_team = if self.open_team == TeamSelection::Open(at) {
+                    TeamSelection::None
+                } else {
+                    TeamSelection::Open(at)
+                };
+            }
+        }
+    }
+
+    fn handle_thread_action(
+        &mut self,
+        action: ThreadAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            ThreadAction::OpenMenu(id) => self.toggle_thread_menu(id),
+            ThreadAction::CloseMenu => self.close_thread_menu(),
+            ThreadAction::Pin(id) => self.toggle_pin(id, cx),
+            ThreadAction::Rename(id) => self.start_rename(id, window, cx),
+            ThreadAction::Delete(id) => self.delete_thread(id, window, cx),
+            ThreadAction::Answer(id, answer) => self.answer_waiting(id, answer, cx),
+        }
+    }
+
+    fn toggle_thread_menu(&mut self, id: ThreadId) {
+        self.overlay = if matches!(self.overlay, Overlay::ThreadMenu(open) if open == id) {
+            Overlay::None
+        } else {
+            Overlay::ThreadMenu(id)
+        };
+    }
+
+    fn close_thread_menu(&mut self) {
+        if matches!(self.overlay, Overlay::ThreadMenu(_)) {
+            self.overlay = Overlay::None;
+        }
     }
 
     fn fold_sidebar_section(&mut self, section: Section) {
@@ -175,8 +217,8 @@ impl Shell {
     }
 
     fn start_rename(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        self.thread_menu = None;
         let Some(title) = self.thread(id).map(|thread| thread.title.clone()) else {
+            self.overlay = Overlay::None;
             return;
         };
         let input = cx.new(|cx| {
@@ -196,7 +238,7 @@ impl Shell {
             },
         )
         .detach();
-        self.renaming = Some((id, input));
+        self.overlay = Overlay::Renaming(id, input);
     }
 
     pub(super) fn finish_rename(
@@ -205,7 +247,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((id, input)) = self.renaming.take() else {
+        if !matches!(self.overlay, Overlay::Renaming(..)) {
+            return;
+        }
+        let Overlay::Renaming(id, input) = std::mem::replace(&mut self.overlay, Overlay::None)
+        else {
             return;
         };
         let title = input.read(cx).value().trim().to_owned();
@@ -235,7 +281,9 @@ impl Shell {
     }
 
     fn toggle_pin(&mut self, id: ThreadId, cx: &mut Context<Self>) {
-        self.thread_menu = None;
+        if matches!(self.overlay, Overlay::ThreadMenu(_)) {
+            self.overlay = Overlay::None;
+        }
         if let Some(thread) = self.thread_mut(id) {
             thread.pinned ^= true;
         }
@@ -246,7 +294,7 @@ impl Shell {
         let Some(thread) = self.thread(id) else {
             return;
         };
-        let Some(remote) = thread.engine.as_ref() else {
+        let Some(remote) = thread.remote() else {
             return;
         };
         let look = Look {
@@ -258,8 +306,14 @@ impl Shell {
     }
 
     fn delete_thread(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        self.thread_menu = None;
-        let remote = self.thread(id).and_then(|thread| thread.engine.clone());
+        if matches!(
+            self.overlay,
+            Overlay::ThreadMenu(target) | Overlay::Renaming(target, _) if target == id
+        ) {
+            self.overlay = Overlay::None;
+        }
+        self.following.remove(&id);
+        let remote = self.thread(id).and_then(|thread| thread.remote().cloned());
         if let (Some(engine), Some(remote)) = (self.engine.connected().cloned(), remote) {
             self.looks.remove(remote.as_str());
             self.schedule_save(cx);
@@ -281,22 +335,22 @@ impl Shell {
         match place {
             Place::Home => (
                 "New thread".into(),
-                TabIcon::Provider(self.model.subscription),
+                TabIcon::Provider(self.defaults.model.subscription, ThreadActivity::Idle),
             ),
-            Place::Settings => ("Settings".into(), TabIcon::Settings),
-            Place::PullRequests => ("Pull requests".into(), TabIcon::PullRequests),
+            Place::Settings => ("Settings".into(), TabIcon::Icon(Icon::SETTINGS)),
+            Place::PullRequests => ("Pull requests".into(), TabIcon::Icon(Icon::PULL_REQUEST)),
             Place::PullRequest(number) => (
                 self.pull_page(number, cx).map_or_else(
                     || format!("#{number}").into(),
                     |page| format!("#{number} {}", page.read(cx).pull().title).into(),
                 ),
-                TabIcon::PullRequests,
+                TabIcon::Icon(Icon::PULL_REQUEST),
             ),
             Place::Thread(id) => self.thread(id).map_or_else(
                 || {
                     (
                         "New thread".into(),
-                        TabIcon::Provider(self.model.subscription),
+                        TabIcon::Provider(self.defaults.model.subscription, ThreadActivity::Idle),
                     )
                 },
                 |thread| (thread.title.clone(), thread_tab_icon(thread)),
@@ -320,39 +374,45 @@ impl Shell {
             .collect();
         let active_tab = &self.tabs[self.active];
         TitleBarProps {
-            is_fullscreen: window.is_fullscreen(),
+            chrome: if window.is_fullscreen() {
+                WindowChrome::Fullscreen
+            } else {
+                WindowChrome::Windowed
+            },
             tab_scroll: self.tab_scroll.clone(),
             tabs,
             on_tab: Self::callback2(cx, Self::handle_tab_action),
             new_tab: Self::action(cx, Self::new_tab),
-            back: active_tab.can_go_back().then(|| {
-                Self::action(cx, |shell, window, cx| {
+            back: if active_tab.can_go_back() {
+                NavButton::Enabled(Self::action(cx, |shell, window, cx| {
                     shell.tabs[shell.active].back();
                     shell.sync_after_navigation(window, cx);
-                })
-            }),
-            forward: active_tab.can_go_forward().then(|| {
-                Self::action(cx, |shell, window, cx| {
+                }))
+            } else {
+                NavButton::Disabled
+            },
+            forward: if active_tab.can_go_forward() {
+                NavButton::Enabled(Self::action(cx, |shell, window, cx| {
                     shell.tabs[shell.active].forward();
                     shell.sync_after_navigation(window, cx);
-                })
+                }))
+            } else {
+                NavButton::Disabled
+            },
+            sidebar: Toggle {
+                active: self.sidebar_open(),
+                action: Self::action(cx, |shell, _, cx| shell.toggle_sidebar(cx)),
+            },
+            session: self.current().is_some().then(|| Toggle {
+                active: self.is_card_visible(),
+                action: Self::action(cx, |shell, _, _| shell.toggle_card()),
             }),
-            sidebar: (
-                self.sidebar_open,
-                Self::action(cx, |shell, _, _| shell.sidebar_open = !shell.sidebar_open),
-            ),
-            session: self.current().is_some().then(|| {
-                (
-                    self.is_card_visible(),
-                    Self::action(cx, |shell, _, _| shell.toggle_card()),
-                )
-            }),
-            terminal: (
-                self.panes.terminal_open,
-                Self::action(cx, Self::toggle_terminal),
-            ),
+            terminal: Toggle {
+                active: self.panes.dock.is_terminal_open(),
+                action: Self::action(cx, Self::toggle_terminal),
+            },
             usage: self.usage.clone(),
-            drop_pull: cx.has_active_drag().then(|| {
+            drop_pull: if cx.has_active_drag() {
                 let shell = cx.weak_entity();
                 let on_drop: OnDropPull = Rc::new(move |DraggedPull(pull), window, cx| {
                     shell
@@ -361,8 +421,10 @@ impl Shell {
                         })
                         .ok();
                 });
-                on_drop
-            }),
+                PullDrop::Active(on_drop)
+            } else {
+                PullDrop::Disabled
+            },
         }
     }
 
@@ -371,67 +433,74 @@ impl Shell {
         let rows = self
             .threads
             .iter()
-            .map(|thread| ThreadRow {
-                id: thread.id,
-                title: thread.title.clone(),
-                working: thread.is_working(),
-                agent_color: self.appearance.agent_colors.rgb(thread.model.maker),
-                question: thread.question(),
-                pinned: thread.pinned,
-                active: active_id == Some(thread.id),
-                folder: thread.folder.clone(),
-                facts: Facts {
-                    project: if thread.project.is_empty() {
-                        "No project".into()
+            .map(|thread| {
+                let activity = if let Some(question) = thread.question() {
+                    RowActivity::Waiting(question)
+                } else if thread.is_working() {
+                    RowActivity::Working(
+                        self.appearance
+                            .agent_colors
+                            .rgb(thread.defaults.model.maker),
+                    )
+                } else {
+                    RowActivity::Idle
+                };
+                ThreadRow {
+                    id: thread.id,
+                    title: thread.title.clone(),
+                    activity,
+                    pinned: thread.pinned,
+                    selected: if active_id == Some(thread.id) {
+                        RowSelection::Active
                     } else {
-                        thread.project.clone()
+                        RowSelection::Normal
                     },
-                    worktree: Environment::worktree_label(thread.worktree),
-                    model: format!("{} · {}", thread.model.name, thread.effort.name()).into(),
-                    mark: thread.model.maker.mark(),
-                },
+                    folder: thread.workspace.folder().to_path_buf(),
+                    facts: Facts {
+                        project: thread.workspace.project_label(),
+                        worktree: thread.workspace.worktree_label(),
+                        model: format!(
+                            "{} · {}",
+                            thread.defaults.model.name,
+                            thread.defaults.effort().name()
+                        )
+                        .into(),
+                        mark: thread.defaults.model.maker.mark(),
+                    },
+                }
             })
             .collect();
+        let mode = match &self.overlay {
+            Overlay::ThreadMenu(id) => RowMode::Menu(*id),
+            Overlay::Renaming(id, input) => RowMode::Renaming(*id, input),
+            Overlay::None | Overlay::Palette(_) | Overlay::Team(_) => RowMode::Normal,
+        };
         let on_action: OnSidebarAction = Self::callback(cx, Self::handle_sidebar_action);
         sidebar::sidebar(
             &SidebarProps {
                 rows,
-                open_menu: self.thread_menu,
-                renaming: self.renaming.as_ref().map(|(id, input)| (*id, input)),
+                mode,
                 project_folder: self.project.clone(),
                 scroll: &self.sidebar_scroll,
                 engine: self.engine.link_status(),
                 folded: &self.folded_sections,
-                teams: self.teams.iter().map(team_card).collect(),
-                open_team: self.open_team,
+                teams: &self.teams,
+                open_team: self.open_team.index(),
             },
             &on_action,
         )
     }
 }
 
-fn team_card(team: &Team) -> TeamCard {
-    TeamCard {
-        name: team.name.clone(),
-        initial: team.initial(),
-        picture: team.picture.clone(),
-        members: team
-            .members()
-            .into_iter()
-            .map(|(seat, model)| (seat.label(), model.name))
-            .collect(),
-    }
-}
-
 fn thread_tab_icon(thread: &Thread) -> TabIcon {
-    let provider = thread.model.subscription;
-    if thread.is_working() {
-        TabIcon::Working(provider)
+    let activity = if thread.is_working() {
+        ThreadActivity::Working
     } else if thread.needs_you() {
-        TabIcon::NeedsYou(provider)
+        ThreadActivity::NeedsYou
     } else {
-        TabIcon::Provider(provider)
-    }
+        ThreadActivity::Idle
+    };
+    TabIcon::Provider(thread.defaults.model.subscription, activity)
 }
 
 fn open_in_tabs(

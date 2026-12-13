@@ -88,67 +88,106 @@ pub fn serve(caller: &Caller, input: impl BufRead, output: impl Write + Send) ->
     thread::scope(|scope| {
         for line in input.lines() {
             let line = line?;
-            if line.trim().is_empty() {
-                continue;
+            if let Some((id, request)) = dispatch_line(&line, &running, &output)? {
+                spawn_request(scope, caller, &output, &running, id, request);
             }
-            let request: RpcRequest = match serde_json::from_str(&line) {
-                Ok(request) => request,
-                Err(error) => {
-                    let code = if error.is_data() {
-                        INVALID_REQUEST
-                    } else {
-                        PARSE_ERROR
-                    };
-                    write(&output, &failure(None, code, &error.to_string()))?;
-                    continue;
-                }
-            };
-            if request.method == "notifications/cancelled" {
-                if let Ok(Cancelled { request_id }) = serde_json::from_value(request.params) {
-                    running.cancel(&request_id);
-                }
-                continue;
-            }
-            let Some(id) = request.id.clone() else {
-                continue;
-            };
-            let cancelled = running.start(&id);
-            let (output, running) = (&output, &running);
-            scope.spawn(move || {
-                let call = Call {
-                    caller,
-                    cancelled: &cancelled,
-                };
-                let answer = answer(&call, request);
-                running.finish(&id);
-                let _ = write(output, &answer);
-            });
         }
         Ok(())
     })
 }
 
+fn spawn_request<'scope, 'env, W: Write + Send>(
+    scope: &'scope thread::Scope<'scope, 'env>,
+    caller: &'env Caller,
+    output: &'env Mutex<W>,
+    running: &'env Running,
+    id: RequestId,
+    request: RpcRequest,
+) {
+    let (token, cancelled) = running.start(&id);
+    scope.spawn(move || {
+        let call = Call {
+            caller,
+            cancelled: &cancelled,
+        };
+        let answer = answer(&call, request);
+        running.finish(&id, token);
+        let _ = write(output, &answer);
+    });
+}
+
+fn dispatch_line(
+    line: &str,
+    running: &Running,
+    output: &Mutex<impl Write>,
+) -> io::Result<Option<(RequestId, RpcRequest)>> {
+    if line.trim().is_empty() {
+        return Ok(None);
+    }
+    let request: RpcRequest = match serde_json::from_str(line) {
+        Ok(request) => request,
+        Err(error) => {
+            let code = if error.is_data() {
+                INVALID_REQUEST
+            } else {
+                PARSE_ERROR
+            };
+            write(output, &failure(None, code, &error.to_string()))?;
+            return Ok(None);
+        }
+    };
+    if request.method == "notifications/cancelled" {
+        if let Ok(Cancelled { request_id }) = serde_json::from_value(request.params) {
+            running.cancel(&request_id);
+        }
+        return Ok(None);
+    }
+    Ok(request.id.clone().map(|id| (id, request)))
+}
+
 #[derive(Default)]
-struct Running(Mutex<HashMap<RequestId, Arc<AtomicBool>>>);
+struct Running(Mutex<RunningState>);
+
+#[derive(Default)]
+struct RunningState {
+    next_token: u64,
+    active: HashMap<RequestId, Vec<(u64, Arc<AtomicBool>)>>,
+}
 
 impl Running {
-    fn start(&self, id: &RequestId) -> Arc<AtomicBool> {
+    fn start(&self, id: &RequestId) -> (u64, Arc<AtomicBool>) {
         let cancelled = Arc::new(AtomicBool::new(false));
-        self.lock().insert(id.clone(), cancelled.clone());
-        cancelled
+        let mut state = self.lock();
+        let token = state.next_token;
+        state.next_token += 1;
+        state
+            .active
+            .entry(id.clone())
+            .or_default()
+            .push((token, cancelled.clone()));
+        (token, cancelled)
     }
 
     fn cancel(&self, id: &RequestId) {
-        if let Some(cancelled) = self.lock().get(id) {
-            cancelled.store(true, Ordering::Relaxed);
+        if let Some(entries) = self.lock().active.get(id) {
+            for (_, cancelled) in entries {
+                cancelled.store(true, Ordering::Relaxed);
+            }
         }
     }
 
-    fn finish(&self, id: &RequestId) {
-        self.lock().remove(id);
+    fn finish(&self, id: &RequestId, token: u64) {
+        let mut state = self.lock();
+        let Some(entries) = state.active.get_mut(id) else {
+            return;
+        };
+        entries.retain(|(active_token, _)| *active_token != token);
+        if entries.is_empty() {
+            state.active.remove(id);
+        }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<RequestId, Arc<AtomicBool>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, RunningState> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -220,5 +259,21 @@ mod tests {
                 (Value::Null, INVALID_REQUEST),
             ]
         );
+    }
+
+    #[test]
+    fn duplicate_request_ids_do_not_clobber_or_lose_cancellation() {
+        let running = Running::default();
+        let id = RequestId::Number(7);
+        let (first_token, first_cancel) = running.start(&id);
+        let (second_token, second_cancel) = running.start(&id);
+
+        running.finish(&id, first_token);
+        running.cancel(&id);
+        assert!(!first_cancel.load(Ordering::Relaxed));
+        assert!(second_cancel.load(Ordering::Relaxed));
+
+        running.finish(&id, second_token);
+        assert!(!running.lock().active.contains_key(&id));
     }
 }

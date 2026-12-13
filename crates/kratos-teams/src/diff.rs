@@ -49,10 +49,20 @@ impl Diff {
 }
 
 #[derive(Default)]
+enum WalkState {
+    #[default]
+    Outside,
+    File(DiffFile),
+    Hunk {
+        file: DiffFile,
+        hunk: Hunk,
+    },
+}
+
+#[derive(Default)]
 struct Walker {
     files: Vec<DiffFile>,
-    header_named_file: bool,
-    hunk: Option<Hunk>,
+    state: WalkState,
 }
 
 enum Block {
@@ -70,54 +80,66 @@ struct Hunk {
 
 impl Walker {
     fn feed(&mut self, line: &str) {
-        if self.hunk.is_some() {
-            self.feed_hunk_line(line);
-        } else if line.starts_with("diff ") {
-            self.header_named_file = false;
-        } else if let Some(header) = line.strip_prefix("+++ ") {
-            self.header_named_file = self.start_file(header);
-        } else if self.header_named_file {
-            self.hunk = Hunk::open(line);
-        }
+        self.state = match std::mem::take(&mut self.state) {
+            WalkState::Hunk { file, hunk } => feed_hunk_line(file, hunk, line),
+            WalkState::Outside => self.feed_outside(None, line),
+            WalkState::File(file) => self.feed_outside(Some(file), line),
+        };
     }
 
-    fn start_file(&mut self, header: &str) -> bool {
-        let Some(path) = diff_path(header) else {
-            return false;
-        };
-        self.files.push(DiffFile {
-            path,
-            ranges: Vec::new(),
-            added: Vec::new(),
-        });
-        true
-    }
-
-    fn feed_hunk_line(&mut self, line: &str) {
-        let (Some(hunk), Some(file)) = (self.hunk.as_mut(), self.files.last_mut()) else {
-            return;
-        };
-        match line.as_bytes().first() {
-            Some(b'+') => {
-                hunk.add();
-                file.added.push(line[1..].to_owned());
-            }
-            Some(b'-') => hunk.remove(),
-            Some(b' ') | None => hunk.context(&mut file.ranges),
-            Some(_) => return,
+    fn feed_outside(&mut self, open: Option<DiffFile>, line: &str) -> WalkState {
+        if line.starts_with("diff ") {
+            self.files.extend(open);
+            return WalkState::Outside;
         }
-        if hunk.is_finished() {
-            hunk.close_block(&mut file.ranges);
-            self.hunk = None;
+        if let Some(header) = line.strip_prefix("+++ ") {
+            self.files.extend(open);
+            return match diff_path(header) {
+                Some(path) => WalkState::File(DiffFile {
+                    path,
+                    ranges: Vec::new(),
+                    added: Vec::new(),
+                }),
+                None => WalkState::Outside,
+            };
+        }
+        match open {
+            Some(file) => match Hunk::open(line) {
+                Some(hunk) => WalkState::Hunk { file, hunk },
+                None => WalkState::File(file),
+            },
+            None => WalkState::Outside,
         }
     }
 
     fn finish(mut self) -> Diff {
-        if let (Some(hunk), Some(file)) = (self.hunk.as_mut(), self.files.last_mut()) {
-            hunk.close_block(&mut file.ranges);
+        match self.state {
+            WalkState::Outside => {}
+            WalkState::File(file) => self.files.push(file),
+            WalkState::Hunk { mut file, mut hunk } => {
+                hunk.close_block(&mut file.ranges);
+                self.files.push(file);
+            }
         }
         Diff { files: self.files }
     }
+}
+
+fn feed_hunk_line(mut file: DiffFile, mut hunk: Hunk, line: &str) -> WalkState {
+    match line.as_bytes().first() {
+        Some(b'+') => {
+            hunk.add();
+            file.added.push(line[1..].to_owned());
+        }
+        Some(b'-') => hunk.remove(),
+        Some(b' ') | None => hunk.context(&mut file.ranges),
+        Some(_) => return WalkState::Hunk { file, hunk },
+    }
+    if hunk.is_finished() {
+        hunk.close_block(&mut file.ranges);
+        return WalkState::File(file);
+    }
+    WalkState::Hunk { file, hunk }
 }
 
 impl Hunk {

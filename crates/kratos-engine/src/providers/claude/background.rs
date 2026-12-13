@@ -1,7 +1,7 @@
 use kratos_claude_client::Background;
 use kratos_protocol::ThreadId;
 
-use super::actor::{Actor, Done};
+use super::actor::{Actor, TurnDone};
 use super::threads::ReportId;
 
 pub(super) const WAITING: &str = "Claude is running a background command, and this message needs \
@@ -22,11 +22,12 @@ impl Actor {
             let thread_id = thread_id.clone();
             self.spawn(async move {
                 tokio::time::sleep(wait).await;
-                Done::ReportOverdue {
+                TurnDone::ReportOverdue {
                     thread_id,
                     epoch,
                     report_id,
                 }
+                .into()
             });
         }
         self.dispatch(thread_id).await;

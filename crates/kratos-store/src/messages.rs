@@ -31,11 +31,8 @@ impl ThreadWrite<'_> {
         place: QueuePlace,
         max_pending: usize,
     ) -> Result<Enqueued, StoreError> {
-        if let Some(existing) = message(&self.transaction, self.thread_id(), id)? {
-            if existing.input != input || existing.origin != origin {
-                return Err(StoreError::MessageIdTaken(id.clone()));
-            }
-            return Ok(Enqueued::Existing(existing));
+        if let Some(existing) = self.existing_message(id, &input, &origin)? {
+            return Ok(existing);
         }
         self.require_active_thread()?;
         let (pending, position) = self.queue_slot(place)?;
@@ -67,6 +64,21 @@ impl ThreadWrite<'_> {
             origin: message.origin.clone(),
         })?;
         Ok(Enqueued::Added(message))
+    }
+
+    fn existing_message(
+        &self,
+        id: &MessageId,
+        input: &[MessageInput],
+        origin: &MessageOrigin,
+    ) -> Result<Option<Enqueued>, StoreError> {
+        let Some(existing) = message(&self.transaction, self.thread_id(), id)? else {
+            return Ok(None);
+        };
+        if existing.input != input || &existing.origin != origin {
+            return Err(StoreError::MessageIdTaken(id.clone()));
+        }
+        Ok(Some(Enqueued::Existing(existing)))
     }
 
     fn queue_slot(&self, place: QueuePlace) -> Result<(usize, i64), StoreError> {
@@ -296,16 +308,23 @@ fn status_from_columns(
     turn_id: Option<String>,
     error: Option<String>,
 ) -> Option<MessageStatus> {
+    if let Some((_, value)) = [
+        ("queued", MessageStatus::Queued),
+        ("draft", MessageStatus::Draft),
+        ("submitting", MessageStatus::Submitting),
+        ("cancelled", MessageStatus::Cancelled),
+    ]
+    .into_iter()
+    .find(|(name, _)| *name == status)
+    {
+        return Some(value);
+    }
     Some(match status {
-        "queued" => MessageStatus::Queued,
-        "draft" => MessageStatus::Draft,
-        "submitting" => MessageStatus::Submitting,
         "accepted" => MessageStatus::Accepted {
             turn_id: TurnId::new(turn_id?),
         },
         "failed" => MessageStatus::Failed { error: error? },
         "unknown" => MessageStatus::Unknown { error: error? },
-        "cancelled" => MessageStatus::Cancelled,
         _ => return None,
     })
 }

@@ -1,5 +1,3 @@
-#![allow(unsafe_code, reason = "the job object API has no safe wrapper in std")]
-
 use std::io;
 use std::mem::size_of;
 use std::process::ExitStatus;
@@ -24,6 +22,10 @@ const ENDED_BY_OWNER: u32 = 1;
 
 static CONTAINED: Mutex<bool> = Mutex::new(false);
 
+#[allow(
+    unsafe_code,
+    reason = "AssignProcessToJobObject has no safe wrapper in std"
+)]
 pub fn contain_current_process() -> io::Result<()> {
     let mut contained = CONTAINED
         .lock()
@@ -70,6 +72,7 @@ impl Tree {
         Ok((Tree { job }, child))
     }
 
+    #[allow(unsafe_code, reason = "TerminateJobObject has no safe wrapper in std")]
     pub(crate) fn end(&mut self) -> io::Result<()> {
         if unsafe { TerminateJobObject(self.job.0, ENDED_BY_OWNER) } == 0 {
             return Err(io::Error::last_os_error());
@@ -82,6 +85,10 @@ impl Tree {
     }
 }
 
+#[allow(
+    unsafe_code,
+    reason = "CreateJobObjectW and SetInformationJobObject have no safe wrappers in std"
+)]
 fn new_job() -> io::Result<OwnedHandle> {
     let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if job.is_null() {
@@ -104,6 +111,10 @@ fn new_job() -> io::Result<OwnedHandle> {
     Ok(job)
 }
 
+#[allow(
+    unsafe_code,
+    reason = "AssignProcessToJobObject has no safe wrapper in std"
+)]
 fn join_and_resume(job: &OwnedHandle, child: &Child) -> io::Result<()> {
     let process = child
         .raw_handle()
@@ -117,6 +128,10 @@ fn join_and_resume(job: &OwnedHandle, child: &Child) -> io::Result<()> {
     resume_threads(id)
 }
 
+#[allow(
+    unsafe_code,
+    reason = "ToolHelp thread snapshot APIs have no safe wrapper in std"
+)]
 fn resume_threads(process_id: u32) -> io::Result<()> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
@@ -149,6 +164,10 @@ fn resume_threads(process_id: u32) -> io::Result<()> {
     Ok(())
 }
 
+#[allow(
+    unsafe_code,
+    reason = "OpenThread and ResumeThread have no safe wrappers in std"
+)]
 fn resume_thread(thread_id: u32) -> io::Result<()> {
     let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, thread_id) };
     if thread.is_null() {
@@ -164,10 +183,19 @@ fn resume_thread(thread_id: u32) -> io::Result<()> {
 #[derive(Debug)]
 struct OwnedHandle(HANDLE);
 
+#[allow(
+    unsafe_code,
+    reason = "Win32 job and snapshot HANDLEs are safe to send across threads until closed"
+)]
 unsafe impl Send for OwnedHandle {}
+#[allow(
+    unsafe_code,
+    reason = "Win32 job and snapshot HANDLEs have no unsynchronized interior mutation"
+)]
 unsafe impl Sync for OwnedHandle {}
 
 impl Drop for OwnedHandle {
+    #[allow(unsafe_code, reason = "CloseHandle has no safe wrapper in std")]
     fn drop(&mut self) {
         unsafe { CloseHandle(self.0) };
     }

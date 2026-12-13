@@ -1,4 +1,4 @@
-use kratos_protocol::TurnChanges;
+use kratos_protocol::{EditActivity, TurnChanges};
 use kratos_teams::reports::{
     FinalReply, FindingId, Report, ReportKind, Reported, SchemaError, Verdict, parse_report,
     report_json_schema, strict_json_schema,
@@ -21,8 +21,7 @@ fn every_kind() -> Vec<ReportKind> {
 fn changes() -> TurnChanges {
     TurnChanges {
         files: vec![],
-        edited_since_command: false,
-        ran_command: true,
+        activity: EditActivity::RanCommand,
     }
 }
 
@@ -212,7 +211,7 @@ fn a_reply_that_is_missing_or_not_json_becomes_an_error_that_keeps_what_was_sent
 #[test]
 fn the_turns_changes_travel_with_an_implementer_report_even_when_the_reply_is_unusable() {
     let edited = TurnChanges {
-        edited_since_command: true,
+        activity: EditActivity::EditedAfterCommand,
         ..changes()
     };
 

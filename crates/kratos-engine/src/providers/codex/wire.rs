@@ -321,22 +321,28 @@ fn extra_access(
 }
 
 fn path_name(path: &types::FileSystemPath) -> String {
-    use types::FileSystemSpecialPath as Special;
     let (name, subpath) = match path {
         types::FileSystemPath::Path { path } => return path.0.clone(),
         types::FileSystemPath::GlobPattern { pattern } => return pattern.clone(),
-        types::FileSystemPath::Special { value } => match value {
-            Special::Root => (":root", None),
-            Special::Minimal => (":minimal", None),
-            Special::ProjectRoots { subpath } => (":project_roots", subpath.as_ref()),
-            Special::Tmpdir => (":tmpdir", None),
-            Special::SlashTmp => (":slash_tmp", None),
-            Special::Unknown { path, subpath } => (path.as_str(), subpath.as_ref()),
-        },
+        types::FileSystemPath::Special { value } => special_path_name(value),
     };
     match subpath {
         Some(subpath) => format!("{name}/{}", subpath.0),
         None => name.to_owned(),
+    }
+}
+
+fn special_path_name(
+    value: &types::FileSystemSpecialPath,
+) -> (&str, Option<&types::LegacyAppPathString>) {
+    use types::FileSystemSpecialPath as Special;
+    match value {
+        Special::Root => (":root", None),
+        Special::Minimal => (":minimal", None),
+        Special::ProjectRoots { subpath } => (":project_roots", subpath.as_ref()),
+        Special::Tmpdir => (":tmpdir", None),
+        Special::SlashTmp => (":slash_tmp", None),
+        Special::Unknown { path, subpath } => (path.as_str(), subpath.as_ref()),
     }
 }
 

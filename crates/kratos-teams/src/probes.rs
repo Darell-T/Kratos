@@ -1,10 +1,12 @@
 use crate::evidence::EvidenceCheck;
-use crate::facts::{EvidenceChecked, ProbePolicy, ProbeRun};
+use crate::facts::{EvidenceChecked, ProbePolicy, ProbeRun, ProbeRunOutcome};
 use crate::fold::Rejection;
 use crate::paths::RepoPath;
 use crate::reports::{AddedProbe, ImplementerDone};
 use crate::task_plan::{ProbeConstraints, Scope};
-use crate::view::{Brief, Finding, Probe, ProbeRejection, ProbeStatus, TaskView, Work};
+use crate::view::{
+    Brief, Finding, Probe, ProbeOrigin, ProbeRejection, ProbeStatus, TaskView, Work,
+};
 
 impl TaskView {
     pub(crate) fn probes_problem(&self, work: &Work, done: &ImplementerDone) -> Option<String> {
@@ -88,17 +90,18 @@ impl TaskView {
     }
 
     fn probe_by_run(probe: &AddedProbe, run: &ProbeRun) -> ProbeStatus {
-        let reason = if !run.failed_before_fix {
-            ProbeRejection::PassedBeforeTheFix
-        } else if !run.passed_after_fix {
-            ProbeRejection::FailedAfterTheFix
-        } else {
-            return ProbeStatus::Retained {
+        match &run.outcome {
+            ProbeRunOutcome::PassedBeforeFix => ProbeStatus::Rejected {
+                reason: ProbeRejection::PassedBeforeTheFix,
+            },
+            ProbeRunOutcome::FailedAfterFix => ProbeStatus::Rejected {
+                reason: ProbeRejection::FailedAfterTheFix,
+            },
+            ProbeRunOutcome::Verified { evidence } => ProbeStatus::Retained {
                 as_path: probe.to.as_str().to_owned(),
-                evidence: run.evidence.clone(),
-            };
-        };
-        ProbeStatus::Rejected { reason }
+                evidence: evidence.clone(),
+            },
+        }
     }
 
     pub(crate) fn reject_unadded_probes(&mut self) {
@@ -112,24 +115,29 @@ impl TaskView {
             let finding = added
                 .iter()
                 .find(|f| f.report.probes.contains(&capture.path));
-            let showed = finding.and_then(|f| match checked.checks.get(&f.id) {
-                Some(EvidenceCheck::Confirmed { output, .. }) => output.clone(),
-                _ => None,
+            let origin = finding.map(|f| {
+                let showed = match checked.checks.get(&f.id) {
+                    Some(EvidenceCheck::Confirmed {
+                        output: Some(output),
+                        ..
+                    }) => output.clone(),
+                    _ => String::new(),
+                };
+                ProbeOrigin {
+                    finding: f.id,
+                    showed,
+                }
             });
             let entry = Probe {
                 path: capture.path.clone(),
                 content: capture.content.clone(),
-                truncated: capture.truncated,
-                finding: finding.map(|f| f.id),
-                showed,
+                origin,
                 status: ProbeStatus::Offered,
             };
             match self.probes.iter_mut().find(|p| p.path == capture.path) {
                 Some(existing) => {
                     existing.content = entry.content;
-                    existing.truncated = entry.truncated;
-                    existing.finding = existing.finding.or(entry.finding);
-                    existing.showed = existing.showed.take().or(entry.showed);
+                    existing.origin = existing.origin.take().or(entry.origin);
                 }
                 None => self.probes.push(entry),
             }

@@ -1,11 +1,10 @@
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use kratos_protocol::{
     AccountUsage, Allowance, Provider, ThreadId, Timestamp, TurnId, UsageBucket, UsageReport,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 use crate::clock::{Clock, SystemClock};
 
@@ -21,22 +20,24 @@ pub struct LimitStop {
     pub provider: Provider,
 }
 
-impl LimitStop {
-    pub(crate) fn report(self, stops: &mpsc::UnboundedSender<LimitStop>) {
-        let _ = stops.send(self);
-    }
-}
-
 #[derive(Clone)]
 pub struct UsageTracker {
-    accounts: Arc<Mutex<HashMap<Provider, Tracked>>>,
+    accounts: Arc<Mutex<[Tracked; 2]>>,
     changes: watch::Sender<u64>,
     clock: Arc<dyn Clock>,
 }
 
+#[derive(Default)]
 struct Tracked {
     usage: Option<AccountUsage>,
     generation: u64,
+}
+
+fn provider_index(provider: Provider) -> usize {
+    match provider {
+        Provider::Codex => 0,
+        Provider::Claude => 1,
+    }
 }
 
 impl Default for UsageTracker {
@@ -63,18 +64,13 @@ impl UsageTracker {
     }
 
     pub(crate) fn generation(&self, provider: Provider) -> u64 {
-        self.accounts()
-            .get(&provider)
-            .map_or(0, |tracked| tracked.generation)
+        self.accounts()[provider_index(provider)].generation
     }
 
     pub(crate) fn record_read(&self, generation: u64, usage: AccountUsage) -> bool {
         let recorded = {
             let mut accounts = self.accounts();
-            let tracked = accounts.entry(usage.provider).or_insert(Tracked {
-                usage: None,
-                generation: 0,
-            });
+            let tracked = &mut accounts[provider_index(usage.provider)];
             let is_current = tracked.generation == generation;
             if is_current {
                 tracked.usage = Some(usage);
@@ -90,45 +86,42 @@ impl UsageTracker {
     pub(crate) fn record_update(&self, update: AccountUsage) {
         {
             let mut accounts = self.accounts();
-            let tracked = accounts.entry(update.provider).or_insert(Tracked {
-                usage: None,
-                generation: 0,
-            });
+            let tracked = &mut accounts[provider_index(update.provider)];
             match tracked.usage.as_mut() {
                 None => tracked.usage = Some(update),
-                Some(usage) => {
-                    usage.allowance = update.allowance;
-                    usage.read_at = update.read_at;
-                    usage.plan = update.plan.or(usage.plan.take());
-                    for bucket in update.buckets {
-                        match usage
-                            .buckets
-                            .iter_mut()
-                            .find(|known| known.limit_id == bucket.limit_id)
-                        {
-                            Some(known) => replace(known, bucket),
-                            None => usage.buckets.push(bucket),
-                        }
-                    }
-                }
+                Some(usage) => apply_account_update(usage, update),
             }
         }
         self.changed();
     }
 
     pub(crate) fn record_unavailable(&self, provider: Provider, reason: String) {
-        if let Some(usage) = self
-            .accounts()
-            .get_mut(&provider)
-            .and_then(|tracked| tracked.usage.as_mut())
+        let read_at = Timestamp::at(self.clock.now());
         {
-            usage.allowance = Allowance::Unavailable { reason };
+            let mut accounts = self.accounts();
+            let tracked = &mut accounts[provider_index(provider)];
+            match tracked.usage.as_mut() {
+                Some(usage) => usage.allowance = Allowance::Unavailable { reason },
+                None => {
+                    let Ok(read_at) = read_at else {
+                        return;
+                    };
+                    tracked.usage = Some(AccountUsage {
+                        provider,
+                        account: None,
+                        plan: None,
+                        allowance: Allowance::Unavailable { reason },
+                        buckets: Vec::new(),
+                        read_at,
+                    });
+                }
+            }
         }
         self.changed();
     }
 
     pub(crate) fn merge_bucket(&self, provider: Provider, update: UsageBucket) {
-        let read_at = match Timestamp::now() {
+        let read_at = match Timestamp::at(self.clock.now()) {
             Ok(read_at) => read_at,
             Err(error) => {
                 self.record_unavailable(provider, error.to_string());
@@ -137,20 +130,10 @@ impl UsageTracker {
         };
         {
             let mut accounts = self.accounts();
-            let Some(usage) = accounts
-                .get_mut(&provider)
-                .and_then(|tracked| tracked.usage.as_mut())
-            else {
+            let Some(usage) = accounts[provider_index(provider)].usage.as_mut() else {
                 return;
             };
-            match usage
-                .buckets
-                .iter_mut()
-                .find(|bucket| bucket.limit_id == update.limit_id)
-            {
-                Some(bucket) => merge(bucket, update),
-                None => usage.buckets.push(update),
-            }
+            upsert_bucket(&mut usage.buckets, update, true);
             usage.read_at = read_at;
         }
         self.changed();
@@ -159,10 +142,7 @@ impl UsageTracker {
     pub(crate) fn account_changed(&self, provider: Provider) {
         {
             let mut accounts = self.accounts();
-            let tracked = accounts.entry(provider).or_insert(Tracked {
-                usage: None,
-                generation: 0,
-            });
+            let tracked = &mut accounts[provider_index(provider)];
             tracked.generation += 1;
             tracked.usage = None;
         }
@@ -170,15 +150,13 @@ impl UsageTracker {
     }
 
     pub fn account(&self, provider: Provider) -> Option<AccountUsage> {
-        self.accounts()
-            .get(&provider)
-            .and_then(|tracked| tracked.usage.clone())
+        self.accounts()[provider_index(provider)].usage.clone()
     }
 
     pub fn report(&self) -> UsageReport {
         let accounts = self.accounts();
         let mut report: Vec<AccountUsage> = accounts
-            .values()
+            .iter()
             .filter_map(|tracked| tracked.usage.clone())
             .collect();
         report.sort_by_key(|usage| usage.provider.as_str());
@@ -193,18 +171,28 @@ impl UsageTracker {
         self.changes.send_modify(|count| *count += 1);
     }
 
-    fn accounts(&self) -> MutexGuard<'_, HashMap<Provider, Tracked>> {
+    fn accounts(&self) -> MutexGuard<'_, [Tracked; 2]> {
         self.accounts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-fn replace(bucket: &mut UsageBucket, update: UsageBucket) {
-    let reached = update.reached.clone();
-    merge(bucket, update);
-    bucket.reached = reached;
+fn apply_account_update(usage: &mut AccountUsage, update: AccountUsage) {
+    usage.allowance = update.allowance;
+    usage.read_at = update.read_at;
+    usage.plan = update.plan.or(usage.plan.take());
+    for bucket in update.buckets {
+        upsert_bucket(&mut usage.buckets, bucket, false);
+    }
 }
 
-fn merge(bucket: &mut UsageBucket, update: UsageBucket) {
+fn upsert_bucket(buckets: &mut Vec<UsageBucket>, update: UsageBucket, keep_existing_reached: bool) {
+    let Some(bucket) = buckets
+        .iter_mut()
+        .find(|known| known.limit_id == update.limit_id)
+    else {
+        buckets.push(update);
+        return;
+    };
     if update.name.is_some() {
         bucket.name = update.name;
     }
@@ -214,7 +202,7 @@ fn merge(bucket: &mut UsageBucket, update: UsageBucket) {
     if update.secondary.is_some() {
         bucket.secondary = update.secondary;
     }
-    if update.reached.is_some() {
+    if !keep_existing_reached || update.reached.is_some() {
         bucket.reached = update.reached;
     }
 }
@@ -316,5 +304,44 @@ mod tests {
         );
         assert_eq!(usage.buckets[0].primary.as_ref().unwrap().used_percent, 20);
         assert_eq!(usage.buckets[0].reached, None);
+    }
+
+    #[test]
+    fn record_unavailable_without_prior_read_persists_reason_and_merge_uses_clock() {
+        struct FixedClock(SystemTime);
+        impl Clock for FixedClock {
+            fn now(&self) -> SystemTime {
+                self.0
+            }
+
+            fn sleep_until(
+                &self,
+                _: SystemTime,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let fixed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let tracker = UsageTracker::with_clock(Arc::new(FixedClock(fixed)));
+        tracker.record_unavailable(Provider::Claude, "rate read refused".into());
+
+        let unavailable = tracker.account(Provider::Claude).unwrap();
+        assert_eq!(
+            unavailable.allowance,
+            Allowance::Unavailable {
+                reason: "rate read refused".into(),
+            }
+        );
+        assert_eq!(unavailable.read_at, Timestamp::at(fixed).unwrap());
+
+        let mut initial = read(Allowance::Blocked, vec![bucket("codex", 100)]);
+        initial.read_at = Timestamp::at(SystemTime::UNIX_EPOCH).unwrap();
+        tracker.record_read(0, initial);
+        tracker.merge_bucket(Provider::Codex, bucket("codex", 50));
+        assert_eq!(
+            tracker.account(Provider::Codex).unwrap().read_at,
+            Timestamp::at(fixed).unwrap()
+        );
     }
 }

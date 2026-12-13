@@ -2,7 +2,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use kratos_protocol::{ClientMessage, Seq, ThreadId, routes};
+use kratos_protocol::{ClientMessage, Seq, ServerMessage, ThreadId, routes};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::{HeaderName, HeaderValue};
 use tungstenite::{Error, HandshakeError, Message, WebSocket};
@@ -75,6 +75,24 @@ impl EventSocket {
     pub fn next_incoming(&mut self, wait: Duration) -> Result<Option<Incoming>, ClientError> {
         self.socket.get_ref().set_read_timeout(Some(wait))?;
         read_incoming(&mut self.socket)
+    }
+
+    pub fn read_server_message(
+        &mut self,
+        wait: Duration,
+    ) -> Result<Option<ServerMessage>, ClientError> {
+        match self.next_incoming(wait)? {
+            None => Ok(None),
+            Some(Incoming::Closed(_)) => Err(ClientError::Socket(Error::ConnectionClosed)),
+            Some(Incoming::Text(text)) => {
+                serde_json::from_str(&text)
+                    .map(Some)
+                    .map_err(|source| ClientError::Json {
+                        what: "a socket message",
+                        source,
+                    })
+            }
+        }
     }
 }
 

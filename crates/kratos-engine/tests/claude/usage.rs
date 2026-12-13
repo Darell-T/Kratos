@@ -453,7 +453,7 @@ async fn a_failure_without_a_rejection_is_an_ordinary_failure_and_not_a_limit_st
     assert!(
         matches!(paused, PauseReason::TurnFailed { ref error, .. } if error == "authentication_failed")
     );
-    assert!(harness.stops.as_mut().unwrap().try_recv().is_err());
+    assert!(harness.scheduler.stops_mut().unwrap().try_recv().is_err());
     assert!(open_continuations(&harness).await.is_empty());
 }
 
@@ -478,7 +478,7 @@ async fn a_rejection_the_server_later_allowed_is_not_a_stop() {
         .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
         .await;
     assert_eq!(harness.details().await.paused, None);
-    assert!(harness.stops.as_mut().unwrap().try_recv().is_err());
+    assert!(harness.scheduler.stops_mut().unwrap().try_recv().is_err());
 }
 
 #[tokio::test]
@@ -627,7 +627,7 @@ async fn a_rejection_an_earlier_process_saw_does_not_decide_a_later_turn() {
             .paused
             .unwrap_or(PauseReason::Interrupted)
     ));
-    assert!(harness.stops.as_mut().unwrap().try_recv().is_err());
+    assert!(harness.scheduler.stops_mut().unwrap().try_recv().is_err());
 }
 
 #[tokio::test]
@@ -645,7 +645,7 @@ async fn a_rejection_while_extra_usage_pays_is_not_a_limit_stop() {
         .wait_for(|event| matches!(event, ThreadEventBody::TurnCompleted { .. }))
         .await;
     assert_eq!(harness.details().await.paused, None);
-    assert!(harness.stops.as_mut().unwrap().try_recv().is_err());
+    assert!(harness.scheduler.stops_mut().unwrap().try_recv().is_err());
     assert!(open_continuations(&harness).await.is_empty());
     assert_eq!(
         harness.usage.account(Provider::Claude).unwrap().allowance,
@@ -704,7 +704,7 @@ async fn a_turn_the_user_stopped_is_never_a_limit_stop_whatever_its_result_says(
         "{:?}",
         harness.details().await.paused
     );
-    assert!(harness.stops.as_mut().unwrap().try_recv().is_err());
+    assert!(harness.scheduler.stops_mut().unwrap().try_recv().is_err());
     assert!(open_continuations(&harness).await.is_empty());
 }
 
@@ -828,7 +828,7 @@ async fn a_rejection_seen_before_a_turn_is_accepted_does_not_decide_that_turn() 
         "{:?}",
         harness.details().await.paused
     );
-    assert!(harness.stops.as_mut().unwrap().try_recv().is_err());
+    assert!(harness.scheduler.stops_mut().unwrap().try_recv().is_err());
 }
 
 #[tokio::test]
@@ -869,7 +869,7 @@ async fn a_rejection_seen_while_idle_does_not_decide_a_turn_that_claudes_reply_s
         "{:?}",
         harness.details().await.paused
     );
-    assert!(harness.stops.as_mut().unwrap().try_recv().is_err());
+    assert!(harness.scheduler.stops_mut().unwrap().try_recv().is_err());
 }
 
 #[tokio::test]

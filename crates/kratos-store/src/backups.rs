@@ -150,26 +150,39 @@ fn verify(backup: &Backup) -> Result<(), RestoreError> {
 
 fn save_live_database(directory: &DataDirectory) -> Result<Option<Backup>, RestoreError> {
     let database = directory.database_path();
-    let saved = if database.try_exists().map_err(restore_io_error(&database))? {
-        let live = Connection::open(&database)?;
-        let saved = back_up(&live, &directory.backups_path(), schema_version(&live)?)?;
-        live.close().map_err(|(_, source)| source)?;
-        Some(saved)
-    } else {
-        None
-    };
+    let saved = backup_existing_database(directory, &database)?;
+    if let Some(sidecar) = existing_sidecar(&database)? {
+        return Err(match saved {
+            Some(_) => RestoreError::DatabaseInUse(database),
+            None => RestoreError::OrphanedSidecar { database, sidecar },
+        });
+    }
+    Ok(saved)
+}
+
+fn backup_existing_database(
+    directory: &DataDirectory,
+    database: &Path,
+) -> Result<Option<Backup>, RestoreError> {
+    if !database.try_exists().map_err(restore_io_error(database))? {
+        return Ok(None);
+    }
+    let live = Connection::open(database)?;
+    let saved = back_up(&live, &directory.backups_path(), schema_version(&live)?)?;
+    live.close().map_err(|(_, source)| source)?;
+    Ok(Some(saved))
+}
+
+fn existing_sidecar(database: &Path) -> Result<Option<PathBuf>, RestoreError> {
     for suffix in ["-wal", "-shm"] {
         let mut name = database.as_os_str().to_owned();
         name.push(suffix);
         let sidecar = PathBuf::from(name);
         if sidecar.try_exists().map_err(restore_io_error(&sidecar))? {
-            return Err(match saved {
-                Some(_) => RestoreError::DatabaseInUse(database),
-                None => RestoreError::OrphanedSidecar { database, sidecar },
-            });
+            return Ok(Some(sidecar));
         }
     }
-    Ok(saved)
+    Ok(None)
 }
 
 fn install(directory: &DataDirectory, backup: &Backup) -> Result<(), RestoreError> {

@@ -1,9 +1,9 @@
 use std::ops::RangeInclusive;
 
 use kratos_protocol::{
-    ClientMessage, CommandResult, CreateThread, ListThreads, Permission, Provider, RequiredText,
-    Seq, ServerMessage, ThreadEvent, ThreadEventBody, ThreadId, Timestamp, TurnChanges,
-    WorkspaceId,
+    ClientMessage, CommandResult, CreateThread, EditActivity, ListThreads, Permission, Provider,
+    RequiredText, Seq, ServerMessage, ThreadEvent, ThreadEventBody, ThreadId, Timestamp,
+    TurnChanges, WorkspaceId,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -84,8 +84,7 @@ fn agent_types_match_the_typescript_json() {
 
     let changes = TurnChanges {
         files: vec!["a.rs".into()],
-        edited_since_command: true,
-        ran_command: false,
+        activity: EditActivity::EditedOnly,
     };
     let changes_json = r#"{"files":["a.rs"],"editedSinceCommand":true,"ranCommand":false}"#;
     assert_eq!(json(&changes), changes_json);

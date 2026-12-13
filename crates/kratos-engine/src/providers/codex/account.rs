@@ -1,7 +1,7 @@
 use kratos_codex_client::{Codex, RequestError, methods, types};
 use kratos_protocol::Provider;
 
-use super::actor::{Actor, DeferrableCommand, Done, Reply};
+use super::actor::{Actor, DeferrableCommand, Reply, ServerDone};
 use super::servers::{OutstandingRequest, ServerKey};
 use super::{ProviderError, wire};
 
@@ -21,7 +21,7 @@ impl Actor {
                 Ok(read) => wire::plan(&read),
                 Err(_) => None,
             };
-            Done::Account { plan }
+            ServerDone::Account { plan }.into()
         });
         self.read_usage(key, codex, usage_request, None);
     }
@@ -60,11 +60,12 @@ impl Actor {
                 .request::<methods::RateLimitsRead>(&None)
                 .await
                 .map(Box::new);
-            Done::UsageRead {
+            ServerDone::UsageRead {
                 tracker_generation,
                 result,
                 reply,
             }
+            .into()
         });
     }
 

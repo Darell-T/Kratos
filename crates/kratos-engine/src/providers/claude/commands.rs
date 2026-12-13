@@ -1,77 +1,122 @@
+use std::collections::BTreeMap;
+
+use kratos_protocol::{
+    AccessLimit, ApprovalDecision, ApprovalId, ApprovalOutcome, Message, MessageId, QuestionId,
+    QuestionOutcome, ThreadId, ThreadSettings,
+};
+use kratos_store::{StoreError, ThreadWrite};
+
+use super::ProviderError;
 use super::actor::{Actor, Command};
 use super::settings::check_settings;
+use crate::providers::commands::{CommonActor, Reply, handle_common};
+use crate::providers::queue::QueueHost;
+use crate::store_thread::StoreThread;
+
+impl QueueHost for Actor {
+    const RETRY_NOT_ALLOWED: &'static str =
+        "Only a draft or a message Claude never received can be sent again";
+
+    fn store(&self) -> &StoreThread {
+        &self.store
+    }
+
+    async fn prepare_thread(&mut self, thread_id: &ThreadId) -> Result<(), ProviderError> {
+        self.refuse_if_parked()?;
+        self.load(thread_id).await
+    }
+
+    async fn write<T, F>(&mut self, thread_id: &ThreadId, job: F) -> Result<T, ProviderError>
+    where
+        F: FnOnce(&mut ThreadWrite<'_>) -> Result<T, StoreError> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.write(thread_id, job).await
+    }
+}
+
+impl CommonActor for Actor {
+    async fn dispatch(&mut self, thread_id: &ThreadId) {
+        self.dispatch(thread_id).await;
+    }
+
+    async fn steer(
+        &mut self,
+        thread_id: &ThreadId,
+        message_id: MessageId,
+    ) -> Result<Message, ProviderError> {
+        self.steer(thread_id, message_id).await
+    }
+
+    async fn stop(&mut self, thread_id: &ThreadId, reply: Reply<()>) {
+        self.stop(thread_id, reply).await;
+    }
+
+    fn on_resumed(&mut self, thread_id: &ThreadId, result: &Result<(), ProviderError>) {
+        if result.is_ok()
+            && let Some(thread) = self.threads.get_mut(thread_id)
+        {
+            thread.restarts.reset();
+        }
+    }
+
+    async fn set_settings(
+        &mut self,
+        thread_id: &ThreadId,
+        settings: ThreadSettings,
+    ) -> Result<(), ProviderError> {
+        self.set_settings(thread_id, settings).await
+    }
+
+    fn check_settings(&self, settings: &ThreadSettings) -> Result<(), ProviderError> {
+        check_settings(settings)
+    }
+
+    async fn access(&mut self, thread_id: &ThreadId) -> Result<AccessLimit, ProviderError> {
+        self.load(thread_id)
+            .await
+            .map(|()| self.threads[thread_id].turn_settings().access())
+    }
+
+    fn runs_background_work(&mut self, thread_id: &ThreadId, reply: Reply<bool>) {
+        let runs = self
+            .threads
+            .get(thread_id)
+            .is_some_and(super::threads::ThreadState::holds_background_work);
+        let _ = reply.send(Ok(runs));
+    }
+
+    fn close_archived(&mut self, thread_id: &ThreadId, reply: Reply<()>) {
+        self.close_archived(thread_id, reply);
+    }
+
+    async fn decide(
+        &mut self,
+        approval_id: ApprovalId,
+        decision: ApprovalDecision,
+    ) -> Result<ApprovalOutcome, ProviderError> {
+        self.decide(approval_id, decision).await
+    }
+
+    async fn answer(
+        &mut self,
+        question_id: QuestionId,
+        answers: BTreeMap<String, Vec<String>>,
+        limit: Option<AccessLimit>,
+    ) -> Result<QuestionOutcome, ProviderError> {
+        self.answer(question_id, answers, limit).await
+    }
+}
 
 impl Actor {
-    // #lizard forgives
     pub(super) async fn on_command(&mut self, command: Command) {
         match command {
-            Command::Decide {
-                approval_id,
-                decision,
-                reply,
-            } => {
-                let _ = reply.send(self.decide(approval_id, decision).await);
-            }
-            Command::Answer {
-                question_id,
-                answers,
-                limit,
-                reply,
-            } => {
-                let _ = reply.send(self.answer(question_id, answers, limit).await);
-            }
-            Command::Send {
-                thread_id,
-                message_id,
-                input,
-                origin,
-                reply,
-            } => {
-                let sent = self.send(&thread_id, message_id, input, origin).await;
-                let _ = reply.send(sent);
-                self.dispatch(&thread_id).await;
-            }
-            Command::Steer {
-                thread_id,
-                message_id,
-                reply,
-            } => {
-                let steered = self.steer(&thread_id, message_id).await;
-                let _ = reply.send(steered);
-            }
-            Command::Remove {
-                thread_id,
-                message_id,
-                reply,
-            } => {
-                let removed = self.remove(&thread_id, message_id).await;
-                let _ = reply.send(removed);
-                self.dispatch(&thread_id).await;
-            }
-            Command::Retry {
-                thread_id,
-                message_id,
-                reply,
-            } => {
-                let retried = self.retry(&thread_id, message_id).await;
-                let _ = reply.send(retried);
-                self.dispatch(&thread_id).await;
-            }
+            Command::Common(common) => handle_common(self, common).await,
             Command::Discard {
                 thread_id,
                 message_id,
                 reply,
             } => self.discard(thread_id, message_id, reply).await,
-            Command::Stop { thread_id, reply } => self.stop(&thread_id, reply).await,
-            Command::Continue {
-                thread_id,
-                continuation_id,
-                reply,
-            } => {
-                let continued = self.continue_thread(&thread_id, continuation_id).await;
-                let _ = reply.send(continued);
-                self.dispatch(&thread_id).await;
-            }
             Command::RefreshAccountUsage { reply } => self.refresh_account_usage(reply),
             Command::HoldForUpdate { reply } => self.hold_for_update(reply).await,
             Command::EndUpdateHold { reply } => {
@@ -81,38 +126,7 @@ impl Actor {
             Command::WhenOpen { thread_id, waiter } => {
                 self.when_open(&thread_id, waiter).await;
             }
-            Command::Resume { thread_id, reply } => {
-                let resumed = self.resume(&thread_id).await;
-                let _ = reply.send(resumed);
-                self.dispatch(&thread_id).await;
-            }
-            Command::SetSettings {
-                thread_id,
-                settings,
-                reply,
-            } => {
-                let set = self.set_settings(&thread_id, settings).await;
-                let _ = reply.send(set);
-            }
-            Command::CheckSettings { settings, reply } => {
-                let _ = reply.send(check_settings(&settings));
-            }
-            Command::Access { thread_id, reply } => {
-                let access = self
-                    .load(&thread_id)
-                    .await
-                    .map(|()| self.threads[&thread_id].turn_settings().access());
-                let _ = reply.send(access);
-            }
-            Command::RunsBackgroundWork { thread_id, reply } => {
-                let runs = self
-                    .threads
-                    .get(&thread_id)
-                    .is_some_and(super::threads::ThreadState::holds_background_work);
-                let _ = reply.send(Ok(runs));
-            }
-            Command::Close { thread_id, reply } => self.close_archived(&thread_id, reply),
-            Command::Shutdown { reply } => drop(reply.send(())),
+            Command::Shutdown { .. } => {}
         }
     }
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use kratos_command_safety::DangerousCommandPlatform;
 use kratos_protocol::{
-    CreateThread, CreateWorkspace, MessageOrigin, MessageStatus, RequiredText, TurnId,
+    CreateThread, CreateWorkspace, MessageInput, MessageOrigin, MessageStatus, RequiredText, TurnId,
 };
 use kratos_store::{NewPlace, Store};
 use serde_json::json;
@@ -15,7 +15,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::providers::codex::ProtectedFolders;
-use crate::providers::queue;
+use crate::providers::queue::{self, QueueHost};
 use crate::store_thread;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -91,7 +91,12 @@ impl Harness {
         loop {
             self.actor.attached(thread_id, None).await.unwrap();
             let done = self
-                .completion(|done| matches!(done, Done::Connected { .. } | Done::Attached { .. }))
+                .completion(|done| {
+                    matches!(
+                        done,
+                        Done::Server(ServerDone::Connected { .. }) | Done::Attached { .. }
+                    )
+                })
                 .await;
             if matches!(done.done, Done::Attached { .. }) {
                 return done;
@@ -101,17 +106,17 @@ impl Harness {
     }
 
     async fn send(&mut self, thread_id: &ThreadId, message_id: &MessageId) {
-        self.actor
-            .send(
-                thread_id,
-                message_id.clone(),
-                vec![MessageInput::Text {
-                    text: RequiredText::new("work").unwrap(),
-                }],
-                MessageOrigin::User,
-            )
-            .await
-            .unwrap();
+        queue::send(
+            &mut self.actor,
+            thread_id,
+            message_id.clone(),
+            vec![MessageInput::Text {
+                text: RequiredText::new("work").unwrap(),
+            }],
+            MessageOrigin::User,
+        )
+        .await
+        .unwrap();
     }
 
     async fn completion(&mut self, matches: impl Fn(&Done) -> bool) -> Completion {
@@ -272,15 +277,14 @@ async fn resume_and_continuation_name_the_action_for_the_blocking_message() {
             .await
             .unwrap();
 
-        let result = harness.actor.resume(&harness.thread_id).await;
-        let continued = harness
-            .actor
-            .continue_thread(
-                &harness.thread_id,
-                kratos_protocol::ContinuationId::new("held-continuation".into()),
-            )
-            .await
-            .unwrap();
+        let result = queue::resume(&mut harness.actor, &harness.thread_id).await;
+        let continued = queue::continue_thread(
+            &mut harness.actor,
+            &harness.thread_id,
+            kratos_protocol::ContinuationId::new("held-continuation".into()),
+        )
+        .await
+        .unwrap();
 
         harness.close().await;
         let Err(ProviderError::Conflict(error)) = result else {
@@ -493,7 +497,7 @@ async fn a_start_reply_after_exit_cannot_accept_a_message_or_start_a_turn() {
         "method": "turn/start", "result": { "turn": { "id": "old-turn", "items": [], "status": "inProgress" } },
     })).await;
     let old_reply = harness
-        .completion(|done| matches!(done, Done::StartAnswered { .. }))
+        .completion(|done| matches!(done, Done::Turn(TurnDone::StartAnswered { .. })))
         .await;
 
     harness.exit().await;
@@ -532,7 +536,7 @@ async fn pending_steer() -> (Harness, MessageId) {
         "method": "turn/start", "result": { "turn": { "id": "old-turn", "items": [], "status": "inProgress" } },
     })).await;
     harness
-        .completion(|done| matches!(done, Done::StartAnswered { .. }))
+        .completion(|done| matches!(done, Done::Turn(TurnDone::StartAnswered { .. })))
         .await
         .apply(&mut harness.actor)
         .await;
@@ -648,7 +652,7 @@ async fn a_late_steer_cannot_close_a_replacement_process() {
         )
         .await;
     let old_reply = harness
-        .completion(|done| matches!(done, Done::Steered { .. }))
+        .completion(|done| matches!(done, Done::Turn(TurnDone::Steered { .. })))
         .await;
     harness.exit().await;
     let key = harness.key();
@@ -676,7 +680,7 @@ async fn a_late_steer_cannot_close_a_replacement_process() {
         )
         .await;
     harness
-        .completion(|done| matches!(done, Done::StartAnswered { .. }))
+        .completion(|done| matches!(done, Done::Turn(TurnDone::StartAnswered { .. })))
         .await
         .apply(&mut harness.actor)
         .await;
@@ -710,7 +714,7 @@ async fn a_late_stop_answers_its_waiter() {
         )
         .await;
     let old_reply = harness
-        .completion(|done| matches!(done, Done::Interrupted { .. }))
+        .completion(|done| matches!(done, Done::Turn(TurnDone::Interrupted { .. })))
         .await;
 
     harness.exit().await;
@@ -731,9 +735,9 @@ async fn a_late_delivery_check_cannot_accept_an_uncertain_message() {
         )
         .await;
     let mut steer = harness
-        .completion(|done| matches!(done, Done::Steered { .. }))
+        .completion(|done| matches!(done, Done::Turn(TurnDone::Steered { .. })))
         .await;
-    let Done::Steered { result, .. } = &mut steer.done else {
+    let Done::Turn(TurnDone::Steered { result, .. }) = &mut steer.done else {
         unreachable!("the completion predicate selected a steer")
     };
     *result = Err(RequestError::Rpc {
@@ -742,11 +746,11 @@ async fn a_late_delivery_check_cannot_accept_an_uncertain_message() {
     });
     steer.apply(&mut harness.actor).await;
     let old_reply = harness
-        .completion(|done| matches!(done, Done::DeliveryChecked { .. }))
+        .completion(|done| matches!(done, Done::Turn(TurnDone::DeliveryChecked { .. })))
         .await;
     assert!(matches!(
         &old_reply.done,
-        Done::DeliveryChecked { found: Some(_), .. }
+        Done::Turn(TurnDone::DeliveryChecked { found: Some(_), .. })
     ));
 
     harness.exit().await;
@@ -841,7 +845,7 @@ async fn the_idle_check_asks_a_server_found_busy_again_after_another_idle_time()
 
     harness.actor.retire_idle(past_idle());
     harness
-        .completion(|done| matches!(done, Done::Quiet { .. }))
+        .completion(|done| matches!(done, Done::Server(ServerDone::Quiet { .. })))
         .await
         .apply(&mut harness.actor)
         .await;
@@ -866,7 +870,7 @@ async fn the_idle_check_asks_a_server_found_busy_again_after_another_idle_time()
         "not asked again after another idle time"
     );
     let quiet = harness
-        .completion(|done| matches!(done, Done::Quiet { .. }))
+        .completion(|done| matches!(done, Done::Server(ServerDone::Quiet { .. })))
         .await;
     assert_eq!(
         harness
@@ -907,7 +911,7 @@ async fn close_archived_cancels_a_starting_server_and_waits_for_it_to_close() {
     );
 
     let done = harness
-        .completion(|done| matches!(done, Done::Connected { .. }))
+        .completion(|done| matches!(done, Done::Server(ServerDone::Connected { .. })))
         .await;
     done.apply(&mut harness.actor).await;
 
@@ -987,7 +991,7 @@ async fn a_stop_timeout_kill_starts_no_restart_backoff() {
         )
         .await;
     harness
-        .completion(|done| matches!(done, Done::StartAnswered { .. }))
+        .completion(|done| matches!(done, Done::Turn(TurnDone::StartAnswered { .. })))
         .await
         .apply(&mut harness.actor)
         .await;
@@ -1166,7 +1170,7 @@ async fn late_quiet_reply_does_not_mark_closing_server_keep_alive() {
         .actor
         .retire_idle(Instant::now() + THREAD_IDLE_CLOSE + Duration::from_secs(1));
     let late_quiet = harness
-        .completion(|done| matches!(done, Done::Quiet { .. }))
+        .completion(|done| matches!(done, Done::Server(ServerDone::Quiet { .. })))
         .await;
 
     let (close_tx, close_rx) = oneshot::channel();
@@ -1237,7 +1241,7 @@ async fn answer_start(harness: &mut Harness, turn_id: &str) {
         )
         .await;
     harness
-        .completion(|done| matches!(done, Done::StartAnswered { .. }))
+        .completion(|done| matches!(done, Done::Turn(TurnDone::StartAnswered { .. })))
         .await
         .apply(&mut harness.actor)
         .await;
@@ -1351,9 +1355,9 @@ async fn a_delivery_check_from_before_codex_closed_the_thread_cannot_accept_its_
         )
         .await;
     let mut steer = harness
-        .completion(|done| matches!(done, Done::Steered { .. }))
+        .completion(|done| matches!(done, Done::Turn(TurnDone::Steered { .. })))
         .await;
-    let Done::Steered { result, .. } = &mut steer.done else {
+    let Done::Turn(TurnDone::Steered { result, .. }) = &mut steer.done else {
         unreachable!("the completion predicate selected a steer")
     };
     *result = Err(RequestError::Rpc {
@@ -1362,7 +1366,7 @@ async fn a_delivery_check_from_before_codex_closed_the_thread_cannot_accept_its_
     });
     steer.apply(&mut harness.actor).await;
     let old_check = harness
-        .completion(|done| matches!(done, Done::DeliveryChecked { .. }))
+        .completion(|done| matches!(done, Done::Turn(TurnDone::DeliveryChecked { .. })))
         .await;
 
     harness
@@ -1422,4 +1426,136 @@ async fn another_turn_s_completion_cannot_hide_the_starting_turn_s_early_complet
         }
     );
     assert_eq!(details.running_turn, None, "the new turn already finished");
+}
+
+#[tokio::test]
+async fn record_turn_end_failure_preserves_completed_outcome_and_report_across_detach() {
+    let (mut harness, _) = starting_turn().await;
+    answer_start(&mut harness, "turn-bug2").await;
+    let schema = json!({
+        "type": "object",
+        "properties": { "ok": { "type": "boolean" } },
+        "required": ["ok"],
+        "additionalProperties": false
+    });
+    let report_format: kratos_protocol::ReportFormat = serde_json::from_value(schema).unwrap();
+    let thread = harness.actor.threads.get_mut(&harness.thread_id).unwrap();
+    thread.settings.report_format = Some(report_format.clone());
+    if let Some(turn_settings) = &mut thread.turn_settings {
+        turn_settings.report_format = Some(report_format);
+    }
+    harness
+        .actor
+        .turn_work_mut(&harness.thread_id)
+        .unwrap()
+        .last_reply = Some(r#"{"ok":true}"#.to_owned());
+
+    let database = harness.database();
+    database
+        .execute_batch(
+            "CREATE TRIGGER refuse_turn_end BEFORE INSERT ON thread_events
+             WHEN NEW.event LIKE '%turn_completed%'
+             BEGIN SELECT RAISE(ABORT, 'refuse turn end'); END;",
+        )
+        .unwrap();
+    let native_id = harness.native_id();
+    harness
+        .emit(
+            "turn/completed",
+            json!({ "threadId": native_id,
+                    "turn": { "id": "turn-bug2", "items": [], "status": "completed" } }),
+        )
+        .await;
+    harness.apply_incoming_until(is_turn_completed).await;
+    database
+        .execute_batch("DROP TRIGGER refuse_turn_end")
+        .unwrap();
+    assert!(matches!(
+        harness.actor.threads[&harness.thread_id]
+            .attached()
+            .map(|attached| &attached.turn),
+        Some(crate::providers::codex::threads::TurnState::EndNotRecorded(
+            _
+        ))
+    ));
+
+    harness
+        .actor
+        .detach(&harness.thread_id, "process exited")
+        .await;
+
+    let details = harness.details().await;
+    let thread_id = harness.thread_id.clone();
+    let events = harness
+        .actor
+        .store
+        .call(move |store| {
+            store.events_after(&thread_id, kratos_protocol::Seq::BEFORE_FIRST, 65_536)
+        })
+        .await
+        .unwrap();
+    harness.close().await;
+    assert_eq!(details.running_turn, None);
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.event,
+            kratos_protocol::ThreadEventBody::TurnCompleted {
+                outcome: kratos_protocol::TurnOutcome::Completed,
+                ..
+            }
+        )),
+        "expected preserved Completed outcome in {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.event,
+            kratos_protocol::ThreadEventBody::ItemCompleted {
+                item: kratos_protocol::AgentItem::Report { .. },
+                ..
+            }
+        )),
+        "expected preserved Report item in {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_stop_on_running_turn_sends_one_interrupt_and_wakes_both_waiters() {
+    let (mut harness, _) = starting_turn().await;
+    answer_start(&mut harness, "turn-bug6").await;
+    let (reply_one, mut stopped_one) = oneshot::channel();
+    let (reply_two, mut stopped_two) = oneshot::channel();
+
+    harness.actor.stop(&harness.thread_id, reply_one).await;
+    harness.actor.stop(&harness.thread_id, reply_two).await;
+    harness.held("turn/interrupt").await;
+
+    let requests = harness.control("test/turnRequests", json!({})).await;
+    let interrupt_count = requests
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|request| request["method"] == "turn/interrupt")
+        .count();
+    assert_eq!(interrupt_count, 1, "{requests:?}");
+
+    harness
+        .control(
+            "test/settleTurn",
+            json!({ "method": "turn/interrupt", "result": {} }),
+        )
+        .await;
+    harness
+        .completion(|done| matches!(done, Done::Turn(TurnDone::Interrupted { .. })))
+        .await
+        .apply(&mut harness.actor)
+        .await;
+    harness.close().await;
+    assert!(
+        matches!(stopped_one.try_recv(), Ok(Ok(()))),
+        "{stopped_one:?}"
+    );
+    assert!(
+        matches!(stopped_two.try_recv(), Ok(Ok(()))),
+        "{stopped_two:?}"
+    );
 }

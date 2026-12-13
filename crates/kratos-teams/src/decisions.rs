@@ -10,47 +10,83 @@ use crate::task_plan::Amendment;
 use crate::view::{
     Activity, AfterCommit, Answerer, ApprovedBy, Brief, Finding, FindingStatus, Hold, Phase,
     PlanState, Probe, ProbeRejection, ProbeStatus, Resolution, RulingRecord, Stop, TaskView,
-    UsageLimitAsk, Waiting, Work,
+    WaitPolicy, Waiting, Work,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(untagged)]
 pub enum Decision {
+    Plan(PlanDecision),
+    Hold(HoldDecision),
+    Review(ReviewDecision),
+    Task(TaskDecision),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlanDecision {
     ApprovePlan {
         conditions: Option<String>,
     },
     RevisePlan {
         feedback: String,
     },
-    Answer {
-        text: String,
-    },
-    Rule {
-        not_bug: Vec<FindingId>,
-    },
     PlanChange {
         response: PlanChangeResponse,
         instructions: Option<String>,
     },
-    Direct {
-        text: String,
-    },
-    StepBack,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HoldDecision {
+    Answer { text: String },
     Resume,
-    Accept,
-    Finish {
-        outcome: Finish,
-    },
-    Cancel,
-    KeepProbes {
-        keep: Vec<String>,
-    },
-    ReassignRoles {
-        to: Bindings,
-    },
     KeepWaiting,
     ApproveHandoff,
     DeclineHandoff,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReviewDecision {
+    Rule { not_bug: Vec<FindingId> },
+    Direct { text: String },
+    StepBack,
+    Accept,
+    KeepProbes { keep: Vec<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TaskDecision {
+    Finish { outcome: Finish },
+    Cancel,
+    ReassignRoles { to: Bindings },
+}
+
+impl From<PlanDecision> for Decision {
+    fn from(decision: PlanDecision) -> Self {
+        Decision::Plan(decision)
+    }
+}
+
+impl From<HoldDecision> for Decision {
+    fn from(decision: HoldDecision) -> Self {
+        Decision::Hold(decision)
+    }
+}
+
+impl From<ReviewDecision> for Decision {
+    fn from(decision: ReviewDecision) -> Self {
+        Decision::Review(decision)
+    }
+}
+
+impl From<TaskDecision> for Decision {
+    fn from(decision: TaskDecision) -> Self {
+        Decision::Task(decision)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,26 +144,57 @@ impl fmt::Display for DecisionKind {
     }
 }
 
-impl Decision {
-    // #lizard forgives
+impl PlanDecision {
     pub fn kind(&self) -> DecisionKind {
         match self {
-            Decision::ApprovePlan { .. } => DecisionKind::ApprovePlan,
-            Decision::RevisePlan { .. } => DecisionKind::RevisePlan,
-            Decision::Answer { .. } => DecisionKind::Answer,
-            Decision::Rule { .. } => DecisionKind::Rule,
-            Decision::PlanChange { .. } => DecisionKind::PlanChange,
-            Decision::Direct { .. } => DecisionKind::Direct,
-            Decision::StepBack => DecisionKind::StepBack,
-            Decision::Resume => DecisionKind::Resume,
-            Decision::Accept => DecisionKind::Accept,
-            Decision::Finish { .. } => DecisionKind::Finish,
-            Decision::Cancel => DecisionKind::Cancel,
-            Decision::KeepProbes { .. } => DecisionKind::KeepProbes,
-            Decision::ReassignRoles { .. } => DecisionKind::ReassignRoles,
-            Decision::KeepWaiting => DecisionKind::KeepWaiting,
-            Decision::ApproveHandoff => DecisionKind::ApproveHandoff,
-            Decision::DeclineHandoff => DecisionKind::DeclineHandoff,
+            PlanDecision::ApprovePlan { .. } => DecisionKind::ApprovePlan,
+            PlanDecision::RevisePlan { .. } => DecisionKind::RevisePlan,
+            PlanDecision::PlanChange { .. } => DecisionKind::PlanChange,
+        }
+    }
+}
+
+impl HoldDecision {
+    pub fn kind(&self) -> DecisionKind {
+        match self {
+            HoldDecision::Answer { .. } => DecisionKind::Answer,
+            HoldDecision::Resume => DecisionKind::Resume,
+            HoldDecision::KeepWaiting => DecisionKind::KeepWaiting,
+            HoldDecision::ApproveHandoff => DecisionKind::ApproveHandoff,
+            HoldDecision::DeclineHandoff => DecisionKind::DeclineHandoff,
+        }
+    }
+}
+
+impl ReviewDecision {
+    pub fn kind(&self) -> DecisionKind {
+        match self {
+            ReviewDecision::Rule { .. } => DecisionKind::Rule,
+            ReviewDecision::Direct { .. } => DecisionKind::Direct,
+            ReviewDecision::StepBack => DecisionKind::StepBack,
+            ReviewDecision::Accept => DecisionKind::Accept,
+            ReviewDecision::KeepProbes { .. } => DecisionKind::KeepProbes,
+        }
+    }
+}
+
+impl TaskDecision {
+    pub fn kind(&self) -> DecisionKind {
+        match self {
+            TaskDecision::Finish { .. } => DecisionKind::Finish,
+            TaskDecision::Cancel => DecisionKind::Cancel,
+            TaskDecision::ReassignRoles { .. } => DecisionKind::ReassignRoles,
+        }
+    }
+}
+
+impl Decision {
+    pub fn kind(&self) -> DecisionKind {
+        match self {
+            Decision::Plan(plan) => plan.kind(),
+            Decision::Hold(hold) => hold.kind(),
+            Decision::Review(review) => review.kind(),
+            Decision::Task(task) => task.kind(),
         }
     }
 }
@@ -147,26 +214,22 @@ pub fn allowed_decisions(view: &TaskView) -> Vec<DecisionKind> {
 
 fn waiting_decisions(view: &TaskView, waiting: &Waiting) -> Vec<DecisionKind> {
     use DecisionKind::*;
-    match waiting {
-        Waiting::PlanApproval => vec![ApprovePlan, RevisePlan, Cancel],
-        Waiting::Answer => vec![Answer, Cancel],
-        Waiting::Ruling { .. } => vec![Rule, Accept, Cancel],
-        Waiting::PlanChange => vec![PlanChange, Cancel],
-        Waiting::Findings { .. } => vec![Direct, StepBack, Accept, Cancel],
+    let mut choices = match waiting {
+        Waiting::PlanApproval => vec![ApprovePlan, RevisePlan],
+        Waiting::Answer => vec![Answer],
+        Waiting::Ruling { .. } => vec![Rule, Accept],
+        Waiting::PlanChange => vec![PlanChange],
+        Waiting::Findings { .. } => vec![Direct, StepBack, Accept],
         Waiting::Trouble { left, .. } => trouble_decisions(left),
-        Waiting::UsageLimit {
-            ask: UsageLimitAsk::Handoff,
-            ..
-        } => vec![ApproveHandoff, DeclineHandoff, Cancel],
-        Waiting::UsageLimit {
-            ask: UsageLimitAsk::LongWait { .. },
-            ..
-        } => vec![KeepWaiting, Cancel],
-        Waiting::Approved { .. } if probes_offered(view) => {
-            vec![Direct, Finish, KeepProbes, Cancel]
+        Waiting::UsageLimit { ask, .. } => ask.decisions().to_vec(),
+        Waiting::Approved { .. } => {
+            let mut list = vec![Direct, Finish];
+            list.extend(probes_offered(view).then_some(KeepProbes));
+            list
         }
-        Waiting::Approved { .. } => vec![Direct, Finish, Cancel],
-    }
+    };
+    choices.push(Cancel);
+    choices
 }
 
 fn trouble_decisions(left: &Activity) -> Vec<DecisionKind> {
@@ -182,7 +245,7 @@ fn trouble_decisions(left: &Activity) -> Vec<DecisionKind> {
         (_, Some(Work::Rule { .. })) => &[Rule],
         _ => &[Direct, StepBack, Accept],
     };
-    [&[Resume], fits, &[Cancel]].concat()
+    [&[Resume], fits].concat()
 }
 
 fn probes_offered(view: &TaskView) -> bool {
@@ -193,7 +256,6 @@ fn probes_offered(view: &TaskView) -> bool {
             .any(|probe| probe.status == ProbeStatus::Offered)
 }
 
-// #lizard forgives
 pub(crate) fn apply_decision(
     view: Box<TaskView>,
     decision: Decision,
@@ -208,29 +270,84 @@ pub(crate) fn apply_decision(
         reason: reason.to_owned(),
     };
     match decision {
-        Decision::ApprovePlan { conditions } => approve_plan(view, conditions, seq, &invalid),
-        Decision::RevisePlan { feedback } => revise_plan(view, feedback, seq, &invalid),
-        Decision::Answer { text } => answer(view, text, seq, &invalid),
-        Decision::Rule { not_bug } => rule(view, &not_bug, seq, &invalid),
-        Decision::PlanChange {
+        Decision::Plan(plan) => apply_plan(view, plan, seq, &invalid),
+        Decision::Hold(hold) => apply_hold(view, hold, seq, &invalid),
+        Decision::Review(review) => apply_review(view, review, seq, &invalid),
+        Decision::Task(task) => apply_task(view, task, &invalid),
+    }
+}
+
+fn apply_plan(
+    view: Box<TaskView>,
+    decision: PlanDecision,
+    seq: FactSeq,
+    invalid: Invalid<'_>,
+) -> Result<Box<TaskView>, Rejection> {
+    match decision {
+        PlanDecision::ApprovePlan { conditions } => approve_plan(view, conditions, seq, invalid),
+        PlanDecision::RevisePlan { feedback } => revise_plan(view, feedback, seq, invalid),
+        PlanDecision::PlanChange {
             response,
             instructions,
         } => plan_change(view, response, instructions, seq),
-        Decision::Direct { text } => direct(view, Brief::Direction { text }, seq, &invalid),
-        Decision::StepBack => direct(view, Brief::StepBack, seq, &invalid),
-        Decision::Resume => resume(view, seq),
-        Decision::Accept => accept(view, seq),
-        Decision::Finish { outcome } => Ok(view.close(outcome.into())),
-        Decision::Cancel => Ok(view.close(Outcome::Cancelled)),
-        Decision::KeepProbes { keep } => keep_probes(view, &keep, seq, &invalid),
-        Decision::ReassignRoles { to } => reassign(view, to, &invalid),
-        Decision::KeepWaiting => keep_waiting(view),
-        Decision::ApproveHandoff => hold_limited_turn(view, DecisionKind::ApproveHandoff, |stop| {
-            Hold::HandOff { stop }
-        }),
-        Decision::DeclineHandoff => hold_limited_turn(view, DecisionKind::DeclineHandoff, |stop| {
-            Hold::ToScheduler { stop }
-        }),
+    }
+}
+
+fn apply_hold(
+    view: Box<TaskView>,
+    decision: HoldDecision,
+    seq: FactSeq,
+    invalid: Invalid<'_>,
+) -> Result<Box<TaskView>, Rejection> {
+    match decision {
+        HoldDecision::Answer { text } => answer(view, text, seq, invalid),
+        HoldDecision::Resume => resume(view, seq),
+        HoldDecision::KeepWaiting => {
+            hold_limited_turn(view, DecisionKind::KeepWaiting, |stop| Hold::ToScheduler {
+                stop,
+                wait_policy: WaitPolicy::UserAcceptedWait,
+            })
+        }
+        HoldDecision::ApproveHandoff => {
+            hold_limited_turn(view, DecisionKind::ApproveHandoff, |stop| Hold::HandOff {
+                stop,
+            })
+        }
+        HoldDecision::DeclineHandoff => {
+            hold_limited_turn(view, DecisionKind::DeclineHandoff, |stop| {
+                Hold::ToScheduler {
+                    stop,
+                    wait_policy: WaitPolicy::EnforceCap,
+                }
+            })
+        }
+    }
+}
+
+fn apply_review(
+    view: Box<TaskView>,
+    decision: ReviewDecision,
+    seq: FactSeq,
+    invalid: Invalid<'_>,
+) -> Result<Box<TaskView>, Rejection> {
+    match decision {
+        ReviewDecision::Rule { not_bug } => rule(view, &not_bug, seq, invalid),
+        ReviewDecision::Direct { text } => direct(view, Brief::Direction { text }, seq, invalid),
+        ReviewDecision::StepBack => direct(view, Brief::StepBack, seq, invalid),
+        ReviewDecision::Accept => accept(view, seq),
+        ReviewDecision::KeepProbes { keep } => keep_probes(view, &keep, seq, invalid),
+    }
+}
+
+fn apply_task(
+    view: Box<TaskView>,
+    decision: TaskDecision,
+    invalid: Invalid<'_>,
+) -> Result<Box<TaskView>, Rejection> {
+    match decision {
+        TaskDecision::Finish { outcome } => Ok(view.close(outcome.into())),
+        TaskDecision::Cancel => Ok(view.close(Outcome::Cancelled)),
+        TaskDecision::ReassignRoles { to } => reassign(view, to, invalid),
     }
 }
 
@@ -250,10 +367,6 @@ fn not_blank(text: &str, what: &str, invalid: Invalid<'_>) -> Result<(), Rejecti
     Ok(())
 }
 
-#[expect(
-    clippy::unreachable,
-    reason = "apply_decision checks allowed_decisions first; the phase is not passed in as a type yet"
-)]
 fn approve_plan(
     mut view: Box<TaskView>,
     conditions: Option<String>,
@@ -263,20 +376,16 @@ fn approve_plan(
     if let Some(text) = &conditions {
         not_blank(text, "the conditions", invalid)?;
     }
-    let PlanState::Drafted {
-        plan,
-        author,
-        revision,
-    } = mem::replace(&mut view.plan, PlanState::NoPlan)
+    let (
+        Phase::Waiting {
+            waiting: Waiting::PlanApproval,
+        },
+        PlanState::Drafted(record),
+    ) = (&view.phase, mem::replace(&mut view.plan, PlanState::NoPlan))
     else {
-        unreachable!("plan approval waits for a drafted plan");
+        return Err(not_allowed(&view, DecisionKind::ApprovePlan));
     };
-    view.plan = PlanState::Approved {
-        plan,
-        author,
-        revision,
-        conditions,
-    };
+    view.plan = PlanState::Approved { record, conditions };
     view.begin_step(
         Work::Implement {
             brief: Brief::Planned,
@@ -285,10 +394,6 @@ fn approve_plan(
     )
 }
 
-#[expect(
-    clippy::unreachable,
-    reason = "apply_decision checks allowed_decisions first; the phase is not passed in as a type yet"
-)]
 fn revise_plan(
     view: Box<TaskView>,
     feedback: String,
@@ -296,20 +401,22 @@ fn revise_plan(
     invalid: Invalid<'_>,
 ) -> Result<Box<TaskView>, Rejection> {
     not_blank(&feedback, "the feedback", invalid)?;
-    let PlanState::Drafted { author, .. } = &view.plan else {
-        unreachable!("plan revision waits for a drafted plan");
+    let (
+        Phase::Waiting {
+            waiting: Waiting::PlanApproval,
+        },
+        PlanState::Drafted(record),
+    ) = (&view.phase, &view.plan)
+    else {
+        return Err(not_allowed(&view, DecisionKind::RevisePlan));
     };
     let work = Work::Plan {
-        author: *author,
+        author: record.author,
         feedback: Some(feedback),
     };
     view.begin_step(work, seq)
 }
 
-#[expect(
-    clippy::unreachable,
-    reason = "apply_decision checks allowed_decisions first; the phase is not passed in as a type yet"
-)]
 fn answer(
     view: Box<TaskView>,
     text: String,
@@ -318,7 +425,7 @@ fn answer(
 ) -> Result<Box<TaskView>, Rejection> {
     not_blank(&text, "the answer", invalid)?;
     let Some(question) = view.pending_question() else {
-        unreachable!("Answer is allowed only while a question is pending");
+        return Err(not_allowed(&view, DecisionKind::Answer));
     };
     let resolution = Resolution::Answered {
         question: question.text.clone(),
@@ -328,63 +435,46 @@ fn answer(
     view.resume_step(resolution, seq)
 }
 
-#[expect(
-    clippy::unreachable,
-    reason = "apply_decision checks allowed_decisions first; the phase is not passed in as a type yet"
-)]
 fn rule(
     mut view: Box<TaskView>,
     not_bug: &[FindingId],
     seq: FactSeq,
     invalid: Invalid<'_>,
 ) -> Result<Box<TaskView>, Rejection> {
-    let Phase::Waiting { waiting } = &view.phase else {
-        unreachable!("Rule is allowed only while waiting for a ruling");
+    let Some((disputed, commit)) = view.pending_ruling() else {
+        return Err(not_allowed(&view, DecisionKind::Rule));
     };
-    let (disputed, commit) = match waiting {
-        Waiting::Ruling { disputed, commit } => (disputed.clone(), commit.clone()),
-        Waiting::Trouble {
-            left: Activity::Turn { turn, .. },
-            ..
-        } => {
-            let Work::Rule { disputed, commit } = &turn.work else {
-                unreachable!("Rule is allowed in trouble only after a ruling step");
-            };
-            (disputed.clone(), commit.clone())
-        }
-        _ => unreachable!("Rule is allowed only for a pending or failed ruling"),
-    };
+    let (disputed, commit) = (disputed.to_vec(), commit.clone());
     if let Some(stranger) = not_bug.iter().find(|id| !disputed.contains(id)) {
         return Err(invalid(&format!("{stranger} is not a disputed finding")));
     }
-    for id in &disputed {
-        let verdict = if not_bug.contains(id) {
+    view.rulings.extend(disputed.iter().map(|id| RulingRecord {
+        finding: *id,
+        verdict: if not_bug.contains(id) {
             RulingVerdict::NotBug
         } else {
             RulingVerdict::Bug
-        };
-        view.rulings.push(RulingRecord {
-            finding: *id,
-            verdict,
-            reason: String::new(),
-            by: Answerer::User,
-        });
-    }
+        },
+        reason: String::new(),
+        by: Answerer::User,
+    }));
     view.apply_rulings(not_bug, &disputed, commit, seq)
 }
 
-#[expect(
-    clippy::unreachable,
-    reason = "apply_decision checks allowed_decisions first; the phase is not passed in as a type yet"
-)]
 fn plan_change(
     mut view: Box<TaskView>,
     response: PlanChangeResponse,
     instructions: Option<String>,
     seq: FactSeq,
 ) -> Result<Box<TaskView>, Rejection> {
-    let Some(request) = view.pending_plan_change().cloned() else {
-        unreachable!("PlanChange is allowed only while a plan change is pending");
+    let (
+        Phase::Waiting {
+            waiting: Waiting::PlanChange,
+        },
+        Some(request),
+    ) = (&view.phase, view.pending_plan_change().cloned())
+    else {
+        return Err(not_allowed(&view, DecisionKind::PlanChange));
     };
     if response == PlanChangeResponse::Replan {
         return replan(view, &request.reason, instructions, seq);
@@ -413,16 +503,7 @@ fn replan(
 ) -> Result<Box<TaskView>, Rejection> {
     view.suspended.clear();
     view.plan = match mem::replace(&mut view.plan, PlanState::NoPlan) {
-        PlanState::Approved {
-            plan,
-            author,
-            revision,
-            ..
-        } => PlanState::Drafted {
-            plan,
-            author,
-            revision,
-        },
+        PlanState::Approved { record, .. } => PlanState::Drafted(record),
         other => other,
     };
     let feedback = match instructions {
@@ -523,13 +604,6 @@ fn hold_limited_turn(
     let turn = turn.clone();
     let hold = Some(hold(stop.clone()));
     Ok(view.active(Activity::Turn { turn, hold }))
-}
-
-fn keep_waiting(view: Box<TaskView>) -> Result<Box<TaskView>, Rejection> {
-    hold_limited_turn(view, DecisionKind::KeepWaiting, |mut stop| {
-        stop.user_accepted_wait = true;
-        Hold::ToScheduler { stop }
-    })
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

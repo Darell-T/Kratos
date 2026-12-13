@@ -1,9 +1,15 @@
 use std::fs;
 use std::path::PathBuf;
 
-use kratos_teams::decisions::{Decision, DecisionKind, PlanChangeResponse, allowed_decisions};
-use kratos_teams::evidence::ProbeCapture;
-use kratos_teams::facts::{Disposition, Ended, Fact, HandoffOutcome, ProbePolicy, StoredFact};
+use kratos_teams::decisions::{
+    Decision, DecisionKind, HoldDecision, PlanChangeResponse, PlanDecision, ReviewDecision,
+    TaskDecision, allowed_decisions,
+};
+use kratos_teams::evidence::{CapturedText, ProbeCapture};
+use kratos_teams::facts::{
+    Disposition, Ended, Fact, HandoffOutcome, MessageFact, ProbePolicy, QuotaFact, StepFact,
+    StoredFact, TaskFact,
+};
 use kratos_teams::fold::fold;
 use kratos_teams::members::Role;
 use kratos_teams::next_step::{Step, next_step};
@@ -117,9 +123,9 @@ fn question() -> ScriptedTask {
         ],
         vec![reviewer_asks("Why reuse the session helper?"), approves()],
     );
-    task.decide(Decision::Answer {
+    task.decide(Decision::Hold(HoldDecision::Answer {
         text: "It is not.".to_owned(),
-    });
+    }));
     task
 }
 
@@ -129,12 +135,12 @@ fn question_no_planner() -> ScriptedTask {
         vec![reviewer_asks("Why reuse the session helper?"), approves()],
     ));
     task.run();
-    task.decide(Decision::Answer {
+    task.decide(Decision::Hold(HoldDecision::Answer {
         text: "Postgres.".to_owned(),
-    });
-    task.decide(Decision::Answer {
+    }));
+    task.decide(Decision::Hold(HoldDecision::Answer {
         text: "Because the task says so.".to_owned(),
-    });
+    }));
     task
 }
 
@@ -168,7 +174,9 @@ fn dispute() -> ScriptedTask {
         RulingVerdict::Bug,
     )])]));
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     task
 }
 
@@ -177,7 +185,7 @@ fn dispute_no_planner() -> ScriptedTask {
     script_.planner.clear();
     let mut task = Task::two().script(script_);
     task.run();
-    task.decide(Decision::Rule { not_bug: vec![] });
+    task.decide(Decision::Review(ReviewDecision::Rule { not_bug: vec![] }));
     task
 }
 
@@ -191,11 +199,13 @@ fn plan_change() -> ScriptedTask {
         vec![approves()],
     ));
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
-    task.decide(Decision::PlanChange {
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
+    task.decide(Decision::Plan(PlanDecision::PlanChange {
         response: PlanChangeResponse::Allow,
         instructions: Some("Touch only session.rs.".to_owned()),
-    });
+    }));
     task
 }
 
@@ -208,7 +218,9 @@ fn scope() -> ScriptedTask {
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     task
 }
 
@@ -220,7 +232,7 @@ fn limit() -> ScriptedTask {
     .into();
     let mut task = Task::two().account_handoff().script(script_);
     task.run();
-    task.decide(Decision::ApproveHandoff);
+    task.decide(Decision::Hold(HoldDecision::ApproveHandoff));
     task
 }
 
@@ -235,10 +247,12 @@ fn planning_on() -> ScriptedTask {
         .plan_first()
         .script(script(vec![plan_ready(), implements()], vec![approves()]));
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
-    task.decide(Decision::Finish {
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
+    task.decide(Decision::Task(TaskDecision::Finish {
         outcome: kratos_teams::decisions::Finish::Merged,
-    });
+    }));
     task
 }
 
@@ -253,24 +267,24 @@ fn steering() -> ScriptedTask {
     script_commands(&mut script_, "cmd1", vec![fails(), passes()]);
     let mut task = Task::two().script(script_);
     task.step_until(|task| matches!(task.next(), Step::Run { .. }));
-    task.record(Fact::UserMessage {
+    task.record(Fact::Message(MessageFact::UserMessage {
         delivery: delivery("d1"),
         member: coder(),
         text: "Use tabs.".to_owned(),
-    });
-    task.record(Fact::MessageDisposed {
+    }));
+    task.record(Fact::Message(MessageFact::MessageDisposed {
         delivery: delivery("d1"),
         how: Disposition::Steered,
-    });
-    task.record(Fact::UserMessage {
+    }));
+    task.record(Fact::Message(MessageFact::UserMessage {
         delivery: delivery("d2"),
         member: coder(),
         text: "Also add a logout link.".to_owned(),
-    });
-    task.record(Fact::MessageDisposed {
+    }));
+    task.record(Fact::Message(MessageFact::MessageDisposed {
         delivery: delivery("d2"),
         how: Disposition::Queued,
-    });
+    }));
     task.run();
     task
 }
@@ -278,7 +292,7 @@ fn steering() -> ScriptedTask {
 fn cancel() -> ScriptedTask {
     let mut task = Task::two().script(script(vec![implements()], vec![approves()]));
     task.step_until(|task| matches!(task.next(), Step::Run { run } if run.role == Role::Reviewer));
-    task.decide(Decision::Cancel);
+    task.decide(Decision::Task(TaskDecision::Cancel));
     task
 }
 
@@ -293,9 +307,9 @@ fn roles() -> ScriptedTask {
     script_commands(&mut script_, "cmd1", vec![fails(), passes()]);
     let mut task = Task::two().script(script_);
     task.step_until(|task| matches!(task.next(), Step::Run { run } if run.role == Role::Reviewer));
-    task.decide_while_working(Decision::ReassignRoles {
+    task.decide_while_working(Decision::Task(TaskDecision::ReassignRoles {
         to: swapped_members(),
-    });
+    }));
     task.run();
     task
 }
@@ -325,8 +339,10 @@ fn probes() -> ScriptedTask {
     script_commands(&mut script_, "cmd1", vec![fails(), passes()]);
     script_.probes = vec![ProbeCapture {
         path: probe.to_owned(),
-        content: Some("#[test] fn null_session() {}".to_owned()),
-        truncated: false,
+        content: Some(CapturedText {
+            text: "#[test] fn null_session() {}".to_owned(),
+            truncated: false,
+        }),
     }];
     let policy = ProbePolicy::Delegated {
         constraints: ProbeConstraints {
@@ -400,7 +416,7 @@ fn lane_2_a_report_that_is_invalid_twice_pauses_the_task_for_the_user_after_the_
     );
     let reports = log
         .iter()
-        .filter(|f| matches!(f.fact, Fact::TurnEnded { .. }))
+        .filter(|f| matches!(f.fact, Fact::Step(StepFact::TurnEnded { .. })))
         .count();
     assert_eq!(reports, 2);
     assert_eq!(
@@ -440,42 +456,42 @@ fn lane_4_three_rounds_that_end_with_blocking_findings_pause_at_the_cap() {
 }
 
 fn question_routes(log: &[StoredFact]) -> Vec<(Role, &'static str, bool)> {
-    let mut routes = Vec::new();
-    for (index, stored) in log.iter().enumerate() {
-        let Fact::TurnEnded { ended, .. } = &stored.fact else {
-            continue;
-        };
-        let Ended::Reported { reported } = &**ended else {
-            continue;
-        };
-        if !is_question(reported) {
-            continue;
-        }
-        let before = view_of(&log[..index]);
-        let Phase::Active {
-            activity: Activity::Turn { turn, .. },
-        } = &before.phase
-        else {
-            panic!("a question ends a turn");
-        };
-        let after = view_of(&log[..=index]);
-        let to = match &after.phase {
-            Phase::Waiting {
-                waiting: Waiting::Answer,
-            } => "user",
-            Phase::Active {
-                activity: Activity::Turn { turn, .. },
-            } if matches!(turn.work, Work::Answer { .. }) => "planner",
-            other => panic!("a question went to {other:?}"),
-        };
-        let resumed = log[index + 1..].iter().enumerate().any(|(offset, _)| {
-            let later = view_of(&log[..index + 2 + offset]);
-            matches!(&later.phase, Phase::Active { activity: Activity::Turn { turn: again, .. } }
-                if again.step == turn.step && again.message != turn.message)
-        });
-        routes.push((turn.work.role(), to, resumed));
+    (0..log.len())
+        .filter_map(|index| question_route(log, index))
+        .collect()
+}
+
+fn question_route(log: &[StoredFact], index: usize) -> Option<(Role, &'static str, bool)> {
+    let Fact::Step(StepFact::TurnEnded { ended, .. }) = &log[index].fact else {
+        return None;
+    };
+    let Ended::Reported { reported } = &**ended else {
+        return None;
+    };
+    if !is_question(reported) {
+        return None;
     }
-    routes
+    let Phase::Active {
+        activity: Activity::Turn { turn, .. },
+    } = &view_of(&log[..index]).phase
+    else {
+        panic!("a question ends a turn");
+    };
+    let to = match &view_of(&log[..=index]).phase {
+        Phase::Waiting {
+            waiting: Waiting::Answer,
+        } => "user",
+        Phase::Active {
+            activity: Activity::Turn { turn, .. },
+        } if matches!(turn.work, Work::Answer { .. }) => "planner",
+        other => panic!("a question went to {other:?}"),
+    };
+    let resumed = log[index + 1..].iter().enumerate().any(|(offset, _)| {
+        let later = view_of(&log[..index + 2 + offset]);
+        matches!(&later.phase, Phase::Active { activity: Activity::Turn { turn: again, .. } }
+            if again.step == turn.step && again.message != turn.message)
+    });
+    Some((turn.work.role(), to, resumed))
 }
 
 fn is_question(reported: &Reported) -> bool {
@@ -568,9 +584,9 @@ fn lane_7_a_plan_change_pauses_for_the_user_and_the_implementers_next_brief_carr
         .position(|f| {
             matches!(
                 f.fact,
-                Fact::UserDecided {
-                    decision: Decision::PlanChange { .. }
-                }
+                Fact::Task(TaskFact::UserDecided {
+                    decision: Decision::Plan(PlanDecision::PlanChange { .. })
+                })
             )
         })
         .expect("the user decided");
@@ -615,7 +631,7 @@ fn lane_9_a_usage_limit_completes_one_logical_step_once_with_a_distinct_continua
     let scheduled: Vec<_> = log
         .iter()
         .filter_map(|f| match &f.fact {
-            Fact::ContinuationScheduled { message, .. } => Some(message.clone()),
+            Fact::Quota(QuotaFact::ContinuationScheduled { message, .. }) => Some(message.clone()),
             _ => None,
         })
         .collect();

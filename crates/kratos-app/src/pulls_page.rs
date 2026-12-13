@@ -1,7 +1,4 @@
-use std::{
-    path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -177,12 +174,19 @@ impl Render for DraggedPull {
     }
 }
 
+#[derive(Default)]
+enum ContextMenu {
+    #[default]
+    Closed,
+    Open(Box<PullRequest>, Point<Pixels>),
+}
+
 pub(crate) struct PullsPage {
     folder: PathBuf,
     shown: Shown,
     filter: Filter,
     in_tabs: Vec<u32>,
-    menu: Option<(PullRequest, Point<Pixels>)>,
+    menu: ContextMenu,
     table_scroll: ScrollHandle,
     search: Entity<TextareaState>,
     _search_changed: Subscription,
@@ -249,7 +253,7 @@ impl PullsPage {
             shown: Shown::Unread,
             filter: Filter::Open,
             in_tabs: Vec::new(),
-            menu: None,
+            menu: ContextMenu::Closed,
             table_scroll: ScrollHandle::new(),
             search,
             _search_changed: search_changed,
@@ -269,12 +273,15 @@ impl PullsPage {
     }
 
     fn open(&mut self, pull: PullRequest, opening: Opening, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.menu = ContextMenu::Closed;
         cx.emit(OpenPull { pull, opening });
     }
 
     fn menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (pull, at) = self.menu.clone()?;
+        let ContextMenu::Open(pull, at) = &self.menu else {
+            return None;
+        };
+        let (pull, at) = ((**pull).clone(), *at);
         let item = |id: &'static str, name: &'static str, keys: Option<&'static str>, opening| {
             let pull = pull.clone();
             menu::item(id)
@@ -288,7 +295,7 @@ impl PullsPage {
             at,
             220.,
             cx.listener(|page, _, _, cx| {
-                page.menu = None;
+                page.menu = ContextMenu::Closed;
                 cx.notify();
             }),
             [
@@ -636,6 +643,7 @@ mod tests {
             seconds_since_1970("2024-02-29T00:00:00Z"),
             Some(1_709_164_800)
         );
+        assert_eq!(seconds_since_1970("2025-02-29T00:00:00Z"), None);
         assert_eq!(seconds_since_1970("yesterday"), None);
     }
 

@@ -24,13 +24,17 @@ const TAB_WIDTH: f32 = 220.;
 const TAB_MIN_WIDTH: f32 = 104.;
 const TAB_ICON_SIZE: f32 = 15.;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ThreadActivity {
+    Idle,
+    Working,
+    NeedsYou,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum TabIcon {
-    Provider(Provider),
-    Working(Provider),
-    NeedsYou(Provider),
-    Settings,
-    PullRequests,
+    Provider(Provider, ThreadActivity),
+    Icon(Icon),
 }
 
 pub(crate) struct TabItem {
@@ -48,18 +52,39 @@ pub(crate) enum TabAction {
 pub(crate) type OnTabAction = Rc<dyn Fn(usize, TabAction, &mut Window, &mut App)>;
 pub(crate) type OnDropPull = Rc<dyn Fn(&DraggedPull, &mut Window, &mut App)>;
 
+pub(crate) struct Toggle {
+    pub(crate) active: bool,
+    pub(crate) action: WindowAction,
+}
+
+pub(crate) enum NavButton {
+    Disabled,
+    Enabled(WindowAction),
+}
+
+pub(crate) enum PullDrop {
+    Disabled,
+    Active(OnDropPull),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowChrome {
+    Windowed,
+    Fullscreen,
+}
+
 pub(crate) struct TitleBarProps {
     pub(crate) tabs: Vec<TabItem>,
     pub(crate) on_tab: OnTabAction,
     pub(crate) new_tab: WindowAction,
-    pub(crate) back: Option<WindowAction>,
-    pub(crate) forward: Option<WindowAction>,
-    pub(crate) sidebar: (bool, WindowAction),
-    pub(crate) session: Option<(bool, WindowAction)>,
-    pub(crate) terminal: (bool, WindowAction),
+    pub(crate) back: NavButton,
+    pub(crate) forward: NavButton,
+    pub(crate) sidebar: Toggle,
+    pub(crate) session: Option<Toggle>,
+    pub(crate) terminal: Toggle,
     pub(crate) usage: Entity<UsageStack>,
-    pub(crate) drop_pull: Option<OnDropPull>,
-    pub(crate) is_fullscreen: bool,
+    pub(crate) drop_pull: PullDrop,
+    pub(crate) chrome: WindowChrome,
     pub(crate) tab_scroll: ScrollHandle,
 }
 
@@ -70,12 +95,12 @@ pub(crate) fn title_bar(props: TitleBarProps) -> impl IntoElement {
         new_tab,
         back,
         forward,
-        sidebar: (sidebar_open, toggle_sidebar),
+        sidebar,
         session,
-        terminal: (terminal_open, toggle_terminal),
+        terminal,
         usage,
         drop_pull,
-        is_fullscreen,
+        chrome,
         tab_scroll,
     } = props;
     let left_padding = if cfg!(target_os = "macos") {
@@ -90,16 +115,16 @@ pub(crate) fn title_bar(props: TitleBarProps) -> impl IntoElement {
         .p(px(2.))
         .rounded(px(9.))
         .border_1()
-        .border_color(if sidebar_open {
+        .border_color(if sidebar.active {
             gpui::transparent_black().into()
         } else {
             theme::ink(0.08)
         })
-        .when(!sidebar_open, |pill| pill.bg(theme::floating()))
+        .when(!sidebar.active, |pill| pill.bg(theme::floating()))
         .child(nav_button(
             "sidebar-toggle",
             Icon::PANEL_LEFT,
-            Some(toggle_sidebar),
+            NavButton::Enabled(sidebar.action),
         ))
         .child(nav_button("back", Icon::CHEVRON_LEFT, back))
         .child(nav_button("forward", Icon::CHEVRON_RIGHT, forward));
@@ -107,11 +132,15 @@ pub(crate) fn title_bar(props: TitleBarProps) -> impl IntoElement {
         .flex()
         .flex_none()
         .items_center()
-        .when(sidebar_open, |controls| {
+        .when(sidebar.active, |controls| {
             controls.w(px(sidebar::WIDTH - left_padding))
         })
         .mr(px(10.))
         .child(nav_pill);
+    let drop_target = match drop_pull {
+        PullDrop::Active(on_drop) => Some(on_drop),
+        PullDrop::Disabled => None,
+    };
     let bar = div()
         .id("title-bar")
         .h(px(HEIGHT))
@@ -133,7 +162,7 @@ pub(crate) fn title_bar(props: TitleBarProps) -> impl IntoElement {
                 .items_center()
                 .gap(px(4.))
                 .rounded(px(8.))
-                .when_some(drop_pull, |tabs, on_drop| {
+                .when_some(drop_target, |tabs, on_drop| {
                     tabs.occlude()
                         .drag_over::<DraggedPull>(|style, _, _, _| style.bg(theme::hover()))
                         .on_drop(move |pull: &DraggedPull, window, cx| on_drop(pull, window, cx))
@@ -163,14 +192,12 @@ pub(crate) fn title_bar(props: TitleBarProps) -> impl IntoElement {
                 )
                 .child(div().flex_1().min_w(px(24.))),
         )
-        .child(
-            pane_toggle_button("terminal-toggle", Icon::TERMINAL, terminal_open)
-                .on_click(move |_, window, cx| toggle_terminal(window, cx)),
-        )
-        .children(session.map(|(open, toggle_card)| {
-            pane_toggle_button("session-toggle", Icon::DETAILS, open)
-                .on_click(move |_, window, cx| toggle_card(window, cx))
-        }))
+        .child(pane_toggle_button(
+            "terminal-toggle",
+            Icon::TERMINAL,
+            terminal,
+        ))
+        .children(session.map(|toggle| pane_toggle_button("session-toggle", Icon::DETAILS, toggle)))
         .child(div().w(px(6.)))
         .child(usage);
     let bar = if cfg!(target_os = "windows") {
@@ -178,7 +205,7 @@ pub(crate) fn title_bar(props: TitleBarProps) -> impl IntoElement {
     } else {
         bar.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
     };
-    if cfg!(target_os = "macos") || is_fullscreen {
+    if cfg!(target_os = "macos") || chrome == WindowChrome::Fullscreen {
         bar
     } else {
         bar.children(CaptionButton::ALL.map(CaptionButton::render))
@@ -197,7 +224,11 @@ fn bar_icon_button(id: &'static str) -> Stateful<Div> {
         .rounded(px(7.))
 }
 
-fn nav_button(id: &'static str, icon: Icon, action: Option<WindowAction>) -> impl IntoElement {
+fn nav_button(id: &'static str, icon: Icon, button: NavButton) -> impl IntoElement {
+    let action = match button {
+        NavButton::Enabled(action) => Some(action),
+        NavButton::Disabled => None,
+    };
     let enabled = action.is_some();
     bar_icon_button(id)
         .when(enabled, |button| {
@@ -216,10 +247,12 @@ fn nav_button(id: &'static str, icon: Icon, action: Option<WindowAction>) -> imp
         ))
 }
 
-fn pane_toggle_button(id: &'static str, icon: Icon, active: bool) -> Stateful<Div> {
+fn pane_toggle_button(id: &'static str, icon: Icon, toggle: Toggle) -> Stateful<Div> {
+    let Toggle { active, action } = toggle;
     bar_icon_button(id)
         .when(active, |button| button.bg(theme::on_glass()))
         .hover(|style| style.bg(theme::hover()))
+        .on_click(move |_, window, cx| action(window, cx))
         .child(icon.render(
             16.,
             if active {
@@ -235,25 +268,22 @@ fn tab_element(index: usize, item: TabItem, on_tab: &OnTabAction) -> impl IntoEl
     let select = on_tab.clone();
     let close_middle = on_tab.clone();
     let icon = match item.icon {
-        TabIcon::Provider(provider) => provider
+        TabIcon::Provider(provider, ThreadActivity::Idle) => provider
             .mark()
             .render(TAB_ICON_SIZE, provider.tint())
             .into_any_element(),
-        TabIcon::Working(provider) => sheen(
+        TabIcon::Provider(provider, ThreadActivity::Working) => sheen(
             move || provider.mark().render(TAB_ICON_SIZE, provider.tint()),
             TAB_ICON_SIZE,
             ("tab-working", index),
         )
         .into_any_element(),
-        TabIcon::NeedsYou(provider) => breathing(
+        TabIcon::Provider(provider, ThreadActivity::NeedsYou) => breathing(
             provider.mark().render(TAB_ICON_SIZE, provider.tint()),
             ("tab-needs-you", index),
         )
         .into_any_element(),
-        TabIcon::Settings => Icon::SETTINGS
-            .render(TAB_ICON_SIZE, theme::text_muted())
-            .into_any_element(),
-        TabIcon::PullRequests => Icon::PULL_REQUEST
+        TabIcon::Icon(icon) => icon
             .render(TAB_ICON_SIZE, theme::text_muted())
             .into_any_element(),
     };

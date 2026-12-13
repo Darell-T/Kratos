@@ -228,64 +228,83 @@ const PUNCTUATION: &str = "()[]{},;.:";
 
 pub(crate) fn highlight(line: &str) -> Vec<(Range<usize>, Token)> {
     let mut tokens = Vec::new();
-    let mut chars = line.char_indices().peekable();
-    while let Some((start, char)) = chars.next() {
-        if line[start..].starts_with("//") {
-            tokens.push((start..line.len(), Token::Comment));
+    let mut cursor = 0;
+    while let Some(ch) = line[cursor..].chars().next() {
+        if line[cursor..].starts_with("//") {
+            tokens.push((cursor..line.len(), Token::Comment));
             break;
         }
-        let end = if char == '"' {
-            chars
-                .find(|&(_, c)| c == '"')
-                .map_or(line.len(), |(end, _)| end + 1)
-        } else if char.is_alphanumeric() || char == '_' {
-            word_end(line, start, char.is_ascii_digit())
-        } else if OPERATORS.contains(char) {
-            line[start..]
-                .find(|c: char| !OPERATORS.contains(c))
-                .map_or(line.len(), |end| start + end)
-        } else {
-            start + char.len_utf8()
-        };
-        while chars.next_if(|&(index, _)| index < end).is_some() {}
-        let token = match char {
-            '"' => Some(Token::String),
-            _ if char.is_ascii_digit() => Some(Token::Number),
-            _ if char.is_alphabetic() || char == '_' => word_token(line, start..end),
-            _ if OPERATORS.contains(char) => Some(Token::Operator),
-            _ if PUNCTUATION.contains(char) => Some(Token::Punctuation),
-            _ => None,
-        };
-        tokens.extend(token.map(|token| (start..end, token)));
+        let (end, token) = next_token(line, cursor, ch);
+        tokens.extend(token.map(|token| (cursor..end, token)));
+        cursor = end;
     }
     tokens
 }
 
+fn next_token(line: &str, start: usize, ch: char) -> (usize, Option<Token>) {
+    if ch == '"' {
+        let end = line[start + 1..]
+            .find('"')
+            .map_or(line.len(), |offset| start + 2 + offset);
+        return (end, Some(Token::String));
+    }
+    if ch.is_alphanumeric() || ch == '_' {
+        let end = word_end(line, start, ch.is_ascii_digit());
+        let token = if ch.is_ascii_digit() {
+            Some(Token::Number)
+        } else if ch.is_alphabetic() || ch == '_' {
+            word_token(line, start..end)
+        } else {
+            None
+        };
+        return (end, token);
+    }
+    if OPERATORS.contains(ch) {
+        let end = line[start..]
+            .find(|c: char| !OPERATORS.contains(c))
+            .map_or(line.len(), |offset| start + offset);
+        return (end, Some(Token::Operator));
+    }
+    (
+        start + ch.len_utf8(),
+        PUNCTUATION.contains(ch).then_some(Token::Punctuation),
+    )
+}
+
 fn word_token(line: &str, range: Range<usize>) -> Option<Token> {
     let word = &line[range.clone()];
-    let before = &line[..range.start];
-    let after = &line[range.end..];
-    let shouting = word.len() > 1
-        && word
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-    if word == "self" {
-        Some(Token::SelfValue)
-    } else if word == "true" || word == "false" {
-        Some(Token::Boolean)
-    } else if KEYWORDS.contains(&word) {
-        Some(Token::Keyword)
-    } else if shouting {
-        Some(Token::Constant)
-    } else if word.starts_with(char::is_uppercase) {
-        Some(Token::Type)
-    } else if after.starts_with('(') || after.starts_with("::<") || after.starts_with('!') {
-        Some(Token::Function)
-    } else if before.ends_with('.') {
-        Some(Token::Property)
-    } else {
-        None
+    if let Some((_, token)) = [
+        ("self", Token::SelfValue),
+        ("true", Token::Boolean),
+        ("false", Token::Boolean),
+    ]
+    .into_iter()
+    .find(|&(special, _)| special == word)
+    {
+        return Some(token);
     }
+    if KEYWORDS.contains(&word) {
+        return Some(Token::Keyword);
+    }
+    if word.len() > 1
+        && word
+            .bytes()
+            .all(|byte| matches!(byte, b'A'..=b'Z' | b'0'..=b'9' | b'_'))
+    {
+        return Some(Token::Constant);
+    }
+    if word.starts_with(char::is_uppercase) {
+        return Some(Token::Type);
+    }
+    if ["(", "::<", "!"]
+        .iter()
+        .any(|prefix| line[range.end..].starts_with(prefix))
+    {
+        return Some(Token::Function);
+    }
+    line[..range.start]
+        .ends_with('.')
+        .then_some(Token::Property)
 }
 
 fn word_end(line: &str, start: usize, dots: bool) -> usize {
@@ -294,24 +313,42 @@ fn word_end(line: &str, start: usize, dots: bool) -> usize {
         .map_or(line.len(), |end| start + end)
 }
 
+pub(crate) fn interval_cuts<T>(
+    bounds: Range<usize>,
+    spans: &[(Range<usize>, T)],
+) -> Vec<Range<usize>> {
+    let mut cuts = Vec::with_capacity(2 + spans.len() * 2);
+    cuts.extend([bounds.start, bounds.end]);
+    for (range, _) in spans {
+        cuts.extend([range.start, range.end]);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .filter(|pair| pair[0] < pair[1])
+        .map(|pair| pair[0]..pair[1])
+        .collect()
+}
+
+pub(crate) fn covering<'a, T>(
+    spans: &'a [(Range<usize>, T)],
+    piece: &Range<usize>,
+) -> impl Iterator<Item = &'a T> {
+    spans
+        .iter()
+        .filter(move |(range, _)| range.start <= piece.start && piece.end <= range.end)
+        .map(|(_, value)| value)
+}
+
 fn with_background(
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     range: Range<usize>,
     background: Hsla,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    let mut cuts = vec![range.start, range.end];
-    for (stretch, _) in &highlights {
-        cuts.extend([stretch.start, stretch.end]);
-    }
-    cuts.sort_unstable();
-    cuts.dedup();
-    cuts.windows(2)
-        .filter_map(|pair| {
-            let piece = pair[0]..pair[1];
-            let style = highlights
-                .iter()
-                .find(|(stretch, _)| stretch.start <= piece.start && piece.end <= stretch.end)
-                .map(|(_, style)| *style);
+    interval_cuts(range.clone(), &highlights)
+        .into_iter()
+        .filter_map(|piece| {
+            let style = covering(&highlights, &piece).next().copied();
             let marked = range.start <= piece.start && piece.end <= range.end;
             if style.is_none() && !marked {
                 return None;

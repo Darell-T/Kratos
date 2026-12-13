@@ -1,5 +1,7 @@
-use kratos_teams::decisions::{Decision, DecisionKind};
-use kratos_teams::facts::{Declined, Fact, Outcome};
+use kratos_teams::decisions::{
+    Decision, DecisionKind, HoldDecision, PlanDecision, ReviewDecision, TaskDecision,
+};
+use kratos_teams::facts::{Declined, Fact, MessageFact, Outcome, StepFact, TaskFact};
 use kratos_teams::fold::Rejection;
 use kratos_teams::members::Role;
 use kratos_teams::view::{DirectionStatus, Phase};
@@ -20,7 +22,10 @@ fn assert_cancellable(mut task: ScriptedTask) {
         "cancel is offered while the task is {}",
         task.view().phase.name()
     );
-    assert_eq!(task.decide(Decision::Cancel), ["cleanup"]);
+    assert_eq!(
+        task.decide(Decision::Task(TaskDecision::Cancel)),
+        ["cleanup"]
+    );
     assert!(closed_as_cancelled(&task));
 }
 
@@ -93,12 +98,12 @@ fn a_result_that_arrives_after_a_cancel_is_stale_and_cannot_restart_anything() {
     let kratos_teams::next_step::Step::Run { run } = task.next() else {
         panic!("a run");
     };
-    task.decide(Decision::Cancel);
+    task.decide(Decision::Task(TaskDecision::Cancel));
 
-    let late = task.view().accepts(&Fact::TurnEnded {
+    let late = task.view().accepts(&Fact::Step(StepFact::TurnEnded {
         message: run.message.clone(),
         ended: Box::new(implements()),
-    });
+    }));
 
     assert!(matches!(late, Err(Rejection::Stale { got, waiting: None }) if got == run.message));
     assert_eq!(
@@ -115,10 +120,10 @@ fn a_duplicate_of_a_result_that_already_applied_is_stale() {
     task.run();
     let message = runs(&task, Role::Implementer)[0].message.clone();
 
-    let again = task.view().accepts(&Fact::TurnEnded {
+    let again = task.view().accepts(&Fact::Step(StepFact::TurnEnded {
         message: message.clone(),
         ended: Box::new(implements()),
-    });
+    }));
 
     assert!(matches!(again, Err(Rejection::Stale { got, .. }) if got == message));
 }
@@ -133,13 +138,13 @@ fn a_result_from_a_step_the_user_replaced_is_stale() {
         .message
         .clone();
 
-    task.decide(Decision::Direct {
+    task.decide(Decision::Review(ReviewDecision::Direct {
         text: "Use the session helper.".to_owned(),
-    });
-    let late = task.view().accepts(&Fact::TurnEnded {
+    }));
+    let late = task.view().accepts(&Fact::Step(StepFact::TurnEnded {
         message: replaced,
         ended: Box::new(implements()),
-    });
+    }));
 
     assert!(matches!(late, Err(Rejection::Stale { .. })));
 }
@@ -152,23 +157,25 @@ fn a_cancel_drops_a_pending_role_change_the_steps_set_aside_and_the_messages_nob
         ..Script::default()
     });
     task.run();
-    task.decide_while_working(Decision::ApprovePlan { conditions: None });
+    task.decide_while_working(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     task.step_until(|task| matches!(task.next(), kratos_teams::next_step::Step::Run { run } if run.role == Role::Planner));
     assert_eq!(
         task.view().suspended.len(),
         1,
         "the asking step is set aside"
     );
-    task.decide_while_working(Decision::ReassignRoles {
+    task.decide_while_working(Decision::Task(TaskDecision::ReassignRoles {
         to: swap_implementer_and_reviewer(&task.view().bindings),
-    });
-    task.record(Fact::UserMessage {
+    }));
+    task.record(Fact::Message(MessageFact::UserMessage {
         delivery: delivery("d1"),
         member: coder(),
         text: "Use tabs.".to_owned(),
-    });
+    }));
 
-    task.decide(Decision::Cancel);
+    task.decide(Decision::Task(TaskDecision::Cancel));
 
     let view = task.view();
     assert_eq!(view.pending_roles, None);
@@ -181,16 +188,16 @@ fn a_cancel_drops_a_pending_role_change_the_steps_set_aside_and_the_messages_nob
 fn a_closed_task_accepts_no_decision_and_no_result() {
     let mut task = Task::two().script(script(vec![implements()], vec![approves()]));
     task.run();
-    task.decide(Decision::Cancel);
+    task.decide(Decision::Task(TaskDecision::Cancel));
 
     let view = task.view();
 
     assert_eq!(kratos_teams::decisions::allowed_decisions(&view), []);
-    assert!(view.accepts(&Fact::Prepared).is_err());
+    assert!(view.accepts(&Fact::Step(StepFact::Prepared)).is_err());
     assert!(matches!(
-        view.accepts(&Fact::UserDecided {
-            decision: Decision::Resume
-        }),
+        view.accepts(&Fact::Task(TaskFact::UserDecided {
+            decision: Decision::Hold(HoldDecision::Resume)
+        })),
         Err(Rejection::NotAllowed { .. })
     ));
 }

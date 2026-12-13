@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use gpui::SharedString;
 use kratos_api_client::{Client, ClientError, EventSocket, Followed, Incoming};
 use kratos_protocol::{
     ApprovalDecision, ApprovalId, ArchiveThread, ClientMessage, CreateThread, CreateWorkspace,
@@ -19,8 +20,9 @@ use kratos_protocol::{
 use crate::{
     access::Access,
     effort::Effort,
-    provider::Provider,
-    threads::{self, Thread},
+    provider::{Model, Provider},
+    threads::{self, ProjectPlace, Thread, ThreadDefaults, WorkspaceTarget},
+    ui,
 };
 
 const QUIET: Duration = Duration::from_secs(1);
@@ -101,29 +103,37 @@ impl Engine {
         let workspaces: Vec<Workspace> = self.client.get(routes::WORKSPACES)?.parse()?;
         let mut saved = Vec::new();
         for workspace in workspaces {
-            let threads: Vec<EngineThread> = self
-                .client
-                .get(&routes::threads_in(&workspace.id))?
-                .parse()?;
-            for thread in threads {
-                let details: ThreadDetails =
-                    self.client.get(&routes::thread(&thread.id))?.parse()?;
-                if details.archived_at.is_none() {
-                    let in_no_project = Path::new(&workspace.path) == self.no_project_folder();
-                    saved.push(Saved {
-                        project: if in_no_project {
-                            String::new()
-                        } else {
-                            workspace.name.clone()
-                        },
-                        folder: workspace.path.clone(),
-                        details,
-                    });
-                }
-            }
+            self.workspace_threads(&workspace, &mut saved)?;
         }
         saved.sort_by_key(|saved| Reverse(saved.details.thread.updated_at.instant()));
         Ok(saved)
+    }
+
+    fn workspace_threads(
+        &self,
+        workspace: &Workspace,
+        saved: &mut Vec<Saved>,
+    ) -> Result<(), ClientError> {
+        let threads: Vec<EngineThread> = self
+            .client
+            .get(&routes::threads_in(&workspace.id))?
+            .parse()?;
+        for thread in threads {
+            let details: ThreadDetails = self.client.get(&routes::thread(&thread.id))?.parse()?;
+            if details.archived_at.is_none() {
+                let in_no_project = Path::new(&workspace.path) == self.no_project_folder();
+                saved.push(Saved {
+                    project: if in_no_project {
+                        String::new()
+                    } else {
+                        workspace.name.clone()
+                    },
+                    folder: workspace.path.clone(),
+                    details,
+                });
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn start(
@@ -266,39 +276,107 @@ impl Engine {
     }
 }
 
+impl TryFrom<Provider> for EngineProvider {
+    type Error = ();
+
+    fn try_from(provider: Provider) -> Result<Self, Self::Error> {
+        match provider {
+            Provider::Claude => Ok(Self::Claude),
+            Provider::OpenAi => Ok(Self::Codex),
+            Provider::GrokBuild => Err(()),
+        }
+    }
+}
+
+impl From<EngineProvider> for Provider {
+    fn from(provider: EngineProvider) -> Self {
+        match provider {
+            EngineProvider::Claude => Self::Claude,
+            EngineProvider::Codex => Self::OpenAi,
+        }
+    }
+}
+
+impl From<Access> for Permission {
+    fn from(access: Access) -> Self {
+        match access {
+            Access::Ask => Self::AskMe,
+            Access::Approve => Self::ApproveForMe,
+            Access::Full => Self::FullAccess,
+        }
+    }
+}
+
+impl From<Permission> for Access {
+    fn from(permission: Permission) -> Self {
+        match permission {
+            Permission::AskMe => Self::Ask,
+            Permission::ApproveForMe => Self::Approve,
+            Permission::FullAccess => Self::Full,
+        }
+    }
+}
+
+impl From<Effort> for EngineEffort {
+    fn from(effort: Effort) -> Self {
+        match effort {
+            Effort::Low => Self::Low,
+            Effort::Medium => Self::Medium,
+            Effort::High => Self::High,
+            Effort::ExtraHigh => Self::Xhigh,
+            Effort::Max => Self::Max,
+            Effort::Ultra | Effort::Ultrathink | Effort::Ultracode => Self::Ultra,
+        }
+    }
+}
+
+impl From<EngineEffort> for Effort {
+    fn from(effort: EngineEffort) -> Self {
+        match effort {
+            EngineEffort::Low => Self::Low,
+            EngineEffort::Medium => Self::Medium,
+            EngineEffort::High => Self::High,
+            EngineEffort::Xhigh => Self::ExtraHigh,
+            EngineEffort::Max => Self::Max,
+            EngineEffort::Ultra => Self::Ultra,
+        }
+    }
+}
+
+impl From<&WorkspaceTarget> for PlaceRequest {
+    fn from(workspace: &WorkspaceTarget) -> Self {
+        match workspace {
+            WorkspaceTarget::Project {
+                place: ProjectPlace::NewWorktree,
+                ..
+            } => Self::NewWorktree,
+            WorkspaceTarget::Project {
+                place: ProjectPlace::ExistingWorktree { path, .. },
+                ..
+            } => RequiredText::new(&path.to_string_lossy())
+                .map_or(Self::ProjectFolder, |path| Self::ExistingWorktree { path }),
+            WorkspaceTarget::NoProject
+            | WorkspaceTarget::Project {
+                place: ProjectPlace::LocalCheckout,
+                ..
+            } => Self::ProjectFolder,
+        }
+    }
+}
+
 pub(crate) fn order(thread: &Thread) -> Option<Order> {
-    let provider = match thread.model.subscription {
-        Provider::Claude => EngineProvider::Claude,
-        Provider::OpenAi => EngineProvider::Codex,
-        Provider::GrokBuild => return None,
-    };
-    let permission = match thread.access {
-        Access::Ask => Permission::AskMe,
-        Access::Approve => Permission::ApproveForMe,
-        Access::Full => Permission::FullAccess,
-    };
-    let model = model_alias(provider, thread.model.name).and_then(|name| RequiredText::new(&name));
+    let model = thread.defaults.model;
+    let provider = EngineProvider::try_from(model.subscription).ok()?;
     Some(Order {
         provider,
         settings: ThreadSettings {
-            model,
-            permission,
-            plan_mode: thread.plan,
-            effort: Some(match thread.effort {
-                Effort::Low => EngineEffort::Low,
-                Effort::Medium => EngineEffort::Medium,
-                Effort::High => EngineEffort::High,
-                Effort::ExtraHigh => EngineEffort::Xhigh,
-                Effort::Ultra => EngineEffort::Ultra,
-                Effort::Max | Effort::Ultrathink | Effort::Ultracode => EngineEffort::Max,
-            }),
+            model: model_alias(provider, model.name).and_then(|name| RequiredText::new(&name)),
+            permission: thread.defaults.access.into(),
+            plan_mode: thread.defaults.plan,
+            effort: Some(thread.defaults.effort().into()),
             ..ThreadSettings::default()
         },
-        place: if thread.worktree {
-            PlaceRequest::NewWorktree
-        } else {
-            PlaceRequest::ProjectFolder
-        },
+        place: (&thread.workspace).into(),
     })
 }
 
@@ -312,48 +390,62 @@ fn engine_program() -> PathBuf {
 }
 
 pub(crate) fn saved_thread(id: threads::ThreadId, saved: Saved) -> Thread {
-    let Saved {
-        project,
-        folder,
-        details,
-    } = saved;
-    let subscription = match details.thread.provider {
-        EngineProvider::Claude => Provider::Claude,
-        EngineProvider::Codex => Provider::OpenAi,
-    };
+    let details = &saved.details;
+    let subscription = details.thread.provider.into();
+    let model = saved_model(subscription, details);
+    let mut thread = Thread::new(id, details.thread.title.clone().into(), model);
+    thread.defaults = ThreadDefaults::new(
+        model,
+        details
+            .settings
+            .effort
+            .map(Effort::from)
+            .unwrap_or_default(),
+        details.settings.permission.into(),
+        details.settings.plan_mode,
+    );
+    thread.workspace = workspace_from_saved(&saved);
+    thread.when = "earlier";
+    thread.set_remote(details.thread.id.clone());
+    thread
+}
+
+fn saved_model(subscription: Provider, details: &ThreadDetails) -> Model {
     let chosen = details.settings.model.as_ref().and_then(|model| {
         subscription.models().iter().copied().find(|known| {
             model_alias(details.thread.provider, known.name).as_deref() == Some(model.as_str())
         })
     });
-    let model = chosen.unwrap_or_else(|| subscription.default_model());
-    let mut thread = Thread::new(id, details.thread.title.into(), model);
-    thread.access = match details.settings.permission {
-        Permission::AskMe => Access::Ask,
-        Permission::ApproveForMe => Access::Approve,
-        Permission::FullAccess => Access::Full,
+    chosen.unwrap_or_else(|| subscription.default_model())
+}
+
+fn workspace_from_saved(saved: &Saved) -> WorkspaceTarget {
+    if saved.project.is_empty() || saved.folder.is_empty() {
+        return WorkspaceTarget::NoProject;
+    }
+    let place = match &saved.details.place {
+        Place::ProjectFolder => ProjectPlace::LocalCheckout,
+        Place::Worktree(worktree) => {
+            let path = PathBuf::from(&worktree.path);
+            let label = worktree
+                .branch
+                .as_deref()
+                .map(SharedString::from)
+                .unwrap_or_else(|| ui::file_name(&path));
+            ProjectPlace::ExistingWorktree { path, label }
+        }
     };
-    thread.plan = details.settings.plan_mode;
-    thread.effort = match details.settings.effort {
-        Some(EngineEffort::Low) => Effort::Low,
-        Some(EngineEffort::Medium) => Effort::Medium,
-        Some(EngineEffort::High) | None => Effort::High,
-        Some(EngineEffort::Xhigh) => Effort::ExtraHigh,
-        Some(EngineEffort::Max) => Effort::Max,
-        Some(EngineEffort::Ultra) => Effort::Ultra,
-    };
-    thread.project = project.into();
-    thread.worktree = matches!(details.place, Place::Worktree(_));
-    thread.when = "earlier";
-    thread.folder = folder.into();
-    thread.engine = Some(details.thread.id);
-    thread
+    WorkspaceTarget::Project {
+        name: saved.project.clone().into(),
+        folder: PathBuf::from(&saved.folder),
+        place,
+    }
 }
 
 fn model_alias(provider: EngineProvider, name: &str) -> Option<String> {
     let name = name.to_lowercase();
     match provider {
-        EngineProvider::Claude => ["opus", "sonnet", "haiku"]
+        EngineProvider::Claude => ["opus", "fable", "sonnet", "haiku"]
             .into_iter()
             .find(|alias| name.contains(alias))
             .map(str::to_owned),
@@ -370,6 +462,7 @@ fn required(text: &str, fallback: &str) -> RequiredText {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::threads::ThreadBackend;
     use kratos_api_client::Followed;
 
     #[test]
@@ -380,6 +473,10 @@ mod tests {
             Some("opus")
         );
         assert_eq!(
+            alias(EngineProvider::Claude, "Fable 5.2").as_deref(),
+            Some("fable")
+        );
+        assert_eq!(
             alias(EngineProvider::Claude, "Haiku 5.5").as_deref(),
             Some("haiku")
         );
@@ -388,6 +485,67 @@ mod tests {
             alias(EngineProvider::Codex, "GPT-6-Luna").as_deref(),
             Some("gpt-6-luna")
         );
+    }
+
+    #[test]
+    fn ultra_efforts_and_existing_worktree_map_cleanly_to_protocol() {
+        let opus = Provider::Claude.models()[0];
+        let mut thread = Thread::new(0, "Check".into(), opus);
+        thread.defaults.set_effort(Effort::Ultrathink);
+        thread.workspace = WorkspaceTarget::Project {
+            name: "repo".into(),
+            folder: PathBuf::from("/repo"),
+            place: ProjectPlace::ExistingWorktree {
+                path: PathBuf::from("/repo/.worktrees/fix"),
+                label: "fix".into(),
+            },
+        };
+        let mapped = order(&thread).expect("claude maps to engine");
+        assert_eq!(mapped.settings.effort, Some(EngineEffort::Ultra));
+        assert_eq!(
+            mapped.place,
+            PlaceRequest::ExistingWorktree {
+                path: RequiredText::new("/repo/.worktrees/fix").unwrap(),
+            }
+        );
+
+        thread.defaults.set_effort(Effort::Ultracode);
+        assert_eq!(
+            order(&thread).unwrap().settings.effort,
+            Some(EngineEffort::Ultra)
+        );
+    }
+
+    #[test]
+    fn no_project_saved_thread_reopens_without_a_project() {
+        use kratos_protocol::{Timestamp, WorkspaceId};
+        let now = Timestamp::now().unwrap();
+        let saved = Saved {
+            project: String::new(),
+            folder: "/tmp/kratos/no-project".into(),
+            details: ThreadDetails {
+                thread: EngineThread {
+                    id: ThreadId::new("t1".into()),
+                    workspace_id: WorkspaceId::new("w1".into()),
+                    title: "No project".into(),
+                    provider: EngineProvider::Claude,
+                    created_at: now.clone(),
+                    updated_at: now,
+                },
+                place: Place::ProjectFolder,
+                archived_at: None,
+                settings: ThreadSettings::default(),
+                paused: None,
+                running_turn: None,
+                queue: Vec::new(),
+                drafts: Vec::new(),
+                approvals: Vec::new(),
+                questions: Vec::new(),
+                last_seq: Seq::BEFORE_FIRST,
+            },
+        };
+        assert_eq!(workspace_from_saved(&saved), WorkspaceTarget::NoProject);
+        assert_eq!(saved_thread(1, saved).workspace, WorkspaceTarget::NoProject);
     }
 
     fn settle(
@@ -427,7 +585,7 @@ mod tests {
             .find(|model| model.name == wanted)
             .expect("a Claude or OpenAI model");
         let mut thread = Thread::new(0, "Live check".into(), chosen);
-        thread.access = Access::Ask;
+        thread.defaults.access = Access::Ask;
         let ask = "Create the file kratos-live.txt in the current folder containing exactly: hello. Then reply with only the word done.";
         thread.entries.push(Entry::You {
             text: ask.into(),
@@ -465,7 +623,12 @@ mod tests {
         thread.entries.push(Entry::Agent(Turn::live()));
         thread.sent_to_engine();
         engine.send(&id, slow).expect("the second message is sent");
-        settle(&mut thread, &followed, |thread| thread.unechoed.turns == 0);
+        settle(&mut thread, &followed, |thread| {
+            matches!(
+                thread.backend,
+                ThreadBackend::Live { unechoed, .. } if unechoed.turns == 0
+            )
+        });
         engine.stop(&id).expect("the stop is sent");
         settle(&mut thread, &followed, |thread| !thread.is_busy());
         assert_eq!(thread.entries.len(), 4, "no echo was shown twice");
@@ -477,7 +640,7 @@ mod tests {
             .find(|saved| saved.details.thread.id == id)
             .expect("the new thread is saved");
         let mut reopened = saved_thread(1, saved);
-        assert_eq!(reopened.model.name, chosen.name);
+        assert_eq!(reopened.defaults.model.name, chosen.name);
         let replay = engine.follow(id.clone());
         settle(&mut reopened, &replay, |thread| {
             thread.entries.len() == 4 && !thread.is_busy()
@@ -531,7 +694,7 @@ mod tests {
             .find(|saved| saved.details.thread.id == id)
             .expect("the new thread is saved");
         assert_eq!(Path::new(&saved.folder), folder);
-        assert_eq!(saved_thread(1, saved).project, "");
+        assert_eq!(saved_thread(1, saved).workspace, WorkspaceTarget::NoProject);
         engine.archive(&id).expect("the thread is archived");
     }
 

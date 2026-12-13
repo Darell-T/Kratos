@@ -6,11 +6,10 @@ use std::{
 
 use gpui::{
     App, AppContext, Context, Entity, PathPromptOptions, ScrollHandle, Window, WindowAppearance,
-    WindowBackgroundAppearance,
 };
 use gpui_base::input::{InputEvent, TextareaState};
 
-use super::Shell;
+use super::{ProjectFiles, Shell, panes::SearchState};
 use crate::{
     appearance, desktop,
     effort::{self, Colors, Slot},
@@ -24,6 +23,39 @@ use crate::{
     ui, wallpaper,
 };
 
+#[derive(Clone, Copy)]
+pub(super) enum PathPick {
+    Files,
+    File,
+    Directory,
+}
+
+#[derive(Default)]
+pub(super) enum SaveState {
+    #[default]
+    Clean,
+    Dirty,
+    Scheduled {
+        _task: gpui::Task<()>,
+    },
+}
+
+pub(super) struct Persistence {
+    pub(super) path: PathBuf,
+    generation: u64,
+    state: SaveState,
+}
+
+impl Persistence {
+    pub(super) fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            generation: 0,
+            state: SaveState::Clean,
+        }
+    }
+}
+
 pub(super) struct AppearanceState {
     pub(super) effort_colors: Colors,
     pub(super) color_slot: Slot,
@@ -36,7 +68,6 @@ pub(super) struct AppearanceState {
     pub(super) themes: Rc<Vec<Theme>>,
     pub(super) theme_choice: ThemeChoice,
     pub(super) system_appearance: theme::Appearance,
-    pub(super) backdrop: Option<WindowBackgroundAppearance>,
 }
 
 impl AppearanceState {
@@ -74,7 +105,6 @@ impl AppearanceState {
             themes: Rc::new(themes::all()),
             theme_choice: saved.theme.clone(),
             system_appearance: map_window_appearance(window.appearance()),
-            backdrop: None,
         }
     }
 }
@@ -97,6 +127,7 @@ fn hex_input(
         }
         if let Some(color) = effort::parse_hex(&input.read(cx).value()) {
             on_color(shell, color);
+            shell.schedule_save(cx);
             cx.notify();
         }
     })
@@ -105,6 +136,33 @@ fn hex_input(
 }
 
 impl Shell {
+    pub(super) fn pick_paths(
+        &self,
+        prompt: &'static str,
+        kind: PathPick,
+        cx: &mut Context<Self>,
+        on_pick: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Context<Self>) + 'static,
+    ) {
+        let (files, directories, multiple) = match kind {
+            PathPick::Files => (true, false, true),
+            PathPick::File => (true, false, false),
+            PathPick::Directory => (false, true, false),
+        };
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files,
+            directories,
+            multiple,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn(async move |shell, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            shell.update(cx, |shell, cx| on_pick(shell, paths, cx)).ok();
+        })
+        .detach();
+    }
+
     pub(super) fn set_project(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         self.environment.update(cx, |environment, cx| {
             environment.set_folder(folder.clone(), cx)
@@ -114,8 +172,8 @@ impl Shell {
 
     pub(super) fn sync_project_panes(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         self.tree = FileTree::new(folder.clone());
-        self.panes.search.results = None;
-        self.project_files = None;
+        self.panes.search.state = SearchState::Idle;
+        self.project_files = ProjectFiles::Unloaded;
         self.panes.view = None;
         self.panes
             .git
@@ -130,73 +188,63 @@ impl Shell {
     }
 
     pub(super) fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Open folder".into()),
-        });
-        cx.spawn(async move |shell, cx| {
-            let Ok(Ok(Some(mut paths))) = chosen.await else {
-                return;
-            };
-            let Some(folder) = paths.pop() else {
-                return;
-            };
-            shell
-                .update(cx, |shell, cx| shell.set_project(folder, cx))
-                .ok();
-        })
-        .detach();
+        self.pick_paths(
+            "Open folder",
+            PathPick::Directory,
+            cx,
+            |shell, mut paths, cx| {
+                if let Some(folder) = paths.pop() {
+                    shell.set_project(folder, cx);
+                }
+            },
+        );
     }
 
     fn choose_wallpaper(&mut self, cx: &mut Context<Self>) {
         let folder = self
-            .settings_path
-            .as_deref()
-            .and_then(Path::parent)
+            .persistence
+            .as_ref()
+            .and_then(|persistence| persistence.path.parent())
             .map(|home| home.join("wallpaper"));
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose picture".into()),
-        });
-        cx.spawn(async move |shell, cx| {
-            let Ok(Ok(Some(mut paths))) = chosen.await else {
-                return;
-            };
-            let Some(path) = paths.pop() else {
-                return;
-            };
-            let loaded = cx.background_executor().spawn(async move {
-                let image = wallpaper::load(&path)?;
-                let kept = folder
-                    .and_then(|folder| {
-                        wallpaper::keep(&path, &folder)
-                            .inspect_err(|error| {
-                                eprintln!(
-                                    "kratos: wallpaper not copied to {}: {error}",
-                                    folder.display()
-                                )
+        self.pick_paths(
+            "Choose picture",
+            PathPick::File,
+            cx,
+            move |_, mut paths, cx| {
+                let Some(path) = paths.pop() else {
+                    return;
+                };
+                cx.spawn(async move |shell, cx| {
+                    let loaded = cx.background_executor().spawn(async move {
+                        let image = wallpaper::load(&path)?;
+                        let kept = folder
+                            .and_then(|folder| {
+                                wallpaper::keep(&path, &folder)
+                                    .inspect_err(|error| {
+                                        eprintln!(
+                                            "kratos: wallpaper not copied to {}: {error}",
+                                            folder.display()
+                                        )
+                                    })
+                                    .ok()
                             })
-                            .ok()
-                    })
-                    .unwrap_or(path);
-                image::ImageResult::Ok((image, kept))
-            });
-            let Ok((image, path)) = loaded.await else {
-                return;
-            };
-            shell
-                .update(cx, |shell, cx| {
-                    shell.wallpaper.set_image(image, path);
-                    shell.save_now(cx);
-                    cx.notify();
+                            .unwrap_or(path);
+                        image::ImageResult::Ok((image, kept))
+                    });
+                    let Ok((image, path)) = loaded.await else {
+                        return;
+                    };
+                    shell
+                        .update(cx, |shell, cx| {
+                            shell.wallpaper.set_image(image, path);
+                            shell.save_immediately(cx);
+                            cx.notify();
+                        })
+                        .ok();
                 })
-                .ok();
-        })
-        .detach();
+                .detach();
+            },
+        );
     }
 
     pub(super) fn handle_settings_change(
@@ -205,50 +253,90 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.apply_default_change(change, cx) {
+            self.apply_appearance_change(change, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_default_change(&mut self, change: Change, cx: &mut Context<Self>) -> bool {
         match change {
-            Change::Model(model) => {
-                self.model = model;
-                self.effort = self.effort.within(model);
-            }
-            Change::Effort(effort) => self.effort = effort,
-            Change::Access(access) => self.access = access,
-            Change::Plan(enabled) => self.plan = enabled,
-            Change::Wallpaper(change) => self.handle_wallpaper_change(change, cx),
+            Change::Model(model) => self.defaults.set_model(model),
+            Change::Effort(effort) => self.defaults.set_effort(effort),
+            Change::Access(access) => self.defaults.access = access,
+            Change::Plan(enabled) => self.defaults.plan = enabled,
             Change::Shell(index) => self
                 .panes
                 .terminal
                 .update(cx, |terminal, _| terminal.set_default(index)),
+            Change::Wallpaper(wallpaper) => {
+                self.handle_wallpaper_change(wallpaper, cx);
+                return true;
+            }
+            Change::Palette(_)
+            | Change::ColorSlot(_)
+            | Change::Theme(_)
+            | Change::AgentColor(..) => {
+                return false;
+            }
+        }
+        self.schedule_save(cx);
+        true
+    }
+
+    fn apply_appearance_change(
+        &mut self,
+        change: Change,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match change {
             Change::Palette(index) => {
                 self.appearance.effort_colors = effort::PRESETS[index].colors;
                 self.sync_slot_hex(window, cx);
+                self.schedule_save(cx);
             }
             Change::ColorSlot(slot) => {
                 self.appearance.color_slot = slot;
                 self.sync_slot_hex(window, cx);
             }
-            Change::Theme(change) => self.handle_theme_change(change, cx),
+            Change::Theme(change) => self.handle_theme_change(change, window, cx),
             Change::AgentColor(provider, color) => {
                 self.appearance.agent_colors.set(provider, color);
                 self.appearance.agent_hex[provider as usize].update(cx, |state, cx| {
                     state.set_value(format!("{color:06X}"), window, cx);
                 });
+                self.schedule_save(cx);
             }
+            Change::Model(_)
+            | Change::Effort(_)
+            | Change::Access(_)
+            | Change::Plan(_)
+            | Change::Shell(_)
+            | Change::Wallpaper(_) => {}
         }
-        cx.notify();
     }
 
     fn handle_wallpaper_change(&mut self, change: WallpaperChange, cx: &mut Context<Self>) {
         match change {
             WallpaperChange::Choose => self.choose_wallpaper(cx),
-            WallpaperChange::Settings(settings) => self.wallpaper.settings = settings,
+            WallpaperChange::Settings(settings) => {
+                self.wallpaper.settings = settings;
+                self.schedule_save(cx);
+            }
             WallpaperChange::Remove => {
                 self.wallpaper.clear();
-                self.save_now(cx);
+                self.save_immediately(cx);
             }
         }
     }
 
-    fn handle_theme_change(&mut self, change: ThemeChange, cx: &mut Context<Self>) {
+    fn handle_theme_change(
+        &mut self,
+        change: ThemeChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match change {
             ThemeChange::Menu(open) => {
                 self.appearance.theme_menu_open = open;
@@ -268,18 +356,21 @@ impl Shell {
             }
             ThemeChange::Mode(mode) => {
                 self.appearance.theme_choice.mode = mode;
-                self.apply_theme(cx);
+                self.apply_theme(window, cx);
+                self.schedule_save(cx);
             }
             ThemeChange::Glass(glass) => {
                 self.appearance.theme_choice.glass = glass;
-                self.apply_theme(cx);
+                self.apply_theme(window, cx);
+                self.schedule_save(cx);
             }
             ThemeChange::Theme(index) => {
                 self.appearance.theme_menu_open = false;
                 self.appearance
                     .theme_choice
                     .choose(&self.appearance.themes[index]);
-                self.apply_theme(cx);
+                self.apply_theme(window, cx);
+                self.schedule_save(cx);
             }
         }
     }
@@ -299,10 +390,7 @@ impl Shell {
     fn to_saved_settings(&self, cx: &App) -> Saved {
         let terminal = self.panes.terminal.read(cx);
         Saved {
-            model: self.model,
-            effort: self.effort,
-            access: self.access,
-            plan: self.plan,
+            defaults: self.defaults,
             colors: self.appearance.effort_colors,
             agent_colors: self.appearance.agent_colors,
             favorites: self.picker.read(cx).favorites.clone(),
@@ -313,10 +401,10 @@ impl Shell {
                 .get(terminal.default_shell())
                 .map(|name| (*name).to_owned()),
             theme: self.appearance.theme_choice.clone(),
-            window: self.window_place,
+            window: Some(self.window_place),
             looks: self.looks.clone(),
             layout: Layout {
-                sidebar_open: self.sidebar_open,
+                sidebar_open: self.sidebar_open(),
                 card_width: self.panes.card_width,
                 column_width: self.panes.column_width,
                 terminal_width: self.panes.terminal_width,
@@ -325,13 +413,13 @@ impl Shell {
         }
     }
 
-    pub(super) fn read_desktop_shade(cx: &mut Context<Self>) {
-        cx.spawn(async move |shell, cx| {
+    pub(super) fn read_desktop_shade(window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |shell, cx| {
             let shade = cx.background_spawn(async { desktop::shade() }).await;
             shell
-                .update(cx, |shell, cx| {
+                .update_in(cx, |shell, window, cx| {
                     theme::set_desktop(shade);
-                    shell.apply_theme(cx);
+                    shell.apply_theme(window, cx);
                 })
                 .ok();
         })
@@ -339,39 +427,51 @@ impl Shell {
     }
 
     pub(super) fn save_now(&mut self, cx: &mut Context<Self>) {
-        let pending = self.save_task.take().is_some();
-        let snapshot = self.to_saved_settings(cx);
-        let Some(path) = self
-            .settings_path
-            .clone()
-            .filter(|_| pending || snapshot != self.saved)
-        else {
+        let Some(persistence) = self.persistence.as_mut() else {
             return;
         };
-        self.saved = snapshot.clone();
+        if matches!(persistence.state, SaveState::Clean) {
+            return;
+        }
+        let path = persistence.path.clone();
+        persistence.state = SaveState::Clean;
+        let snapshot = self.to_saved_settings(cx);
         if let Err(error) = saved::store(&path, &snapshot) {
             eprintln!("kratos: settings not saved to {}: {error}", path.display());
         }
     }
 
-    pub(super) fn schedule_save(&mut self, cx: &mut Context<Self>) {
-        const SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
-        let snapshot = self.to_saved_settings(cx);
-        let Some(path) = self
-            .settings_path
-            .clone()
-            .filter(|_| snapshot != self.saved)
-        else {
+    pub(super) fn save_immediately(&mut self, cx: &mut Context<Self>) {
+        let Some(persistence) = self.persistence.as_mut() else {
             return;
         };
-        self.saved = snapshot.clone();
-        let timer = cx.background_executor().timer(SAVE_DEBOUNCE);
-        self.save_task = Some(cx.background_spawn(async move {
-            timer.await;
-            if let Err(error) = saved::store(&path, &snapshot) {
-                eprintln!("kratos: settings not saved to {}: {error}", path.display());
-            }
-        }));
+        persistence.generation += 1;
+        persistence.state = SaveState::Dirty;
+        self.save_now(cx);
+    }
+
+    pub(super) fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        const SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+        let Some(persistence) = self.persistence.as_mut() else {
+            return;
+        };
+        persistence.generation += 1;
+        let generation = persistence.generation;
+        let task = cx.spawn(async move |shell, cx| {
+            cx.background_executor().timer(SAVE_DEBOUNCE).await;
+            shell
+                .update(cx, |shell, cx| {
+                    if let Some(persistence) = &shell.persistence
+                        && persistence.generation == generation
+                    {
+                        shell.save_now(cx);
+                    }
+                })
+                .ok();
+        });
+        if let Some(persistence) = self.persistence.as_mut() {
+            persistence.state = SaveState::Scheduled { _task: task };
+        }
     }
 }
 

@@ -7,10 +7,12 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::actor::{Actor, Connected, Done, ProviderLifecycle, Reply, SessionEvent};
 use super::threads::{
-    OpenSession, OpeningSession, Session, SessionConfig, Start, TakenProcess, TakenSession,
-    ThreadState, Waiter,
+    NativeSession, OpenSession, OpeningSession, Session, SessionConfig, Start, TakenProcess,
+    TakenSession, ThreadState, Waiter,
 };
 use super::{ClaudeSettings, ProviderError, hooks, permissions, release, wire};
+
+use crate::providers::queue::QueueHost;
 
 const DISALLOWED_TOOLS: [&str; 1] = ["Monitor"];
 
@@ -43,13 +45,13 @@ impl Actor {
             .map_err(|error| {
                 ProviderError::Unavailable(format!("The thread's saved Claude session: {error}"))
             })?;
-        let (session_id, recorded) = match session_id {
-            Some(stored) => (stored, true),
-            None => (wire::first_session(thread_id), false),
+        let session = match session_id {
+            Some(stored) => NativeSession::Recorded(stored),
+            None => NativeSession::Unrecorded(wire::first_session(thread_id)),
         };
         self.threads.insert(
             thread_id.clone(),
-            ThreadState::new(stored.folder, stored.settings, session_id, recorded),
+            ThreadState::new(stored.folder, stored.settings, session),
         );
         Ok(())
     }
@@ -470,10 +472,10 @@ fn launch(
     thread: &mut ThreadState,
     config: &SessionConfig,
 ) -> Result<Launch, String> {
-    let id = thread.session_id;
+    let id = thread.session_record.id();
     let start = SessionStart::for_session(&settings.claude_home, Path::new(&thread.folder), id)
         .map_err(|error| format!("Kratos cannot check Claude's saved session: {error}"))?;
-    if thread.recorded && matches!(start, SessionStart::New(_)) {
+    if thread.session_record.is_recorded() && matches!(start, SessionStart::New(_)) {
         return Err(format!(
             "Claude cannot resume this thread: its saved session {id} is gone from Claude's own history. Kratos does not start a new session in its place"
         ));

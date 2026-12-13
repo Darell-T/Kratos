@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnimationExt as _, AnyElement, App, Div, Entity, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ObjectFit, ParentElement, SharedString, Stateful,
+    Anchor, AnimationExt as _, AnyElement, App, Div, ElementId, Entity, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledImage as _, Window, div, img, point, px, rgba,
 };
 use gpui_base::input::{Input, InputState};
@@ -14,6 +14,9 @@ use crate::{
     frost::frosted,
     menu, motion,
     provider::{Model, Provider},
+    sidebar::{
+        OnSidebarAction, Section, SidebarAction, TeamSidebarAction, list_row, section_heading,
+    },
     theme,
     ui::icon_button,
 };
@@ -21,6 +24,10 @@ use crate::{
 const WIDTH: f32 = 500.;
 const ROW: f32 = 56.;
 const TILE: f32 = 32.;
+const SIDEBAR_TILE: f32 = 70.;
+const TILES_PER_ROW: usize = 3;
+const SIDEBAR_PICTURE: f32 = 40.;
+const ROLE_WIDTH: f32 = 76.;
 const PICTURE: f32 = 56.;
 const CONTROL_WIDTH: f32 = 196.;
 const CONTROL_HEIGHT: f32 = 34.;
@@ -138,15 +145,22 @@ impl Team {
     }
 
     pub(crate) fn initial(&self) -> SharedString {
-        self.name
-            .chars()
-            .find(|letter| letter.is_alphanumeric())
-            .map_or_else(
-                || "T".into(),
-                |first| first.to_uppercase().collect::<String>(),
-            )
-            .into()
+        initial_of(&self.name)
     }
+
+    pub(crate) fn label(&self) -> SharedString {
+        if self.name.trim().is_empty() {
+            "Untitled team".into()
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TeamTarget {
+    New,
+    Existing(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -172,7 +186,7 @@ pub(crate) type OnTeamAction = Rc<dyn Fn(TeamAction, &mut Window, &mut App)>;
 pub(crate) struct TeamDialog {
     pub(crate) name: Entity<InputState>,
     pub(crate) draft: Team,
-    pub(crate) editing: Option<usize>,
+    pub(crate) target: TeamTarget,
     pub(crate) menu: Option<Seat>,
 }
 
@@ -198,10 +212,21 @@ pub(crate) struct Place {
     pub(crate) named: bool,
 }
 
+fn initial_of(name: &str) -> SharedString {
+    name.chars()
+        .find(|letter| letter.is_alphanumeric())
+        .map_or_else(
+            || "T".into(),
+            |first| first.to_uppercase().collect::<String>(),
+        )
+        .into()
+}
+
 pub(crate) fn render(
     dialog: &TeamDialog,
     place: Place,
     on: OnTeamAction,
+    cx: &App,
 ) -> impl IntoElement + use<> {
     let on = &on;
     let close = on.clone();
@@ -238,7 +263,7 @@ pub(crate) fn render(
                 }])
                 .text_size(px(13.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(header(dialog, on))
+                .child(header(dialog, on, cx))
                 .child(
                     list()
                         .child(place_row(
@@ -266,7 +291,7 @@ pub(crate) fn render(
                         .child("Members"),
                 )
                 .child(members(dialog, on))
-                .child(footer(dialog.editing.is_some(), place.named, on))
+                .child(footer(dialog.target, place.named, on))
                 .with_animation(
                     "team-dialog-in",
                     motion::appear(motion::QUICK_DURATION.mul_f32(1.5)),
@@ -275,8 +300,9 @@ pub(crate) fn render(
         ))
 }
 
-fn header(dialog: &TeamDialog, on: &OnTeamAction) -> Div {
+fn header(dialog: &TeamDialog, on: &OnTeamAction, cx: &App) -> Div {
     let close = on.clone();
+    let name = dialog.name.read(cx).value();
     div()
         .flex()
         .items_center()
@@ -285,7 +311,7 @@ fn header(dialog: &TeamDialog, on: &OnTeamAction) -> Div {
         .pb(px(18.))
         .pl(px(20.))
         .pr(px(16.))
-        .child(picture(&dialog.draft, on))
+        .child(picture(&dialog.draft, &name, on))
         .child(
             div()
                 .flex_1()
@@ -314,11 +340,11 @@ fn header(dialog: &TeamDialog, on: &OnTeamAction) -> Div {
         )
 }
 
-fn picture(team: &Team, on: &OnTeamAction) -> AnyElement {
+fn picture(team: &Team, live_name: &str, on: &OnTeamAction) -> AnyElement {
     let choose = on.clone();
     let change = on.clone();
     let clear = on.clone();
-    let face = face(team.picture.clone(), team.initial(), PICTURE);
+    let face = face(team.picture.clone(), initial_of(live_name), PICTURE);
     div()
         .relative()
         .flex_none()
@@ -655,7 +681,7 @@ fn model_menu(seat: Seat, current: Model, on: &OnTeamAction) -> impl IntoElement
     ))
 }
 
-fn footer(editing: bool, named: bool, on: &OnTeamAction) -> Div {
+fn footer(target: TeamTarget, named: bool, on: &OnTeamAction) -> Div {
     let cancel = on.clone();
     let save = on.clone();
     div()
@@ -701,8 +727,212 @@ fn footer(editing: bool, named: bool, on: &OnTeamAction) -> Div {
                         button.opacity(0.35)
                     }
                 })
-                .child(if editing { "Save" } else { "Create team" }),
+                .child(match target {
+                    TeamTarget::Existing(_) => "Save",
+                    TeamTarget::New => "Create team",
+                }),
         )
+}
+
+pub(crate) fn sidebar_section(
+    teams: &[Team],
+    open: Option<usize>,
+    folded: bool,
+    on_action: &OnSidebarAction,
+) -> Div {
+    let add = on_action.clone();
+    let heading = section_heading(Section::Teams, None, "Teams".into(), folded, on_action)
+        .pr(px(2.))
+        .when(!teams.is_empty(), |heading| {
+            heading.child(
+                icon_button("new-team", 22., 6.)
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        add(
+                            SidebarAction::Team(TeamSidebarAction::OpenDialog(TeamTarget::New)),
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(Icon::PLUS.render(13., theme::text_faint())),
+            )
+        });
+    if folded {
+        return div().child(heading);
+    }
+    let rows = teams.chunks(TILES_PER_ROW).enumerate().map(|(row, chunk)| {
+        let first = row * TILES_PER_ROW;
+        div()
+            .child(div().flex().gap(px(2.)).px(px(2.)).pb(px(4.)).children(
+                chunk.iter().enumerate().map(|(offset, team)| {
+                    let at = first + offset;
+                    team_tile(at, team, open == Some(at), on_action)
+                }),
+            ))
+            .children(
+                open.filter(|at| at / TILES_PER_ROW == row)
+                    .and_then(|at| Some(crew(at, teams.get(at)?, on_action))),
+            )
+    });
+    div()
+        .child(heading)
+        .when(teams.is_empty(), |section| {
+            section.child(new_team_row(on_action))
+        })
+        .children(rows)
+}
+
+fn tile_frame(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(SIDEBAR_TILE))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.))
+        .pt(px(7.))
+        .pb(px(5.))
+        .rounded(px(10.))
+        .cursor_pointer()
+        .hover(|style| style.bg(theme::ink(0.035)))
+        .active(|style| style.bg(theme::ink(0.06)))
+}
+
+fn team_tile(at: usize, team: &Team, open: bool, on_action: &OnSidebarAction) -> AnyElement {
+    let toggle = on_action.clone();
+    let peak = if open { 0.45 } else { 0. };
+    let ring = div()
+        .p(px(2.))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .child(
+            div()
+                .size(px(SIDEBAR_PICTURE))
+                .rounded(px(11.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(theme::ink(0.08))
+                .child(face(team.picture.clone(), team.initial(), SIDEBAR_PICTURE)),
+        )
+        .with_animation(
+            SharedString::from(format!("team-ring-{at}-{open}")),
+            motion::appear(motion::QUICK_DURATION),
+            move |ring, shown| ring.border_color(theme::ink(peak * shown)),
+        );
+    tile_frame(("team-tile", at))
+        .debug_selector(move || format!("team-{at}"))
+        .on_click(move |_, window, cx| {
+            toggle(
+                SidebarAction::Team(TeamSidebarAction::Toggle(at)),
+                window,
+                cx,
+            )
+        })
+        .child(ring)
+        .child(
+            div()
+                .max_w(px(SIDEBAR_TILE - 4.))
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(if open {
+                    theme::text()
+                } else {
+                    theme::text_muted()
+                })
+                .child(team.label()),
+        )
+        .into_any_element()
+}
+
+fn new_team_row(on_action: &OnSidebarAction) -> AnyElement {
+    let add = on_action.clone();
+    list_row()
+        .id("team-new")
+        .h(px(34.))
+        .gap(px(9.))
+        .text_size(px(13.))
+        .text_color(theme::text_muted())
+        .cursor_pointer()
+        .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
+        .active(|style| style.bg(theme::ink(0.08)))
+        .on_click(move |_, window, cx| {
+            add(
+                SidebarAction::Team(TeamSidebarAction::OpenDialog(TeamTarget::New)),
+                window,
+                cx,
+            )
+        })
+        .child(
+            div()
+                .size(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .border_1()
+                .border_dashed()
+                .border_color(theme::ink(0.18))
+                .child(Icon::PLUS.render(12., theme::text_muted())),
+        )
+        .child("New team")
+        .into_any_element()
+}
+
+fn crew(at: usize, team: &Team, on_action: &OnSidebarAction) -> AnyElement {
+    let rows = team
+        .members()
+        .into_iter()
+        .enumerate()
+        .map(|(order, (seat, model))| {
+            let edit = on_action.clone();
+            let role = seat.label();
+            motion::rise_in(
+                list_row()
+                    .id(("crew", at * 8 + order))
+                    .debug_selector(move || format!("crew-{role}"))
+                    .h(px(28.))
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
+                    .active(|style| style.bg(theme::ink(0.08)))
+                    .on_click(move |_, window, cx| {
+                        edit(
+                            SidebarAction::Team(TeamSidebarAction::OpenDialog(
+                                TeamTarget::Existing(at),
+                            )),
+                            window,
+                            cx,
+                        )
+                    })
+                    .child(
+                        div()
+                            .w(px(ROLE_WIDTH))
+                            .flex_none()
+                            .text_size(px(11.5))
+                            .text_color(theme::text_faint())
+                            .child(role),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.))
+                            .child(model.name),
+                    ),
+                ("crew-in", at * 8 + order),
+                order,
+            )
+        });
+    div()
+        .ml(px(16.))
+        .mb(px(4.))
+        .pl(px(4.))
+        .border_l_1()
+        .border_color(theme::ink(0.1))
+        .children(rows)
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -716,7 +946,7 @@ mod tests {
     }
 
     impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(render(
                 &self.dialog,
                 Place {
@@ -725,6 +955,7 @@ mod tests {
                     named: true,
                 },
                 Rc::new(|_, _, _| {}),
+                cx,
             ))
         }
     }
@@ -736,7 +967,7 @@ mod tests {
             dialog: TeamDialog {
                 name: cx.new(|cx| gpui_base::input::InputState::new(window, cx)),
                 draft: Team::default(),
-                editing: None,
+                target: TeamTarget::New,
                 menu: None,
             },
         });
@@ -857,5 +1088,15 @@ mod tests {
         };
         assert_eq!(team.initial(), "N");
         assert_eq!(Team::default().initial(), "T");
+    }
+
+    #[test]
+    fn a_blank_team_name_reads_as_untitled() {
+        let with_name = |name: &str| Team {
+            name: name.to_string().into(),
+            ..Team::default()
+        };
+        assert_eq!(with_name("   ").label(), "Untitled team");
+        assert_eq!(with_name("Night shift").label(), "Night shift");
     }
 }

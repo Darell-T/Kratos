@@ -1,5 +1,5 @@
-use kratos_teams::decisions::{Decision, DecisionKind};
-use kratos_teams::facts::{Ended, Fact};
+use kratos_teams::decisions::{Decision, DecisionKind, HoldDecision, PlanDecision, ReviewDecision};
+use kratos_teams::facts::{Ended, Fact, StepFact, TaskFact};
 use kratos_teams::fold::{Rejection, fold};
 use kratos_teams::members::Role;
 use kratos_teams::reports::RulingVerdict;
@@ -43,7 +43,9 @@ fn disputed_team(
     script_commands(&mut script, "cmd2", vec![fails(), passes()]);
     let mut task = Task::three().script(script);
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     task
 }
 
@@ -105,7 +107,7 @@ fn a_planners_ruling_is_recorded_with_its_reasons_and_asks_the_user_to_confirm_n
         .log()
         .iter()
         .position(|stored| {
-            matches!(&stored.fact, Fact::TurnEnded { message, .. } if *message == ruling_message)
+            matches!(&stored.fact, Fact::Step(StepFact::TurnEnded { message, .. }) if *message == ruling_message)
         })
         .expect("the ruling was recorded");
     let just_after = fold(&task.log()[..=ruled_at]).expect("the prefix folds");
@@ -241,9 +243,9 @@ fn a_planner_that_cannot_rule_lets_the_user_rule_the_same_way_a_team_without_a_p
         ]
     );
 
-    task.decide(Decision::Rule {
+    task.decide(Decision::Review(ReviewDecision::Rule {
         not_bug: vec![fid(1)],
-    });
+    }));
 
     let view = task.view();
     assert_eq!(view.phase, approved(2, ApprovedBy::Reviewer));
@@ -266,9 +268,9 @@ fn a_planner_that_is_unsure_asks_the_user_and_does_not_guess_the_ruling() {
     let view = task.view();
     assert_eq!(waiting(&view), Some(&Waiting::Answer));
     assert_eq!(view.pending_question().map(|q| q.role), Some(Role::Planner));
-    task.decide(Decision::Answer {
+    task.decide(Decision::Hold(HoldDecision::Answer {
         text: "Never.".to_owned(),
-    });
+    }));
 
     let planner = runs(&task, Role::Planner);
     assert_eq!(planner[2].step, planner[1].step, "the ruling step went on");
@@ -285,11 +287,11 @@ fn the_user_cannot_rule_on_a_finding_nobody_disputed() {
         vec![],
     );
 
-    let refused = task.view().accepts(&Fact::UserDecided {
-        decision: Decision::Rule {
+    let refused = task.view().accepts(&Fact::Task(TaskFact::UserDecided {
+        decision: Decision::Review(ReviewDecision::Rule {
             not_bug: vec![fid(2)],
-        },
-    });
+        }),
+    }));
 
     assert!(matches!(refused, Err(Rejection::InvalidDecision { .. })));
 }
@@ -332,7 +334,7 @@ fn a_dispute_is_not_a_fix_attempt_so_a_finding_ruled_a_bug_still_gets_two() {
     script_commands(&mut script, "cmd1", vec![fails(), fails(), fails()]);
     let mut task = Task::two().script(script);
     task.run();
-    task.decide(Decision::Rule { not_bug: vec![] });
+    task.decide(Decision::Review(ReviewDecision::Rule { not_bug: vec![] }));
 
     let view = task.view();
 
@@ -369,7 +371,7 @@ fn a_commit_that_waited_on_a_ruling_uses_no_round_of_the_cap() {
     let mut task = Task::two().script(script);
     task.run();
 
-    task.decide(Decision::Rule { not_bug: vec![] });
+    task.decide(Decision::Review(ReviewDecision::Rule { not_bug: vec![] }));
 
     assert_eq!(
         task.view().phase,

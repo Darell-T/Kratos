@@ -321,7 +321,7 @@ impl Render for UpdateBanner {
             .map(|(index, entry)| render_row(index, entry, cx))
             .collect();
         let list_height = ROW_HEIGHT * rows.len() as f32 + 1.;
-        div().child(floating_card(
+        div().occlude().child(floating_card(
             CORNER_RADIUS,
             floating_shadow(),
             div()

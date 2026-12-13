@@ -262,3 +262,52 @@ fn unreadable_token_errors_name_the_file_for_http_and_sockets() {
             .contains(&token_file.display().to_string())
     );
 }
+
+#[test]
+fn next_event_times_out_even_while_live_deltas_stream_continuously() {
+    use std::time::{Duration, Instant};
+
+    use kratos_api_client::ClientError;
+    use kratos_protocol::{LiveUpdate, Seq, ServerMessage, TurnId};
+    use tungstenite::Message;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let authority = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        let _subscribe = ws.read().unwrap();
+        let frame = serde_json::to_string(&ServerMessage::Live {
+            thread_id: ThreadId::new("t-1".to_owned()),
+            update: LiveUpdate::ReplyDelta {
+                turn_id: TurnId::new("turn-1".to_owned()),
+                item_id: "m-1".to_owned(),
+                delta: "x".to_owned(),
+            },
+        })
+        .unwrap();
+        for _ in 0..15 {
+            if ws.send(Message::text(frame.clone())).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    });
+
+    let client = Client::new(&format!("http://{authority}")).unwrap();
+    let mut follower = client.follow(ThreadId::new("t-1".to_owned()), Seq::BEFORE_FIRST);
+    let started = Instant::now();
+    let result = follower.next_event(Duration::from_millis(120));
+    let elapsed = started.elapsed();
+
+    assert!(
+        matches!(result, Err(ClientError::TimedOut(_))),
+        "expected TimedOut, got {result:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(350),
+        "next_event took {elapsed:?} instead of timing out near 120ms"
+    );
+    drop(follower);
+    let _ = server.join();
+}

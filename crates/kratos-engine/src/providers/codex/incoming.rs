@@ -17,40 +17,12 @@ impl Actor {
         }
     }
 
-    // #lizard forgives
     async fn on_notification(&mut self, key: &ServerKey, notification: Notification) {
         match notification {
-            Notification::AgentMessageDelta(delta) => {
-                if let Some(thread_id) = self.thread_of(key, &delta.thread_id) {
-                    self.hub.publish(
-                        &thread_id,
-                        LiveUpdate::ReplyDelta {
-                            turn_id: TurnId::new(delta.turn_id),
-                            item_id: delta.item_id,
-                            delta: delta.delta,
-                        },
-                    );
-                }
-            }
-            Notification::ItemStarted(started) => self.on_item_started(key, started),
-            Notification::ItemCompleted(completed) => self.on_item_completed(key, completed).await,
-            Notification::TurnCompleted(completed) => {
-                if let Some(thread_id) = self.thread_of(key, &completed.thread_id) {
-                    self.finish_turn(&thread_id, completed.turn).await;
-                    self.make_room_if_waited_for();
-                }
-            }
-            Notification::Error(error) => self.on_error(key, error).await,
             Notification::ServerRequestResolved(resolved) => {
                 self.withdraw(key, &RequestId::from(&resolved.request_id))
                     .await;
             }
-            Notification::ThreadClosed(closed) => {
-                if let Some(thread_id) = self.thread_of(key, &closed.thread_id) {
-                    self.on_thread_closed(&thread_id).await;
-                }
-            }
-            Notification::ThreadTokenUsageUpdated(usage) => self.on_token_usage(key, usage),
             Notification::AccountUpdated(_) => self.usage.account_changed(Provider::Codex),
             Notification::AccountRateLimitsUpdated(updated) => {
                 self.usage
@@ -59,9 +31,54 @@ impl Actor {
             Notification::Malformed { method, error } => {
                 eprintln!("codex: cannot read the parameters of {method}: {error}");
             }
-            Notification::TurnStarted(_)
-            | Notification::WindowsSandboxSetupCompleted(_)
-            | Notification::Other { .. } => {}
+            other => self.on_thread_notification(key, other).await,
+        }
+    }
+
+    async fn on_thread_notification(&mut self, key: &ServerKey, notification: Notification) {
+        match notification {
+            Notification::AgentMessageDelta(delta) => self.on_agent_delta(key, delta),
+            Notification::ItemStarted(started) => self.on_item_started(key, started),
+            Notification::ItemCompleted(completed) => self.on_item_completed(key, completed).await,
+            Notification::TurnCompleted(completed) => self.on_turn_completed(key, completed).await,
+            Notification::Error(error) => self.on_error(key, error).await,
+            Notification::ThreadClosed(closed) => self.on_thread_closed_event(key, closed).await,
+            Notification::ThreadTokenUsageUpdated(usage) => self.on_token_usage(key, usage),
+            _ => {}
+        }
+    }
+
+    fn on_agent_delta(&self, key: &ServerKey, delta: types::AgentMessageDeltaNotification) {
+        if let Some(thread_id) = self.thread_of(key, &delta.thread_id) {
+            self.hub.publish(
+                &thread_id,
+                LiveUpdate::ReplyDelta {
+                    turn_id: TurnId::new(delta.turn_id),
+                    item_id: delta.item_id,
+                    delta: delta.delta,
+                },
+            );
+        }
+    }
+
+    async fn on_turn_completed(
+        &mut self,
+        key: &ServerKey,
+        completed: types::TurnCompletedNotification,
+    ) {
+        if let Some(thread_id) = self.thread_of(key, &completed.thread_id) {
+            self.finish_turn(&thread_id, completed.turn).await;
+            self.make_room_if_waited_for();
+        }
+    }
+
+    async fn on_thread_closed_event(
+        &mut self,
+        key: &ServerKey,
+        closed: types::ThreadClosedNotification,
+    ) {
+        if let Some(thread_id) = self.thread_of(key, &closed.thread_id) {
+            self.on_thread_closed(&thread_id).await;
         }
     }
 

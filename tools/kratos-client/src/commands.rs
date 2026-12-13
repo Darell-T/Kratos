@@ -226,6 +226,10 @@ impl Args {
             .map(|(_, value)| value.as_str())
     }
 
+    fn headers(&self) -> Result<Vec<(&str, &str)>, Failure> {
+        self.options_named("--header").map(split_header).collect()
+    }
+
     fn number<T: FromStr>(&self, name: &str) -> Result<Option<T>, Failure> {
         let Some(text) = self.option(name) else {
             return Ok(None);
@@ -472,45 +476,58 @@ fn subscribe(session: &mut Session, args: &Args) -> Result<(), Failure> {
     }
     let mut printed = 0;
     while printed < count {
-        match follower.next(SUBSCRIBE_WAIT) {
-            Ok(Followed::Event(event)) => {
-                printed += 1;
-                session.print(message_line(&ServerMessage::Event { event }));
-            }
-            Ok(Followed::Live(update)) => {
-                let thread_id = thread_id.clone();
-                session.print(message_line(&ServerMessage::Live { thread_id, update }));
-            }
-            Err(ClientError::Engine(message)) => {
-                session.print(message_line(&ServerMessage::Error {
-                    message: message.clone(),
-                }));
-                return Err(ClientError::Engine(message).into());
-            }
-            Err(error) => return Err(error.into()),
+        if read_followed(session, &thread_id, &mut follower)? {
+            printed += 1;
         }
     }
     Ok(())
 }
 
+fn read_followed(
+    session: &mut Session,
+    thread_id: &ThreadId,
+    follower: &mut kratos_api_client::ThreadFollower,
+) -> Result<bool, Failure> {
+    match follower.next(SUBSCRIBE_WAIT) {
+        Ok(Followed::Event(event)) => {
+            session.print(message_line(&ServerMessage::Event { event }));
+            Ok(true)
+        }
+        Ok(Followed::Live(update)) => {
+            let thread_id = thread_id.clone();
+            session.print(message_line(&ServerMessage::Live { thread_id, update }));
+            Ok(false)
+        }
+        Err(ClientError::Engine(message)) => {
+            session.print(message_line(&ServerMessage::Error {
+                message: message.clone(),
+            }));
+            Err(ClientError::Engine(message).into())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn request(session: &mut Session, args: &Args) -> Result<(), Failure> {
     let mut request = ApiRequest::new(&args.positional[0], &args.positional[1]);
-    for header in args.options_named("--header") {
-        let (name, value) = split_header(header)?;
+    for (name, value) in args.headers()? {
         request = request.header(name, value);
     }
-    let body = match (args.option("--json"), args.number::<usize>("--body-bytes")?) {
-        (Some(_), Some(_)) => return usage("request takes --json or --body-bytes, not both"),
-        (Some(json), None) => Some(json.as_bytes().to_vec()),
-        (None, Some(size)) => Some(filler_body(size)?),
-        (None, None) => None,
-    };
-    if let Some(body) = body {
+    if let Some(body) = request_body(args)? {
         request = request.body(body);
     }
     let reply = session.client.send(&request)?;
     session.print_reply(reply);
     Ok(())
+}
+
+fn request_body(args: &Args) -> Result<Option<Vec<u8>>, Failure> {
+    match (args.option("--json"), args.number::<usize>("--body-bytes")?) {
+        (Some(_), Some(_)) => usage("request takes --json or --body-bytes, not both"),
+        (Some(json), None) => Ok(Some(json.as_bytes().to_vec())),
+        (None, Some(size)) => Ok(Some(filler_body(size)?)),
+        (None, None) => Ok(None),
+    }
 }
 
 fn socket_send(session: &mut Session, args: &Args) -> Result<(), Failure> {
@@ -520,10 +537,7 @@ fn socket_send(session: &mut Session, args: &Args) -> Result<(), Failure> {
             args.positional[0]
         ));
     };
-    let mut headers = Vec::new();
-    for header in args.options_named("--header") {
-        headers.push(split_header(header)?);
-    }
+    let headers = args.headers()?;
     let mut socket = session.client.connect_events(&headers)?;
     let _ = socket.send_text(padded_message(size)?);
     let line = match socket.next_incoming(SOCKET_SEND_WAIT) {

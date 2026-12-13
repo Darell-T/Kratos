@@ -1,28 +1,33 @@
-# Structs with two or more bool or Option fields, and why each is allowed.
-# Format: path::Struct: why the fields are independent
+# Structs and enum variants with two or more bool, AtomicBool, or Option fields, and why each is allowed.
+# Format: path::Type: why the fields are independent
 
-crates/kratos-api-client/src/lib.rs::Client: the token and the acting thread are separate headers, and a request may send either, both, or neither
+crates/kratos-app/src/diff.rs::Hooks: UI render hooks pairing optional selected line range with optional undo callback
+crates/kratos-app/src/editors.rs::Places: independent PATH and LOCALAPPDATA environment variable lookups
+crates/kratos-app/src/ring.rs::ContextMeter: measured context fraction and popover visibility toggle independently
+crates/kratos-app/src/settings_page.rs::Settings: independent user preferences for plan mode and chosen wallpaper path
+crates/kratos-app/src/sheet.rs::Contents: independent UI sheet projections for changed count, opened file view, and full-width flag
+crates/kratos-app/src/sheet.rs::View::Diff: diff viewer pairs optional selected line range with independent undoability flag
+crates/kratos-app/src/sheet.rs::View::File: file viewer tracks independent search-match line and user line-range selection
+crates/kratos-app/src/sheet/open_in.rs::OpenIn: editor dropdown visibility toggles independently of the currently aimed file and line
+crates/kratos-app/src/team.rs::Team: optional team picture and optional orchestrator seat are configured independently
+crates/kratos-app/src/terminal.rs::Places: independent PATH, SystemRoot, and SHELL environment variable lookups
+crates/kratos-app/src/terminal_panel.rs::TerminalPanel: shell menu, startup error, IME composition, hovered link, and search state toggle independently
+crates/kratos-app/src/updates.rs::UpdateBanner: startup version-check task and user-triggered install queue task run independently
 crates/kratos-claude-client/src/connection.rs::Exit: the OS exit code and the reason Kratos ended the session are separate facts, and every pair happens
-crates/kratos-engine/src/config.rs::Config: each Option is a separate environment override
-crates/kratos-engine/src/providers/changes.rs::ChangesRecorder: a turn can run a command, edit after its last command, both, or neither
-crates/kratos-engine/src/providers/claude/ends.rs::TurnEnd: the context usage and the parsed report come from separate parts of the result, and either may be missing
-crates/kratos-engine/src/providers/claude/recovery.rs::Settling: the turn the log shows running and whether the process began a turn are separate observations
-crates/kratos-engine/src/providers/claude/recovery.rs::Unfinished: the running turn and the stored session id are separate store facts
-crates/kratos-engine/src/providers/claude/threads.rs::EndedWork: a stop can be under way with or without a running turn
+crates/kratos-claude-client/src/launch.rs::Launch: the model and the effort are separate CLI flags, and a launch may pass either, both, or neither
+crates/kratos-engine/src/providers/claude/actor.rs::UsageDone::Read: the account's plan name and an optional manual refresh reply waiter arrive independently
 crates/kratos-engine/src/providers/claude/threads.rs::OpenSession: the account's plan and a due report are unrelated
-crates/kratos-engine/src/providers/claude/threads.rs::Rejection: the reset time and the overage flag are separate fields of one rate limit event
-crates/kratos-engine/src/providers/claude/threads.rs::RunningTurn: the latest refusal and the answering model come from separate events
 crates/kratos-engine/src/providers/claude/threads.rs::SessionConfig: the model and the report format are separate launch options
-crates/kratos-engine/src/providers/claude/threads.rs::ThreadState: whether the store holds the session and the last context window are unrelated
-crates/kratos-engine/src/providers/codex/policy.rs::CommandRequest: the command, the reason, and the two asks are separate parts of Codex's request, in any combination
 crates/kratos-engine/src/providers/codex/recovery.rs::EndingTurn: whether the user stopped the turn and its last context report are unrelated
 crates/kratos-engine/src/providers/codex/threads.rs::TurnWork: the context report and the last reply arrive separately, and either may be missing
 crates/kratos-store/src/threads.rs::ActiveThreadState: a turn may run while the queue is paused, and the queue may pause with no turn
 crates/kratos-teams/src/evidence.rs::Seen: the cited file and the diff are separate lookups, and either may be missing
-
-# Not independent. Each is a small state machine listed in the state machine lint report for a
-# later fix; it stays here so this check guards against new ones meanwhile.
-crates/kratos-engine/tests/claude/harness.rs::Harness: not independent; test harness where starting the scheduler moves the stops receiver into it
-crates/kratos-engine/tests/codex/harness.rs::Harness: not independent; test harness where starting the scheduler moves the stops receiver into it
-crates/kratos-teams/src/diff.rs::Walker: not independent; a hunk is open only after a file header named a file
-crates/kratos-claude-client/src/launch.rs::Launch: the model and the effort are separate CLI flags, and a launch may pass either, both, or neither
+crates/kratos-teams/src/next_step.rs::CheckStep: serialized output carrying independent range-diff base and security scan options
+crates/kratos-teams/src/view.rs::FindingStatus::Open: serialized output tracking independent reviewer response outcome and diagnosis
+crates/kratos-teams/src/view.rs::Probe: serialized output pairing optional captured probe content with optional finding origin
+crates/kratos-teams/src/view.rs::Resolution::PlanChanged: serialized output carrying independent approval flag and instructions
+crates/kratos-teams/src/view.rs::Review: serialized output pairing acceptance flag with optional security trigger hits
+crates/kratos-teams/src/view.rs::Run: serialized output pairing derived plan_mode flag with optional retry note
+crates/kratos-teams/src/view.rs::TaskView: serialized output carrying independent pending bindings, dirty flag, and last reviewed commit
+crates/kratos-teams/src/view.rs::Turn: serialized output holding independent follows message link and optional retry note
+tools/fake-agents/src/bin/fake-codex.rs::Fake: test double stubs combining independent protocol endpoint responses

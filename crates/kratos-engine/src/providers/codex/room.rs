@@ -5,7 +5,7 @@ use kratos_protocol::ThreadId;
 use serde_json::json;
 
 use super::ProviderError;
-use super::actor::{Actor, DeferrableCommand, Done, Reply};
+use super::actor::{Actor, DeferrableCommand, Reply, ServerDone};
 use super::approvals::WaitingRequests;
 use super::connection::{connect_ready, launch};
 use super::servers::{
@@ -65,9 +65,10 @@ impl Actor {
         self.spawn(key, async move {
             let capabilities = serde_json::from_value(json!({ "experimentalApi": true }))
                 .expect("the capabilities match the generated type");
-            Done::Connected {
+            ServerDone::Connected {
                 result: connect_ready(launch, capabilities).await,
             }
+            .into()
         });
     }
 
@@ -259,7 +260,7 @@ impl Actor {
                         .map_err(|error| error.to_string())
                 }
             };
-            Done::Quiet { quiet }
+            ServerDone::Quiet { quiet }.into()
         });
     }
 

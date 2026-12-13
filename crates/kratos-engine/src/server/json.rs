@@ -5,12 +5,19 @@ use serde_json::error::Category;
 
 use super::{ApiError, MAX_BODY_BYTES};
 
+impl JsonError {
+    pub(crate) fn message(self, invalid: &str) -> String {
+        match self {
+            JsonError::Invalid => invalid.to_owned(),
+            JsonError::Shape(message) => message,
+        }
+    }
+}
+
 pub(crate) async fn read_json<T: DeserializeOwned>(body: Body) -> Result<T, ApiError> {
     let bytes = read_capped(body).await?;
-    parse_json(&bytes).map_err(|error| match error {
-        JsonError::Invalid => ApiError::bad_request("Request body must be valid JSON"),
-        JsonError::Shape(message) => ApiError::bad_request(message),
-    })
+    parse_json(&bytes)
+        .map_err(|error| ApiError::bad_request(error.message("Request body must be valid JSON")))
 }
 
 pub(super) async fn discard(body: Body) {

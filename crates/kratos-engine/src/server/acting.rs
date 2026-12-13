@@ -1,6 +1,8 @@
 use std::io;
 
+use axum::extract::FromRequestParts;
 use axum::extract::Request;
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -26,84 +28,23 @@ pub(super) enum RequestActor {
     Thread(ActingThread),
 }
 
+impl FromRequestParts<ServerState> for RequestActor {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &ServerState,
+    ) -> Result<Self, Self::Rejection> {
+        RequestActor::from_headers(state, &parts.headers).await
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct ActingThread {
     thread_id: ThreadId,
     workspace_id: WorkspaceId,
     place: Place,
     access: AccessLimit,
-}
-
-#[derive(Debug)]
-pub(super) struct AuthorizedThreadCreation {
-    creator: RequestActor,
-    workspace_id: WorkspaceId,
-    requested_place: Option<PlaceRequest>,
-}
-
-impl AuthorizedThreadCreation {
-    pub(super) fn into_place(self) -> Result<PlaceRequest, ApiError> {
-        match self.creator {
-            RequestActor::User => Ok(self.requested_place.unwrap_or_default()),
-            RequestActor::Thread(acting) => {
-                acting.resolve_creation_place(&self.workspace_id, self.requested_place)
-            }
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(super) struct AuthorizedTargetThread {
-    thread_id: ThreadId,
-    provider: Provider,
-    origin: MessageOrigin,
-}
-
-impl AuthorizedTargetThread {
-    pub(super) fn provider(&self) -> Provider {
-        self.provider
-    }
-
-    pub(super) fn into_thread_id(self) -> ThreadId {
-        self.thread_id
-    }
-
-    pub(super) fn into_message_target(self) -> (ThreadId, MessageOrigin) {
-        (self.thread_id, self.origin)
-    }
-}
-
-#[derive(Debug)]
-pub(super) struct AuthorizedApprovalDecision {
-    approval_id: ApprovalId,
-    provider: Provider,
-}
-
-impl AuthorizedApprovalDecision {
-    pub(super) fn provider(&self) -> Provider {
-        self.provider
-    }
-
-    pub(super) fn into_approval_id(self) -> ApprovalId {
-        self.approval_id
-    }
-}
-
-#[derive(Debug)]
-pub(super) struct AuthorizedQuestionAnswer {
-    question_id: QuestionId,
-    provider: Provider,
-    access_limit: Option<AccessLimit>,
-}
-
-impl AuthorizedQuestionAnswer {
-    pub(super) fn provider(&self) -> Provider {
-        self.provider
-    }
-
-    pub(super) fn into_question_and_access_limit(self) -> (QuestionId, Option<AccessLimit>) {
-        (self.question_id, self.access_limit)
-    }
 }
 
 impl RequestActor {
@@ -152,22 +93,21 @@ impl RequestActor {
         workspace_id: &WorkspaceId,
         settings: &ThreadSettings,
         requested_place: Option<PlaceRequest>,
-    ) -> Result<AuthorizedThreadCreation, ApiError> {
-        if let RequestActor::Thread(acting) = &self {
-            acting.require_workspace_access(workspace_id)?;
-            acting.require_creation_access(settings)?;
+    ) -> Result<PlaceRequest, ApiError> {
+        match self {
+            RequestActor::User => Ok(requested_place.unwrap_or_default()),
+            RequestActor::Thread(acting) => {
+                acting.require_workspace_access(workspace_id)?;
+                acting.require_creation_access(settings)?;
+                acting.resolve_creation_place(workspace_id, requested_place)
+            }
         }
-        Ok(AuthorizedThreadCreation {
-            creator: self,
-            workspace_id: workspace_id.clone(),
-            requested_place,
-        })
     }
 
     pub(super) fn authorize_target_thread(
-        self,
-        target_thread: ProviderThread,
-    ) -> Result<AuthorizedTargetThread, ApiError> {
+        &self,
+        target_thread: &ProviderThread,
+    ) -> Result<MessageOrigin, ApiError> {
         let origin = match self {
             RequestActor::User => MessageOrigin::User,
             RequestActor::Thread(acting) => {
@@ -177,20 +117,16 @@ impl RequestActor {
             }
         };
         if target_thread.lifecycle.is_archived() {
-            return Err(StoreError::ThreadArchived(target_thread.thread.id).into());
+            return Err(StoreError::ThreadArchived(target_thread.thread.id.clone()).into());
         }
-        Ok(AuthorizedTargetThread {
-            thread_id: target_thread.thread.id,
-            provider: target_thread.thread.provider,
-            origin,
-        })
+        Ok(origin)
     }
 
     pub(super) async fn authorize_approval_decision(
         self,
         state: &ServerState,
-        approval_id: ApprovalId,
-    ) -> Result<AuthorizedApprovalDecision, ApiError> {
+        approval_id: &ApprovalId,
+    ) -> Result<Provider, ApiError> {
         if let RequestActor::Thread(acting) = &self {
             acting.require_full_access_for_approval()?;
         }
@@ -204,17 +140,14 @@ impl RequestActor {
             acting.require_other_thread(&stored.thread_id)?;
         }
         let target_thread = state.active_provider_thread(&stored.thread_id).await?;
-        Ok(AuthorizedApprovalDecision {
-            approval_id,
-            provider: target_thread.thread.provider,
-        })
+        Ok(target_thread.thread.provider)
     }
 
     pub(super) async fn authorize_question_answer(
         self,
         state: &ServerState,
-        question_id: QuestionId,
-    ) -> Result<AuthorizedQuestionAnswer, ApiError> {
+        question_id: &QuestionId,
+    ) -> Result<(Provider, Option<AccessLimit>), ApiError> {
         let lookup = question_id.clone();
         let stored = state
             .store
@@ -226,12 +159,8 @@ impl RequestActor {
             RequestActor::Thread(acting) => Some(acting.access),
         };
         let target_thread = state.provider_thread(&stored.thread_id).await?;
-        let target = self.authorize_target_thread(target_thread)?;
-        Ok(AuthorizedQuestionAnswer {
-            question_id,
-            provider: target.provider(),
-            access_limit,
-        })
+        self.authorize_target_thread(&target_thread)?;
+        Ok((target_thread.thread.provider, access_limit))
     }
 }
 
@@ -413,21 +342,19 @@ mod tests {
             Place::Worktree(Worktree {
                 id: WorktreeId::new("wt-1".to_owned()),
                 path: "   ".to_owned(),
-                branch: None,
-                base: None,
+                branch: Some("kratos/wt-1".to_owned()),
+                base: Some("deadbeef".to_owned()),
                 ownership: Ownership::CreatedByKratos,
             }),
             Permission::AskMe,
             false,
         );
 
-        let result = RequestActor::Thread(acting)
-            .authorize_thread_creation(
-                &WorkspaceId::new("workspace-a".to_owned()),
-                &ThreadSettings::default(),
-                None,
-            )
-            .and_then(AuthorizedThreadCreation::into_place);
+        let result = RequestActor::Thread(acting).authorize_thread_creation(
+            &WorkspaceId::new("workspace-a".to_owned()),
+            &ThreadSettings::default(),
+            None,
+        );
         assert_eq!(
             result
                 .expect_err("blank stored worktree path must return 500, not panic")
@@ -446,7 +373,7 @@ mod tests {
             Permission::FullAccess,
             false,
         ))
-        .authorize_target_thread(provider_thread("thread-a", "workspace-a", active()));
+        .authorize_target_thread(&provider_thread("thread-a", "workspace-a", active()));
         assert_eq!(
             self_refused.expect_err("self target").status,
             StatusCode::FORBIDDEN
@@ -458,13 +385,13 @@ mod tests {
             Permission::ApproveForMe,
             false,
         ))
-        .authorize_target_thread(provider_thread("thread-b", "workspace-b", active()));
+        .authorize_target_thread(&provider_thread("thread-b", "workspace-b", active()));
         assert_eq!(
             cross_workspace.expect_err("cross workspace").status,
             StatusCode::FORBIDDEN
         );
 
-        let archived_target = RequestActor::User.authorize_target_thread(provider_thread(
+        let archived_target = RequestActor::User.authorize_target_thread(&provider_thread(
             "thread-b",
             "workspace-a",
             ThreadLifecycle::Archived {
@@ -476,26 +403,23 @@ mod tests {
             StatusCode::CONFLICT
         );
 
-        let allowed = RequestActor::Thread(acting_thread(
+        let origin = RequestActor::Thread(acting_thread(
             "workspace-a",
             Place::ProjectFolder,
             Permission::ApproveForMe,
             false,
         ))
-        .authorize_target_thread(provider_thread("thread-b", "workspace-a", active()))
+        .authorize_target_thread(&provider_thread("thread-b", "workspace-a", active()))
         .expect("same-workspace peer is authorized");
         assert_eq!(
-            allowed.into_message_target(),
-            (
-                ThreadId::new("thread-b".to_owned()),
-                MessageOrigin::Thread {
-                    thread_id: ThreadId::new("thread-a".to_owned()),
-                    limit: AccessLimit {
-                        permission: Permission::ApproveForMe,
-                        plan_mode: false,
-                    },
+            origin,
+            MessageOrigin::Thread {
+                thread_id: ThreadId::new("thread-a".to_owned()),
+                limit: AccessLimit {
+                    permission: Permission::ApproveForMe,
+                    plan_mode: false,
                 },
-            )
+            }
         );
     }
 }

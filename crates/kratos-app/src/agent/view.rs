@@ -92,20 +92,20 @@ fn part(
             target,
             done,
             output,
-        } => call(
-            Call {
-                tool,
-                target,
-                done,
-                moving,
-                output,
-                open: turn.open.contains(&step),
-                color: scope.agent_color,
-            },
-            (entry, step),
-            scope.act,
-        )
-        .into_any_element(),
+        } => {
+            let state = if done {
+                CallState::Done {
+                    output,
+                    open: turn.is_step_open(step),
+                }
+            } else {
+                CallState::Running {
+                    moving,
+                    color: scope.agent_color,
+                }
+            };
+            call(tool, target, state, (entry, step), scope.act).into_any_element()
+        }
         Shown::Ask {
             command,
             reason,
@@ -310,40 +310,34 @@ fn thinking(seconds: u32, done: bool, color: Rgba) -> impl IntoElement {
     }
 }
 
-struct Call {
-    tool: Tool,
-    target: SharedString,
-    done: bool,
-    moving: bool,
-    output: SharedString,
-    open: bool,
-    color: Rgba,
+enum CallState {
+    Running { moving: bool, color: Rgba },
+    Done { output: SharedString, open: bool },
 }
 
-fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElement {
-    let Call {
-        tool,
-        target,
-        done,
-        moving,
-        output,
-        open,
-        color,
-    } = call;
+fn call(
+    tool: Tool,
+    target: SharedString,
+    state: CallState,
+    (entry, step): (usize, usize),
+    act: &OnAct,
+) -> impl IntoElement {
     let (running, finished) = tool.verbs();
     let icon = tool.icon().render(ICON_SIDE, theme::text_muted());
-    let row = match (done, moving) {
-        (true, _) => status_row(icon).child(finished),
-        (false, true) => {
+    let row = match state {
+        CallState::Done { .. } => status_row(icon).child(finished),
+        CallState::Running {
+            moving: true,
+            color,
+        } => {
             let look = match tool {
                 Tool::Search | Tool::Read => Look::Searching,
                 Tool::Edit(_) | Tool::Changed | Tool::Run => Look::Working,
             };
             status_row(orb(look, ORB_SIDE)).child(shimmer(running, color))
         }
-        (false, false) => status_row(icon).child(running),
+        CallState::Running { moving: false, .. } => status_row(icon).child(running),
     };
-    let is_file = matches!(tool, Tool::Read | Tool::Edit(_));
     let name = div()
         .id((SharedString::from(format!("target-{entry}")), step))
         .debug_selector(|| format!("target-{entry}-{step}"))
@@ -353,7 +347,7 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
         .text_size(px(12.5))
         .text_color(theme::text_soft())
         .child(target.clone())
-        .when(is_file, |name| {
+        .when(matches!(tool, Tool::Read | Tool::Edit(_)), |name| {
             let act = act.clone();
             name.cursor_pointer()
                 .hover(|style| style.text_color(theme::text()).underline())
@@ -362,12 +356,19 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
                     act(entry, Act::Open(target.clone()), window, cx);
                 })
         });
-    let edit = match tool {
-        Tool::Edit(diff) if done => Some(diff),
-        _ => None,
+    let (edit, toggle_output) = match (tool, state) {
+        (Tool::Edit(diff), CallState::Done { output, open }) => {
+            (Some(diff), (!output.is_empty()).then_some((output, open)))
+        }
+        (_, CallState::Done { output, open }) => {
+            (None, (!output.is_empty()).then_some((output, open)))
+        }
+        (_, CallState::Running { .. }) => (None, None),
     };
-    let opens = done && !output.is_empty();
     let toggle = act.clone();
+    let expanded = toggle_output
+        .as_ref()
+        .and_then(|(output, open)| open.then_some(output.clone()));
     div()
         .flex()
         .flex_col()
@@ -377,7 +378,7 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
                 .text_color(theme::text_muted())
                 .child(name)
                 .children(edit.map(diff::counts))
-                .when(opens, |row| {
+                .when_some(toggle_output, |row, (_, open)| {
                     row.cursor_pointer()
                         .hover(|style| style.text_color(theme::text_soft()))
                         .on_click(move |_, window, cx| toggle(entry, Act::Toggle(step), window, cx))
@@ -391,7 +392,7 @@ fn call(call: Call, (entry, step): (usize, usize), act: &OnAct) -> impl IntoElem
                         )
                 }),
         )
-        .when(opens && open, |call| {
+        .when_some(expanded, |call, output| {
             call.child(output_block(output, (entry, step)))
         })
 }
@@ -537,15 +538,11 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let act: OnAct = Rc::new(|_: usize, _: Act, _: &mut Window, _: &mut App| {});
             let row = call(
-                Call {
-                    tool: Tool::Run,
-                    target: "cargo test -p kratos-app --all-targets -- --nocapture settings_page"
-                        .into(),
-                    done: true,
-                    moving: false,
+                Tool::Run,
+                "cargo test -p kratos-app --all-targets -- --nocapture settings_page".into(),
+                CallState::Done {
                     output: SharedString::default(),
                     open: false,
-                    color: theme::accent(),
                 },
                 (0, 0),
                 &act,

@@ -1,4 +1,5 @@
-use kratos_teams::decisions::{Decision, DecisionKind};
+use kratos_teams::decisions::{Decision, DecisionKind, HoldDecision, PlanDecision};
+use kratos_teams::facts::PlanFirst;
 use kratos_teams::members::Role;
 use kratos_teams::view::{ApprovedBy, Brief, PlanState, Trouble, Waiting, Work};
 
@@ -58,7 +59,9 @@ fn with_planning_on_the_implementer_writes_the_plan_read_only_and_the_user_appro
         ]
     );
 
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
 
     let asked = runs(&task, Role::Implementer);
     assert_eq!(
@@ -94,14 +97,12 @@ fn a_three_member_team_always_plans_first_and_the_planner_writes_the_plan() {
     assert_eq!(planning.member, planner_id());
     assert!(planning.plan_mode);
     assert!(matches!(
-        view.plan,
-        PlanState::Drafted {
-            author: Role::Planner,
-            revision: 1,
-            ..
-        }
+        &view.plan,
+        PlanState::Drafted(record) if record.author == Role::Planner && record.revision == 1
     ));
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     assert_eq!(task.view().phase, approved(1, ApprovedBy::Reviewer));
     assert_replayable(&task);
 }
@@ -112,7 +113,7 @@ fn the_plan_first_setting_does_not_apply_to_a_team_with_a_planner() {
         planner: vec![plan_ready()].into(),
         ..Script::default()
     });
-    assert!(!task.view().policy.plan_first);
+    assert_eq!(task.view().policy.plan_first, PlanFirst::Off);
 
     let mut task = task;
     task.run();
@@ -129,7 +130,9 @@ fn the_planner_is_woken_only_to_plan_to_answer_and_to_rule_so_a_clean_task_runs_
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
 
     assert_eq!(runs(&task, Role::Planner).len(), 1);
 }
@@ -144,13 +147,16 @@ fn a_plan_the_user_sends_back_with_notes_is_written_again_by_its_author_and_need
     });
     task.run();
 
-    task.decide(Decision::RevisePlan {
+    task.decide(Decision::Plan(PlanDecision::RevisePlan {
         feedback: "Cover every folder under src.".to_owned(),
-    });
+    }));
 
     let view = task.view();
     assert_eq!(waiting(&view), Some(&Waiting::PlanApproval));
-    assert!(matches!(view.plan, PlanState::Drafted { revision: 2, .. }));
+    assert!(matches!(
+        &view.plan,
+        PlanState::Drafted(record) if record.revision == 2
+    ));
     let revising = &runs(&task, Role::Planner)[1];
     assert_eq!(
         revising.work,
@@ -176,9 +182,9 @@ fn the_users_conditions_ride_with_the_approval_and_count_as_requirement_evidence
     });
     task.run();
 
-    task.decide(Decision::ApprovePlan {
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
         conditions: Some("Keep the existing route names.".to_owned()),
-    });
+    }));
 
     let view = task.view();
     assert!(matches!(
@@ -228,11 +234,18 @@ fn a_task_that_planned_never_goes_back_to_planning_after_a_restart_at_any_later_
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     let approved_at = task
         .log()
         .iter()
-        .position(|stored| matches!(stored.fact, kratos_teams::facts::Fact::UserDecided { .. }))
+        .position(|stored| {
+            matches!(
+                stored.fact,
+                kratos_teams::facts::Fact::Task(kratos_teams::facts::TaskFact::UserDecided { .. })
+            )
+        })
         .expect("the user approved");
 
     for n in approved_at + 1..=task.log().len() {
@@ -252,9 +265,9 @@ fn a_task_with_planning_off_never_enters_planning_on_its_own_even_after_a_questi
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::Answer {
+    task.decide(Decision::Hold(HoldDecision::Answer {
         text: "Postgres.".to_owned(),
-    });
+    }));
 
     assert!(
         runs(&task, Role::Implementer)
@@ -290,7 +303,9 @@ fn the_approved_plans_scope_decides_which_changed_files_are_listed_as_outside_it
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
 
     let view = task.view();
     assert_eq!(view.outside_scope(), ["Cargo.lock"]);

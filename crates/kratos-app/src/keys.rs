@@ -1,5 +1,7 @@
 use gpui::{App, KeyBinding, actions};
 
+use crate::{assets::Icon, palette};
+
 actions!(
     kratos,
     [
@@ -93,24 +95,132 @@ fn binding_context(keys: &str) -> Option<&'static str> {
     terminal_uses_key.then_some("!Terminal")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabCommand {
+    New,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HistoryStep {
+    Back,
+    Forward,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaneCommand {
+    Sidebar,
+    Terminal,
+    Details,
+    Code,
+    Changes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppCommand {
+    NewThread,
+    NewTeam,
+    OpenPalette,
+    Settings,
+    Fullscreen,
+    Tab(TabCommand),
+    History(HistoryStep),
+    Pane(PaneCommand),
+}
+
+pub(crate) struct PaletteEntry {
+    pub(crate) icon: Icon,
+    pub(crate) label: &'static str,
+    pub(crate) run: palette::Run,
+    pub(crate) command: AppCommand,
+}
+
+pub(crate) fn palette_entries() -> [PaletteEntry; 9] {
+    [
+        PaletteEntry {
+            icon: Icon::PEN,
+            label: "New thread",
+            run: palette::Run::NewThread,
+            command: AppCommand::NewThread,
+        },
+        PaletteEntry {
+            icon: Icon::PLUS,
+            label: "New tab",
+            run: palette::Run::NewTab,
+            command: AppCommand::Tab(TabCommand::New),
+        },
+        PaletteEntry {
+            icon: Icon::USERS,
+            label: "New team",
+            run: palette::Run::NewTeam,
+            command: AppCommand::NewTeam,
+        },
+        PaletteEntry {
+            icon: Icon::TERMINAL,
+            label: "Show or hide the terminal",
+            run: palette::Run::ToggleTerminal,
+            command: AppCommand::Pane(PaneCommand::Terminal),
+        },
+        PaletteEntry {
+            icon: Icon::PANEL_LEFT,
+            label: "Show or hide the sidebar",
+            run: palette::Run::ToggleSidebar,
+            command: AppCommand::Pane(PaneCommand::Sidebar),
+        },
+        PaletteEntry {
+            icon: Icon::DETAILS,
+            label: "Show or hide the session card",
+            run: palette::Run::ToggleDetails,
+            command: AppCommand::Pane(PaneCommand::Details),
+        },
+        PaletteEntry {
+            icon: Icon::FILE,
+            label: "View code",
+            run: palette::Run::ViewCode,
+            command: AppCommand::Pane(PaneCommand::Code),
+        },
+        PaletteEntry {
+            icon: Icon::BRANCH,
+            label: "Review and commit changes",
+            run: palette::Run::ViewChanges,
+            command: AppCommand::Pane(PaneCommand::Changes),
+        },
+        PaletteEntry {
+            icon: Icon::SETTINGS,
+            label: "Settings",
+            run: palette::Run::Settings,
+            command: AppCommand::Settings,
+        },
+    ]
+}
+
+pub(crate) fn app_command(run: &palette::Run) -> Option<AppCommand> {
+    palette_entries()
+        .into_iter()
+        .find(|entry| &entry.run == run)
+        .map(|entry| entry.command)
+}
+
 pub(crate) fn label(description: &str) -> &'static str {
+    const MAC_LABELS: [(&str, &str); 6] = [
+        ("Ctrl N", "⌘N"),
+        ("Ctrl T", "⌘T"),
+        ("Ctrl W", "⌘W"),
+        ("Ctrl K", "⌘K"),
+        ("Ctrl B", "⌘B"),
+        ("Ctrl ,", "⌘,"),
+    ];
     let display = SHORTCUTS
         .iter()
         .find(|(_, _, text)| *text == description)
         .map_or("", |(_, display, _)| *display);
-    if cfg!(target_os = "macos") {
-        match display {
-            "Ctrl N" => "⌘N",
-            "Ctrl T" => "⌘T",
-            "Ctrl W" => "⌘W",
-            "Ctrl K" => "⌘K",
-            "Ctrl B" => "⌘B",
-            "Ctrl ," => "⌘,",
-            other => other,
-        }
-    } else {
-        display
+    if !cfg!(target_os = "macos") {
+        return display;
     }
+    MAC_LABELS
+        .iter()
+        .find(|(plain, _)| *plain == display)
+        .map_or(display, |(_, mac)| *mac)
 }
 
 #[cfg(test)]

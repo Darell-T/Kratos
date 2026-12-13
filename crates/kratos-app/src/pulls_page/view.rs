@@ -246,7 +246,7 @@ pub(super) fn row(
         if event.is_middle_click() {
             page.open(other_click.clone(), Opening::Behind, cx);
         } else if event.is_right_click() {
-            page.menu = Some((other_click.clone(), event.position()));
+            page.menu = ContextMenu::Open(Box::new(other_click.clone()), event.position());
             cx.notify();
         }
     }))
@@ -368,28 +368,11 @@ pub(crate) fn ago(stamp: &str, now: i64) -> String {
 }
 
 pub(crate) fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64)
+    chrono::Utc::now().timestamp()
 }
 
 pub(crate) fn seconds_since_1970(stamp: &str) -> Option<i64> {
-    let (date, time) = stamp.strip_suffix('Z')?.split_once('T')?;
-    let numbers = |text: &str, separator: char| -> Option<Vec<i64>> {
-        text.split(separator)
-            .map(|part| part.parse().ok())
-            .collect()
-    };
-    let [year, month, day]: [i64; 3] = numbers(date, '-')?.try_into().ok()?;
-    let [hour, minute, second]: [i64; 3] = numbers(time, ':')?.try_into().ok()?;
-    Some(days_since_1970(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
-}
-
-fn days_since_1970(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
+    chrono::DateTime::parse_from_rfc3339(stamp)
+        .ok()
+        .map(|time| time.timestamp())
 }

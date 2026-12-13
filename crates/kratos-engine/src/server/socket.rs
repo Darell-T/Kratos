@@ -1,18 +1,21 @@
 use std::ops::ControlFlow;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use axum::extract::State;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::response::{IntoResponse, Response};
+use futures_util::Stream;
 use kratos_protocol::{ClientMessage, LiveUpdate, Seq, ServerMessage, ThreadEvent, ThreadId};
 use kratos_store::StoreError;
 use tokio::sync::watch;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+use tokio_stream::{StreamExt, StreamMap};
 
-use super::follows::{FollowUpdate, Follows};
-use super::json::{JsonError, parse_json};
+use super::json::parse_json;
 use super::{ApiError, MAX_SOCKET_MESSAGE_BYTES, ServerState};
-use crate::hub::{FollowError, Hub};
+use crate::hub::{EventPages, FollowError, Hub, LiveStream};
 use crate::usage::UsageTracker;
 
 const BUFFERED_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -30,10 +33,41 @@ pub(super) async fn events(
         .on_upgrade(move |socket| Connection::new(socket, state.hub, state.usage).run())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum FollowKey {
+    Page(ThreadId),
+    Live(ThreadId),
+}
+
+enum FollowStream {
+    Page(EventPages),
+    Live(LiveStream),
+}
+
+impl Stream for FollowStream {
+    type Item = FollowItem;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match self.get_mut() {
+            FollowStream::Page(pages) => Pin::new(pages)
+                .poll_next(cx)
+                .map(|item| item.map(FollowItem::Page)),
+            FollowStream::Live(live) => Pin::new(live)
+                .poll_next(cx)
+                .map(|item| item.map(FollowItem::Live)),
+        }
+    }
+}
+
+enum FollowItem {
+    Page(Result<Vec<ThreadEvent>, StoreError>),
+    Live(Result<LiveUpdate, BroadcastStreamRecvError>),
+}
+
 struct Connection {
     socket: WebSocket,
     hub: Hub,
-    follows: Follows,
+    follows: StreamMap<FollowKey, FollowStream>,
     usage: UsageTracker,
     usage_changes: Option<watch::Receiver<u64>>,
 }
@@ -43,7 +77,7 @@ impl Connection {
         Connection {
             socket,
             hub,
-            follows: Follows::default(),
+            follows: StreamMap::new(),
             usage,
             usage_changes: None,
         }
@@ -53,15 +87,24 @@ impl Connection {
         loop {
             let flow = tokio::select! {
                 frame = self.socket.recv() => self.on_frame(frame).await,
-                update = self.follows.next() => match update {
-                    FollowUpdate::Page(thread_id, page) => self.on_page(thread_id, page).await,
-                    FollowUpdate::Live(thread_id, update) => self.on_live(thread_id, update).await,
-                },
+                update = next_follow(&mut self.follows) => self.on_follow(update).await,
                 () = usage_changed(&mut self.usage_changes) => self.send_usage().await,
             };
             if flow.is_break() {
                 return;
             }
+        }
+    }
+
+    async fn on_follow(&mut self, (key, item): (FollowKey, FollowItem)) -> ControlFlow<()> {
+        match (key, item) {
+            (FollowKey::Page(thread_id), FollowItem::Page(page)) => {
+                self.on_page(thread_id, page).await
+            }
+            (FollowKey::Live(thread_id), FollowItem::Live(update)) => {
+                self.on_live(thread_id, update).await
+            }
+            _ => ControlFlow::Continue(()),
         }
     }
 
@@ -80,12 +123,15 @@ impl Connection {
             return ControlFlow::Break(());
         }
         match parse_json::<ClientMessage>(message) {
-            Err(error) => self.send_error(client_message_error(error)).await,
+            Err(error) => {
+                self.send_error(error.message("Message must be valid JSON"))
+                    .await
+            }
             Ok(ClientMessage::Subscribe { thread_id, after }) => {
                 self.subscribe(thread_id, after).await
             }
             Ok(ClientMessage::Unsubscribe { thread_id }) => {
-                self.follows.remove(&thread_id);
+                self.remove_follow(&thread_id);
                 ControlFlow::Continue(())
             }
             Ok(ClientMessage::WatchUsage) => {
@@ -101,6 +147,11 @@ impl Connection {
         }
     }
 
+    fn remove_follow(&mut self, thread_id: &ThreadId) {
+        self.follows.remove(&FollowKey::Page(thread_id.clone()));
+        self.follows.remove(&FollowKey::Live(thread_id.clone()));
+    }
+
     async fn send_usage(&mut self) -> ControlFlow<()> {
         let report = self.usage.report();
         self.send(&ServerMessage::Usage { report }).await
@@ -110,7 +161,14 @@ impl Connection {
         match self.hub.follow(thread_id.clone(), after).await {
             Ok(pages) => {
                 let (snapshot, updates) = self.hub.watch_live(&thread_id);
-                self.follows.insert(thread_id.clone(), pages, updates);
+                self.follows.insert(
+                    FollowKey::Page(thread_id.clone()),
+                    FollowStream::Page(pages),
+                );
+                self.follows.insert(
+                    FollowKey::Live(thread_id.clone()),
+                    FollowStream::Live(updates.into_stream()),
+                );
                 self.send_snapshot(thread_id, snapshot).await
             }
             Err(error) => self.send_error(follow_error_message(error)).await,
@@ -136,8 +194,17 @@ impl Connection {
         match update {
             Ok(update) => self.send(&ServerMessage::Live { thread_id, update }).await,
             Err(BroadcastStreamRecvError::Lagged(_)) => {
+                if !self
+                    .follows
+                    .contains_key(&FollowKey::Page(thread_id.clone()))
+                {
+                    return ControlFlow::Continue(());
+                }
                 let (snapshot, updates) = self.hub.watch_live(&thread_id);
-                self.follows.replace_live(thread_id.clone(), updates);
+                self.follows.insert(
+                    FollowKey::Live(thread_id.clone()),
+                    FollowStream::Live(updates.into_stream()),
+                );
                 self.send_snapshot(thread_id, snapshot).await
             }
         }
@@ -156,7 +223,7 @@ impl Connection {
                 ControlFlow::Continue(())
             }
             Err(error) => {
-                self.follows.remove(&thread_id);
+                self.remove_follow(&thread_id);
                 self.send_error(ApiError::from(error).message().to_owned())
                     .await
             }
@@ -184,10 +251,13 @@ impl Connection {
     }
 }
 
-fn client_message_error(error: JsonError) -> String {
-    match error {
-        JsonError::Invalid => "Message must be valid JSON".to_owned(),
-        JsonError::Shape(message) => message,
+async fn next_follow(follows: &mut StreamMap<FollowKey, FollowStream>) -> (FollowKey, FollowItem) {
+    if follows.is_empty() {
+        return std::future::pending().await;
+    }
+    match follows.next().await {
+        Some(item) => item,
+        None => std::future::pending().await,
     }
 }
 

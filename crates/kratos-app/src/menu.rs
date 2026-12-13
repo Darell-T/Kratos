@@ -1,8 +1,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, Anchored, AnchoredPositionMode, Animation, AnimationExt as _, AnyElement, App, Div,
-    ElementId, InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels, Point, Rgba,
-    SharedString, Stateful, Styled, Window, anchored, deferred, div, ease_out_quint,
+    ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    Point, Rgba, SharedString, Stateful, Styled, Window, anchored, deferred, div, ease_out_quint,
     fade_out_when_removed, px,
 };
 
@@ -99,6 +99,7 @@ fn placed(
                 }])
                 .text_size(px(12.5))
                 .text_color(theme::text_soft())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down_out(dismiss)
                 .children(
                     items

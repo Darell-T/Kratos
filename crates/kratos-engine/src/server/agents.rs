@@ -3,7 +3,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::Response;
 use kratos_protocol::{
     AnswerQuestion, ApprovalId, ContinuationId, DecideApproval, MessageId, QuestionId, QueueFull,
@@ -21,21 +21,33 @@ use crate::scheduler::SchedulerHandle;
 
 const USAGE_REFRESH_WAIT: Duration = Duration::from_secs(10);
 
+pub(super) enum MessageAction {
+    Steer,
+    Remove,
+    Retry,
+    Discard,
+}
+
+pub(super) enum ScheduleAction {
+    Schedule,
+    Unschedule,
+}
+
 pub(super) async fn post_message(
     State(state): State<ServerState>,
-    headers: HeaderMap,
+    actor: RequestActor,
     id: ThreadPath,
     body: Body,
 ) -> Result<Response, ApiError> {
     let thread_id = path(id)?;
     let target_thread = state.active_provider_thread(&thread_id).await?;
     let agent = state.agent_of(target_thread.thread.provider)?;
-    let target = RequestActor::from_headers(&state, &headers)
-        .await?
-        .authorize_target_thread(target_thread)?;
+    let origin = actor.authorize_target_thread(&target_thread)?;
     let SendMessage { message_id, input } = read_json(body).await?;
     let message_id = message_id.unwrap_or_else(|| MessageId::new(Uuid::new_v4().to_string()));
-    Ok(sent_reply(agent.send(target, message_id, input).await?))
+    Ok(sent_reply(
+        agent.send(thread_id, message_id, input, origin).await?,
+    ))
 }
 
 fn sent_reply(sent: Sent) -> Response {
@@ -55,69 +67,34 @@ fn sent_reply(sent: Sent) -> Response {
     }
 }
 
-pub(super) async fn steer(
-    State(state): State<ServerState>,
+pub(super) async fn message_action(
+    state: ServerState,
     ids: MessagePath,
+    action: MessageAction,
 ) -> Result<Response, ApiError> {
     let (thread_id, message_id) = path(ids)?;
-    let message = state
-        .agent(&thread_id)
-        .await?
-        .steer(thread_id, message_id)
-        .await?;
-    Ok(json_reply(StatusCode::OK, &message))
-}
-
-pub(super) async fn remove_message(
-    State(state): State<ServerState>,
-    ids: MessagePath,
-) -> Result<Response, ApiError> {
-    let (thread_id, message_id) = path(ids)?;
-    let message = state
-        .agent(&thread_id)
-        .await?
-        .remove(thread_id, message_id)
-        .await?;
-    Ok(json_reply(StatusCode::OK, &message))
-}
-
-pub(super) async fn retry_message(
-    State(state): State<ServerState>,
-    ids: MessagePath,
-) -> Result<Response, ApiError> {
-    let (thread_id, message_id) = path(ids)?;
-    let message = state
-        .agent(&thread_id)
-        .await?
-        .retry(thread_id, message_id)
-        .await?;
-    Ok(json_reply(StatusCode::OK, &message))
-}
-
-pub(super) async fn discard_message(
-    State(state): State<ServerState>,
-    ids: MessagePath,
-) -> Result<Response, ApiError> {
-    let (thread_id, message_id) = path(ids)?;
-    let message = state
-        .agent(&thread_id)
-        .await?
-        .discard(thread_id, message_id)
-        .await?;
+    let agent = state.agent(&thread_id).await?;
+    let message = match action {
+        MessageAction::Steer => agent.steer(thread_id, message_id).await,
+        MessageAction::Remove => agent.remove(thread_id, message_id).await,
+        MessageAction::Retry => agent.retry(thread_id, message_id).await,
+        MessageAction::Discard => agent.discard(thread_id, message_id).await,
+    }?;
     Ok(json_reply(StatusCode::OK, &message))
 }
 
 pub(super) async fn stop(
     State(state): State<ServerState>,
-    headers: HeaderMap,
+    actor: RequestActor,
     id: ThreadPath,
 ) -> Result<Response, ApiError> {
     let thread_id = path(id)?;
-    let actor = RequestActor::from_headers(&state, &headers).await?;
     let target_thread = state.provider_thread(&thread_id).await?;
-    let target = actor.authorize_target_thread(target_thread)?;
-    let agent = state.agent_of(target.provider())?;
-    agent.stop(target).await?;
+    actor.authorize_target_thread(&target_thread)?;
+    state
+        .agent_of(target_thread.thread.provider)?
+        .stop(thread_id.clone())
+        .await?;
     details(&state, thread_id, None).await
 }
 
@@ -157,53 +134,47 @@ pub(super) async fn skills(
 
 pub(super) async fn decide(
     State(state): State<ServerState>,
-    headers: HeaderMap,
+    actor: RequestActor,
     id: Result<Path<ApprovalId>, PathRejection>,
     body: Body,
 ) -> Result<Response, ApiError> {
     let approval_id = path(id)?;
-    let authorized = RequestActor::from_headers(&state, &headers)
-        .await?
-        .authorize_approval_decision(&state, approval_id)
+    let provider = actor
+        .authorize_approval_decision(&state, &approval_id)
         .await?;
-    let agent = state.agent_of(authorized.provider())?;
+    let agent = state.agent_of(provider)?;
     let DecideApproval { decision } = read_json(body).await?;
-    let outcome = agent.decide(authorized, decision).await?;
+    let outcome = agent.decide(approval_id, decision).await?;
     Ok(json_reply(StatusCode::OK, &outcome))
 }
 
 pub(super) async fn answer(
     State(state): State<ServerState>,
-    headers: HeaderMap,
+    actor: RequestActor,
     id: Result<Path<QuestionId>, PathRejection>,
     body: Body,
 ) -> Result<Response, ApiError> {
     let question_id = path(id)?;
-    let authorized = RequestActor::from_headers(&state, &headers)
-        .await?
-        .authorize_question_answer(&state, question_id)
+    let (provider, access_limit) = actor
+        .authorize_question_answer(&state, &question_id)
         .await?;
-    let agent = state.agent_of(authorized.provider())?;
+    let agent = state.agent_of(provider)?;
     let AnswerQuestion { answers } = read_json(body).await?;
-    let outcome = agent.answer(authorized, answers).await?;
+    let outcome = agent.answer(question_id, answers, access_limit).await?;
     Ok(json_reply(StatusCode::OK, &outcome))
 }
 
-pub(super) async fn schedule(
-    State(state): State<ServerState>,
+pub(super) async fn schedule_action(
+    state: ServerState,
     id: Result<Path<ContinuationId>, PathRejection>,
+    action: ScheduleAction,
 ) -> Result<Response, ApiError> {
     let continuation_id = path(id)?;
-    let continuation = scheduler(&state)?.schedule(continuation_id).await?;
-    Ok(json_reply(StatusCode::OK, &continuation))
-}
-
-pub(super) async fn unschedule(
-    State(state): State<ServerState>,
-    id: Result<Path<ContinuationId>, PathRejection>,
-) -> Result<Response, ApiError> {
-    let continuation_id = path(id)?;
-    let continuation = scheduler(&state)?.unschedule(continuation_id).await?;
+    let scheduler = scheduler(&state)?;
+    let continuation = match action {
+        ScheduleAction::Schedule => scheduler.schedule(continuation_id).await?,
+        ScheduleAction::Unschedule => scheduler.unschedule(continuation_id).await?,
+    };
     Ok(json_reply(StatusCode::OK, &continuation))
 }
 

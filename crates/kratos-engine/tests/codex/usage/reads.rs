@@ -37,7 +37,7 @@ async fn a_turn_stopped_at_the_usage_limit_pauses_and_goes_to_the_scheduler() {
             )
         })
         .await;
-    let stops = harness.stops.as_mut().unwrap();
+    let stops = harness.scheduler.stops_mut().unwrap();
     let stop = tokio::time::timeout(WAIT, stops.recv())
         .await
         .expect("the scheduler hears of the stop")

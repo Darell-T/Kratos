@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use kratos_protocol::{Ownership, ProjectWorktree};
@@ -15,17 +16,18 @@ impl Worktrees {
         let repository = self.repository_of(project).await?;
         let args = ["worktree", "list", "--porcelain", "-z"];
         let listed = self.git.run(&repository.top, &args, git::QUICK).await?;
-        let ours = store.call(|store| store.kratos_worktrees()).await?;
+        let ours: HashMap<String, KratosWorktree> = store
+            .call(|store| store.kratos_worktrees())
+            .await?
+            .into_iter()
+            .map(|worktree| (worktree.path.clone(), worktree))
+            .collect();
         let mut worktrees = Vec::new();
         for (path, branch) in entries(&listed) {
-            let Ok(path) = resolved(&path).await else {
+            let Some(path) = external_worktree_path(&path, &repository.top).await? else {
                 continue;
             };
-            if path == repository.top {
-                continue;
-            }
-            let path = text(&path)?;
-            let ownership = match ours.iter().find(|ours| ours.path == path) {
+            let ownership = match ours.get(&path) {
                 Some(recorded) => listed_ownership(recorded).await,
                 None => Some(Ownership::Borrowed),
             };
@@ -39,6 +41,19 @@ impl Worktrees {
         }
         Ok(worktrees)
     }
+}
+
+async fn external_worktree_path(
+    path: &Path,
+    repo_top: &Path,
+) -> Result<Option<String>, PlaceError> {
+    let Ok(resolved_path) = resolved(path).await else {
+        return Ok(None);
+    };
+    if resolved_path == repo_top {
+        return Ok(None);
+    }
+    text(&resolved_path).map(Some)
 }
 
 async fn listed_ownership(recorded: &KratosWorktree) -> Option<Ownership> {

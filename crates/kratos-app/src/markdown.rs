@@ -11,7 +11,7 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 use crate::{
     agent::{Act, OnAct},
     assets::Icon,
-    code::CodeStyle,
+    code::{self, CodeStyle},
     theme,
 };
 
@@ -200,7 +200,8 @@ fn is_inline(event: &Event) -> bool {
 fn inline(events: &mut Events, until: Option<TagEnd>) -> Inline {
     let mut inline = Inline::default();
     let mut open: Vec<(usize, Mark)> = Vec::new();
-    while let Some(event) = events.next_if(|event| until.is_some() || is_inline(event)) {
+    while let Some(event) = events.next_if(|event| until.map_or_else(|| is_inline(event), |_| true))
+    {
         let start = inline.text.len();
         match event {
             Event::End(end) if Some(end) == until => break,
@@ -252,55 +253,23 @@ fn block_element(
             paragraph(inline, id, scope.text_size, FontWeight::NORMAL, scope.code)
         }
         Block::Heading(level, inline) => {
-            let size = match level {
-                HeadingLevel::H1 => scope.text_size + 3.5,
-                HeadingLevel::H2 => scope.text_size + 2.,
-                _ => scope.text_size + 0.5,
-            };
+            let bump = [(HeadingLevel::H1, 3.5), (HeadingLevel::H2, 2.)]
+                .into_iter()
+                .find_map(|(kind, bump)| (kind == *level).then_some(bump))
+                .unwrap_or(0.5);
             div()
                 .pt(px(4.))
                 .child(paragraph(
                     inline,
                     id,
-                    size,
+                    scope.text_size + bump,
                     FontWeight::SEMIBOLD,
                     scope.code,
                 ))
                 .into_any_element()
         }
         Block::Code { language, text } => code(language, text, id.into(), scope).into_any_element(),
-        Block::List { start, items } => div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .children(items.iter().enumerate().map(|(index, item)| {
-                let marker = match start {
-                    Some(first) => format!("{}.", first + index as u64),
-                    None => "•".to_owned(),
-                };
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .w(px(20.))
-                            .flex_none()
-                            .flex()
-                            .justify_end()
-                            .pr(px(4.))
-                            .text_size(px(scope.text_size))
-                            .line_height(px(scope.text_size * LINE_HEIGHT / TEXT_SIZE))
-                            .text_color(theme::text_muted())
-                            .child(marker),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(column(item, at, counter, scope)),
-                    )
-            }))
-            .into_any_element(),
+        Block::List { start, items } => list_element(*start, items, at, counter, scope),
         Block::Quote(inner) => div()
             .pl(px(12.))
             .border_l_2()
@@ -315,6 +284,47 @@ fn block_element(
             .bg(theme::divider())
             .into_any_element(),
     }
+}
+
+fn list_element(
+    start: Option<u64>,
+    items: &[Vec<Block>],
+    at: (usize, usize),
+    counter: &mut usize,
+    scope: &Scope,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .children(items.iter().enumerate().map(|(index, item)| {
+            let marker = match start {
+                Some(first) => format!("{}.", first + index as u64),
+                None => "•".to_owned(),
+            };
+            div()
+                .flex()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .w(px(20.))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .pr(px(4.))
+                        .text_size(px(scope.text_size))
+                        .line_height(px(scope.text_size * LINE_HEIGHT / TEXT_SIZE))
+                        .text_color(theme::text_muted())
+                        .child(marker),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(column(item, at, counter, scope)),
+                )
+        }))
+        .into_any_element()
 }
 
 fn table_element(rows: &[Vec<Inline>], id: &str, scope: &Scope) -> AnyElement {
@@ -395,22 +405,11 @@ fn paragraph(
 }
 
 fn runs(inline: &Inline, base: &gpui::Font, weight: FontWeight, code: InlineCode) -> Vec<TextRun> {
-    let mut cuts: Vec<usize> = vec![0, inline.text.len()];
-    for (range, _) in &inline.marks {
-        cuts.extend([range.start, range.end]);
-    }
-    cuts.sort_unstable();
-    cuts.dedup();
-    cuts.windows(2)
-        .filter(|pair| pair[0] < pair[1])
-        .map(|pair| {
-            let marks = inline
-                .marks
-                .iter()
-                .filter(|(range, _)| range.start <= pair[0] && pair[1] <= range.end)
-                .map(|(_, mark)| mark);
+    code::interval_cuts(0..inline.text.len(), &inline.marks)
+        .into_iter()
+        .map(|piece| {
             let mut run = TextRun {
-                len: pair[1] - pair[0],
+                len: piece.len(),
                 font: base.clone(),
                 color: theme::text().into(),
                 background_color: None,
@@ -418,7 +417,7 @@ fn runs(inline: &Inline, base: &gpui::Font, weight: FontWeight, code: InlineCode
                 strikethrough: None,
             };
             run.font.weight = weight;
-            for mark in marks {
+            for mark in code::covering(&inline.marks, &piece) {
                 apply(&mut run, mark, code);
             }
             run
@@ -453,13 +452,13 @@ fn apply(run: &mut TextRun, mark: &Mark, code: InlineCode) {
     }
 }
 
-const COLORED: [&str; 12] = [
-    "rust", "rs", "ts", "tsx", "js", "jsx", "go", "c", "cpp", "java", "swift", "kotlin",
-];
+fn is_rust(language: &str) -> bool {
+    matches!(language.to_ascii_lowercase().as_str(), "rust" | "rs")
+}
 
 fn code(language: &str, text: &str, id: SharedString, scope: &Scope) -> impl IntoElement {
     let style = scope.style;
-    let colored = COLORED.contains(&language.to_lowercase().as_str());
+    let colored = is_rust(language);
     let copied = scope.copied == Some(&id);
     let act = scope.act.clone();
     let copy = Act::CopyText {
@@ -621,5 +620,18 @@ mod tests {
             panic!("a paragraph");
         };
         assert_eq!(inline.text, "This is **bold so far");
+    }
+
+    #[test]
+    fn only_rust_fences_use_the_rust_highlighter() {
+        assert!(is_rust("rust"));
+        assert!(is_rust("rs"));
+        assert!(is_rust("Rust"));
+        assert!(!is_rust("ts"));
+        assert!(!is_rust("tsx"));
+        assert!(!is_rust("js"));
+        assert!(!is_rust("python"));
+        assert!(!is_rust("go"));
+        assert!(!is_rust(""));
     }
 }

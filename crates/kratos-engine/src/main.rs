@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,16 +16,19 @@ use kratos_store::{
     BackupId, InvalidBackupId, KratosWorktree, OpenError, RestoreError, Store, StoreError,
 };
 
-use kratos_engine::config::{Config, ConfigError};
+use kratos_engine::config::{
+    ConfigError, codex_home_from_env, home_from_env, mcp_thread_from_env, non_empty_var,
+    port_from_env,
+};
 use kratos_engine::hub::Hub;
 use kratos_engine::mcp::{self, McpServer};
 use kratos_engine::providers::Providers;
-use kratos_engine::providers::claude::{self, ClaudeProvider, ClaudeSettings};
-use kratos_engine::providers::codex::{self, CodexProvider, CodexSettings, ProtectedFolders};
+use kratos_engine::providers::claude::ClaudeSettings;
+use kratos_engine::providers::codex::{CodexSettings, ProtectedFolders};
 use kratos_engine::scheduler;
 use kratos_engine::server::{self, ClientToken, ServerState};
 use kratos_engine::store_thread::{self, StoreThread};
-use kratos_engine::usage::{LimitStop, UsageTracker};
+use kratos_engine::usage::UsageTracker;
 use kratos_engine::worktrees::Worktrees;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -47,33 +51,62 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), StartError> {
-    let config = Config::from_env()?;
     let arguments: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
     match &arguments[..] {
-        [] => serve(&config),
-        [command] if command == mcp::SUBCOMMAND => mcp(&config),
-        [command, id] if command == "restore" => restore(&config, &id.parse()?),
+        [] => serve(),
+        [command] if command == mcp::SUBCOMMAND => mcp(),
+        [command, id] if command == "restore" => restore(&id.parse()?),
         _ => Err(StartError::Usage),
     }
 }
 
-fn mcp(config: &Config) -> Result<(), StartError> {
-    let thread_id = config.mcp_thread.clone().ok_or(StartError::McpThread)?;
-    let client = Client::new(&format!("http://127.0.0.1:{}", config.port))
+fn mcp() -> Result<(), StartError> {
+    let (home, _) = home_from_env()?;
+    let port = port_from_env()?;
+    let thread_id = mcp_thread_from_env().ok_or(StartError::McpThread)?;
+    let client = Client::new(&format!("http://127.0.0.1:{port}"))
         .expect("a loopback address is valid")
-        .with_token_from(&config.home);
+        .with_token_from(&home);
     let caller = mcp::Caller::new(client, thread_id)?;
     mcp::serve(&caller, io::stdin().lock(), io::stdout())?;
     Ok(())
 }
 
-fn serve(config: &Config) -> Result<(), StartError> {
+fn serve() -> Result<(), StartError> {
     #[cfg(windows)]
     kratos_process::contain_current_process().map_err(StartError::Contain)?;
-    let store = Store::open(&config.home)?;
+    let (home, user_home) = home_from_env()?;
+    let port = port_from_env()?;
+    let (store, listener, token, worktrees) = prepare_engine(&home, port)?;
+    let unfinished = store.unfinished_worktrees()?;
+    println!(
+        "Kratos engine listening on http://127.0.0.1:{} (data in {})",
+        listener.local_addr()?.port(),
+        home.display()
+    );
+    let (store_thread, store_jobs) = store_thread::channel();
+    let store_handle = std::thread::spawn(move || store_jobs.run(store));
+    let outcome = run_server(
+        listener,
+        store_thread,
+        &home,
+        user_home.as_deref(),
+        token,
+        worktrees,
+        unfinished,
+    );
+    let _ = store_handle.join();
+    outcome
+}
+
+fn prepare_engine(
+    home: &Path,
+    port: u16,
+) -> Result<(Store, TcpListener, ClientToken, Worktrees), StartError> {
+    let store = Store::open(home)?;
     if let Some(backup) = store.backup_taken() {
         println!(
             "Backed up the version {} database to {} before migrating it",
@@ -81,42 +114,20 @@ fn serve(config: &Config) -> Result<(), StartError> {
             backup.path.display()
         );
     }
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).map_err(|source| {
-        StartError::Listen {
-            port: config.port,
-            source,
-        }
-    })?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .map_err(|source| StartError::Listen { port, source })?;
     listener.set_nonblocking(true)?;
-    let port = listener.local_addr()?.port();
-    let token = ClientToken::issue(&config.home).map_err(StartError::Token)?;
-    let worktrees =
-        Worktrees::open(&config.home, config.gh_exe.clone()).map_err(StartError::Hooks)?;
-    let unfinished = store.unfinished_worktrees()?;
-    println!(
-        "Kratos engine listening on http://127.0.0.1:{port} (data in {})",
-        config.home.display()
-    );
-    let (store_thread, store_jobs) = store_thread::channel();
-    let server_config = config.clone();
-    let server = std::thread::spawn(move || {
-        run_server(
-            listener,
-            store_thread,
-            &server_config,
-            token,
-            worktrees,
-            unfinished,
-        )
-    });
-    store_jobs.run(store);
-    server.join().expect("the server thread does not panic")
+    let token = ClientToken::issue(home).map_err(StartError::Token)?;
+    let gh_exe = non_empty_var("GH_EXE").unwrap_or_else(|| "gh".into());
+    let worktrees = Worktrees::open(home, gh_exe).map_err(StartError::Hooks)?;
+    Ok((store, listener, token, worktrees))
 }
 
 fn run_server(
     listener: TcpListener,
     store: StoreThread,
-    config: &Config,
+    home: &Path,
+    user_home: Option<&Path>,
     token: ClientToken,
     worktrees: Worktrees,
     unfinished: Vec<KratosWorktree>,
@@ -130,15 +141,29 @@ fn run_server(
         let usage = UsageTracker::default();
         let port = listener.local_addr()?.port();
         let (limit_stops, stops) = mpsc::unbounded_channel();
-        let codex = start_codex(config, port, &hub, &store, &usage, limit_stops.clone()).await?;
-        let claude = start_claude(config, &hub, &store, &usage, limit_stops).await?;
-        let providers = Providers { codex, claude };
+        let protected = protected_folders(home, user_home);
+        let providers: Providers = Providers::start_all(
+            codex_settings(home, port, protected.clone()).map_err(|error| error.to_string()),
+            claude_settings(user_home, protected).map_err(|error| error.to_string()),
+            &hub,
+            &store,
+            &usage,
+            limit_stops,
+        )
+        .await?;
         let scheduler = if providers.none_running() {
             None
         } else {
-            let (hub, store, usage) = (hub.clone(), store.clone(), usage.clone());
-            let providers = providers.clone();
-            Some(scheduler::start(hub, store, usage, providers, stops).await?)
+            Some(
+                scheduler::start(
+                    hub.clone(),
+                    store.clone(),
+                    usage.clone(),
+                    providers.clone(),
+                    stops,
+                )
+                .await?,
+            )
         };
         let state = ServerState {
             hub,
@@ -149,74 +174,32 @@ fn run_server(
             token,
             worktrees: Arc::new(worktrees),
         };
-        let (worktrees, sweep_store) = (state.worktrees.clone(), state.store.clone());
-        tokio::spawn(async move { worktrees.sweep(&sweep_store, unfinished).await });
+        let (sweep_worktrees, sweep_store) = (state.worktrees.clone(), state.store.clone());
+        tokio::spawn(async move { sweep_worktrees.sweep(&sweep_store, unfinished).await });
         server::serve(listener, state.clone(), shutdown_signal()).await?;
-        if let Ok(claude) = &state.providers.claude {
-            claude.shutdown().await;
-        }
-        if let Ok(codex) = &state.providers.codex {
-            codex.shutdown().await;
-        }
+        state.providers.shutdown().await;
         Ok(())
     })
 }
 
-async fn start_codex(
-    config: &Config,
-    port: u16,
-    hub: &Hub,
-    store: &StoreThread,
-    usage: &UsageTracker,
-    limit_stops: mpsc::UnboundedSender<LimitStop>,
-) -> Result<Result<CodexProvider, String>, StoreError> {
-    match codex_settings(config, port) {
-        Ok(settings) => {
-            let (hub, store, usage) = (hub.clone(), store.clone(), usage.clone());
-            Ok(Ok(
-                codex::start(settings, hub, store, usage, limit_stops).await?
-            ))
-        }
-        Err(missing) => {
-            eprintln!("Codex threads are unavailable: {missing}");
-            Ok(Err(missing.to_string()))
-        }
-    }
+fn protected_folders(home: &Path, user_home: Option<&Path>) -> ProtectedFolders {
+    ProtectedFolders::new(
+        home.to_path_buf(),
+        codex_home_from_env(user_home),
+        user_home.map(Path::to_path_buf),
+    )
 }
 
-async fn start_claude(
-    config: &Config,
-    hub: &Hub,
-    store: &StoreThread,
-    usage: &UsageTracker,
-    limit_stops: mpsc::UnboundedSender<LimitStop>,
-) -> Result<Result<ClaudeProvider, String>, StoreError> {
-    match claude_settings(config) {
-        Ok(settings) => {
-            let (hub, store, usage) = (hub.clone(), store.clone(), usage.clone());
-            Ok(Ok(
-                claude::start(settings, hub, store, usage, limit_stops).await?
-            ))
-        }
-        Err(missing) => {
-            eprintln!("Claude threads are unavailable: {missing}");
-            Ok(Err(missing.to_string()))
-        }
-    }
-}
-
-fn claude_settings(config: &Config) -> Result<ClaudeSettings, ClaudeMissing> {
-    let program = locate_claude(config.claude_exe.as_deref(), config.path.as_deref())?;
-    let claude_home = config
-        .user_home
-        .clone()
-        .ok_or(ClaudeMissing::NoHomeFolder)?;
+fn claude_settings(
+    user_home: Option<&Path>,
+    protected: ProtectedFolders,
+) -> Result<ClaudeSettings, ClaudeMissing> {
+    let claude_exe = std::env::var_os("CLAUDE_EXE");
+    let path = std::env::var_os("PATH");
+    let program = locate_claude(claude_exe.as_deref(), path.as_deref())?;
+    let claude_home = user_home.ok_or(ClaudeMissing::NoHomeFolder)?.to_path_buf();
     Ok(ClaudeSettings {
-        protected: ProtectedFolders::new(
-            config.home.clone(),
-            config.codex_home.clone(),
-            config.user_home.clone(),
-        ),
+        protected,
         program,
         release_feed: CLAUDE_RELEASES.to_owned(),
         claude_home,
@@ -231,26 +214,28 @@ fn claude_settings(config: &Config) -> Result<ClaudeSettings, ClaudeMissing> {
     })
 }
 
-fn codex_settings(config: &Config, port: u16) -> Result<CodexSettings, CodexMissing> {
-    let program = locate_codex(config.codex_exe.as_deref(), config.path.as_deref())?;
-    let server_folder = config.home.join("codex-server");
+fn codex_settings(
+    home: &Path,
+    port: u16,
+    protected: ProtectedFolders,
+) -> Result<CodexSettings, CodexMissing> {
+    let codex_exe = std::env::var_os("CODEX_EXE");
+    let path = std::env::var_os("PATH");
+    let program = locate_codex(codex_exe.as_deref(), path.as_deref())?;
+    let server_folder = home.join("codex-server");
     std::fs::create_dir_all(&server_folder).map_err(CodexMissing::ServerFolder)?;
     Ok(CodexSettings {
         program,
         extra_args: Vec::<OsString>::new(),
         env_set: Vec::new(),
         server_folder,
-        protected: ProtectedFolders::new(
-            config.home.clone(),
-            config.codex_home.clone(),
-            config.user_home.clone(),
-        ),
+        protected,
         stop_timeout: CODEX_INTERRUPT_GRACE,
         request_timeout: REQUEST_TIMEOUT,
         platform: DangerousCommandPlatform::host(),
         mcp: Some(McpServer {
             program: std::env::current_exe().map_err(CodexMissing::Engine)?,
-            home: config.home.clone(),
+            home: home.to_path_buf(),
             port,
         }),
     })
@@ -301,13 +286,14 @@ async fn shutdown_signal() {
     }
 }
 
-fn restore(config: &Config, id: &BackupId) -> Result<(), StartError> {
-    let restored = kratos_store::restore(&config.home, id)?;
+fn restore(id: &BackupId) -> Result<(), StartError> {
+    let (home, _) = home_from_env()?;
+    let restored = kratos_store::restore(&home, id)?;
     println!(
         "Restored backup {} (version {}) as the database in {}",
         restored.restored.id,
         restored.restored.source_version,
-        config.home.display()
+        home.display()
     );
     if let Some(replaced) = restored.replaced {
         println!(

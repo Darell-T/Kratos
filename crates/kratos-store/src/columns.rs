@@ -1,32 +1,8 @@
-use kratos_protocol::{ApprovalDecision, Permission, Provider, Timestamp};
+use kratos_protocol::Timestamp;
 use rusqlite::Row;
 use rusqlite::types::Type;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-
-pub(crate) fn provider_name(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Codex => "codex",
-        Provider::Claude => "claude",
-    }
-}
-
-pub(crate) fn permission_name(permission: Permission) -> &'static str {
-    match permission {
-        Permission::AskMe => "askMe",
-        Permission::ApproveForMe => "approveForMe",
-        Permission::FullAccess => "fullAccess",
-    }
-}
-
-pub(crate) fn decision_name(decision: ApprovalDecision) -> &'static str {
-    match decision {
-        ApprovalDecision::Accept => "accept",
-        ApprovalDecision::AcceptForSession => "acceptForSession",
-        ApprovalDecision::Decline => "decline",
-        ApprovalDecision::Cancel => "cancel",
-    }
-}
 
 pub(crate) fn from_stored_name<T: Copy>(
     all: impl IntoIterator<Item = T>,
@@ -38,6 +14,29 @@ pub(crate) fn from_stored_name<T: Copy>(
     all.into_iter()
         .find(|value| name_of(*value) == name)
         .ok_or_else(|| unreadable(index, format!("unknown {what} {name}")))
+}
+
+pub(crate) fn enum_column<T: Copy>(
+    row: &Row<'_>,
+    index: usize,
+    all: impl IntoIterator<Item = T>,
+    name_of: fn(T) -> &'static str,
+    what: &str,
+) -> rusqlite::Result<T> {
+    let name: String = row.get(index)?;
+    from_stored_name(all, name_of, &name, index, what)
+}
+
+pub(crate) fn optional_enum_column<T: Copy>(
+    row: &Row<'_>,
+    index: usize,
+    all: impl IntoIterator<Item = T>,
+    name_of: fn(T) -> &'static str,
+    what: &str,
+) -> rusqlite::Result<Option<T>> {
+    row.get::<_, Option<String>>(index)?
+        .map(|name| from_stored_name(all, name_of, &name, index, what))
+        .transpose()
 }
 
 pub(crate) fn unreadable(index: usize, reason: String) -> rusqlite::Error {
@@ -102,6 +101,8 @@ pub(crate) fn required_column<T: DeserializeOwned>(
 
 #[cfg(test)]
 mod tests {
+    use kratos_protocol::{ApprovalDecision, Effort, Ownership, Permission, Provider};
+
     use super::*;
 
     fn reads_back<T: Copy + Eq + std::fmt::Debug, const N: usize>(
@@ -116,12 +117,10 @@ mod tests {
 
     #[test]
     fn every_stored_name_reads_back_as_its_value() {
-        reads_back(Provider::ALL, provider_name);
-        reads_back(Permission::ALL, permission_name);
-        reads_back(ApprovalDecision::ALL, decision_name);
-        reads_back(
-            kratos_protocol::Effort::ALL,
-            kratos_protocol::Effort::as_str,
-        );
+        reads_back(Provider::ALL, Provider::as_str);
+        reads_back(Permission::ALL, Permission::as_str);
+        reads_back(ApprovalDecision::ALL, ApprovalDecision::as_str);
+        reads_back(Ownership::ALL, Ownership::as_str);
+        reads_back(Effort::ALL, Effort::as_str);
     }
 }

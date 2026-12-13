@@ -9,15 +9,16 @@ use kratos_protocol::{ContextLimit, MessageStatus, Provider, RequiredText, Threa
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use super::actor::{Actor, Done, Frame, Opened, Reply};
+use super::actor::{Actor, DeferrableCommand, Done, Frame, Opened, Reply, ServerDone};
 use super::approvals::WaitingRequests;
-use super::profiles::{NpmCache, Profile, temp_folder};
+use super::profiles::{NpmCache, Profile, launch_arguments};
 use super::recovery::{self, EndReason, Unfinished};
-use super::servers::{CloseReason, RunningServer, ServerKey, ServerState};
+use super::servers::{CloseReason, RunningServer, ServerKey, ServerState, Slot};
 use super::threads::{AttachedThread, ThreadLink, ThreadState};
 use super::{CodexSettings, ProviderError, policy, wire};
 use crate::mcp::{self, McpServer};
-use crate::providers::queue;
+use crate::providers::paths::temp_folder;
+use crate::providers::queue::{self, QueueHost};
 
 const FIRST_RETRY_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_RETRY_WAIT: Duration = Duration::from_secs(60);
@@ -109,7 +110,7 @@ pub(super) fn launch(settings: &CodexSettings) -> Launch {
     args.extend(settings.extra_args.iter().cloned());
     #[cfg(windows)]
     args.extend(super::sandbox::launch_arguments());
-    args.extend(settings.protected.launch_arguments(&temp_folder()));
+    args.extend(launch_arguments(&settings.protected, &temp_folder()));
     Launch {
         program: settings.program.clone(),
         args,
@@ -215,27 +216,19 @@ impl Actor {
     ) -> Result<Option<String>, ProviderError> {
         self.load(thread_id).await?;
         let key = ServerKey::Thread(thread_id.clone());
-        if self.servers.get(&key).is_some_and(|slot| {
-            matches!(
-                slot.server,
-                ServerState::Closing { .. }
-                    | ServerState::ClosingArchived { .. }
-                    | ServerState::StartingThenArchived { .. }
-            )
-        }) {
-            return Ok(None);
-        }
         let thread = self.threads.get(thread_id).expect("loaded above");
         let effective = thread.settings.limited_by(limit);
         let desired_npm_cache = NpmCache::for_profile(Profile::for_settings(&effective));
-        let (reload, access) = match attach_action(thread, &effective, desired_npm_cache) {
-            AttachAction::Ready(native_id) => return Ok(Some(native_id)),
-            AttachAction::Wait => return Ok(None),
-            AttachAction::Open { reload, access } => (reload, access),
-        };
-        let Some((codex, _)) = self.connection(&key)? else {
-            return Ok(None);
-        };
+        let (codex, reload, access) =
+            match self.begin_attach(&key, thread_id, &effective, desired_npm_cache)? {
+                AttachTarget::Ready(native_id) => return Ok(Some(native_id)),
+                AttachTarget::Wait => return Ok(None),
+                AttachTarget::Open {
+                    codex,
+                    reload,
+                    access,
+                } => (codex, reload, access),
+            };
         let native_id = self
             .store
             .call({
@@ -282,6 +275,39 @@ impl Actor {
         Ok(None)
     }
 
+    fn begin_attach(
+        &mut self,
+        key: &ServerKey,
+        thread_id: &ThreadId,
+        effective: &kratos_protocol::ThreadSettings,
+        desired_npm_cache: NpmCache,
+    ) -> Result<AttachTarget, ProviderError> {
+        if self.servers.get(key).is_some_and(|slot| {
+            matches!(
+                slot.server,
+                ServerState::Closing { .. }
+                    | ServerState::ClosingArchived { .. }
+                    | ServerState::StartingThenArchived { .. }
+            )
+        }) {
+            return Ok(AttachTarget::Wait);
+        }
+        let thread = self.threads.get(thread_id).expect("loaded above");
+        let (reload, access) = match attach_action(thread, effective, desired_npm_cache) {
+            AttachAction::Ready(native_id) => return Ok(AttachTarget::Ready(native_id)),
+            AttachAction::Wait => return Ok(AttachTarget::Wait),
+            AttachAction::Open { reload, access } => (reload, access),
+        };
+        let Some((codex, _)) = self.connection(key)? else {
+            return Ok(AttachTarget::Wait);
+        };
+        Ok(AttachTarget::Open {
+            codex,
+            reload,
+            access,
+        })
+    }
+
     pub(super) async fn on_attached(
         &mut self,
         thread_id: ThreadId,
@@ -294,46 +320,57 @@ impl Actor {
             return;
         };
         let discards = thread.link.take_discards();
-        match result {
-            Ok(opened) => {
-                thread.link = ThreadLink::Attached(Box::new(AttachedThread::new(
-                    opened.native_id.clone(),
-                    opened.model.clone(),
-                    context_limit,
-                    access,
-                    npm_cache,
-                )));
-                let recorded = if opened.is_new {
-                    let plan = self.plan.clone();
-                    let native_id = opened.native_id.clone();
-                    self.write(&thread_id, move |write| {
-                        write.begin_provider_session(Provider::Codex, &native_id, plan)
-                    })
-                    .await
-                } else {
-                    self.reconcile_history(&thread_id, &opened.turns).await
-                };
-                for (message_id, reply) in discards {
-                    self.discard(thread_id.clone(), message_id, reply).await;
-                }
-                if recorded.is_ok() {
-                    self.dispatch(&thread_id).await;
-                }
-            }
+        let opened = match result {
+            Ok(opened) => opened,
             Err(error) => {
-                let message = format!("Codex could not load the thread: {error}");
-                thread.link = ThreadLink::Detached;
-                if error.is_missing_rollout() {
-                    for (message_id, reply) in discards {
-                        self.settle_discard(&thread_id, message_id, None, reply)
-                            .await;
-                    }
-                } else {
-                    fail_discards(discards, &message);
-                }
-                self.pause_unavailable_if_waiting(&thread_id, message).await;
+                self.on_attach_failed(&thread_id, discards, error).await;
+                return;
             }
+        };
+        thread.link = ThreadLink::Attached(Box::new(AttachedThread::new(
+            opened.native_id.clone(),
+            opened.model.clone(),
+            context_limit,
+            access,
+            npm_cache,
+        )));
+        let recorded = if opened.is_new {
+            let plan = self.plan.clone();
+            let native_id = opened.native_id.clone();
+            self.write(&thread_id, move |write| {
+                write.begin_provider_session(Provider::Codex, &native_id, plan)
+            })
+            .await
+        } else {
+            self.reconcile_history(&thread_id, &opened.turns).await
+        };
+        for (message_id, reply) in discards {
+            self.discard(thread_id.clone(), message_id, reply).await;
         }
+        if recorded.is_ok() {
+            self.dispatch(&thread_id).await;
+        }
+    }
+
+    async fn on_attach_failed(
+        &mut self,
+        thread_id: &ThreadId,
+        discards: Vec<(kratos_protocol::MessageId, Reply<kratos_protocol::Message>)>,
+        error: RequestError,
+    ) {
+        let message = format!("Codex could not load the thread: {error}");
+        if let Some(thread) = self.threads.get_mut(thread_id) {
+            thread.link = ThreadLink::Detached;
+        }
+        if error.is_missing_rollout() {
+            for (message_id, reply) in discards {
+                self.settle_discard(thread_id, message_id, None, reply)
+                    .await;
+            }
+        } else {
+            fail_discards(discards, &message);
+        }
+        self.pause_unavailable_if_waiting(thread_id, message).await;
     }
 
     pub(super) fn fork_for_access(
@@ -486,41 +523,7 @@ impl Actor {
         let slot = self.servers.slot(&key);
         let ended = std::mem::replace(&mut slot.server, ServerState::Down);
         let archived = matches!(ended, ServerState::ClosingArchived { .. });
-        let deferred = match ended {
-            ServerState::Closing {
-                reason: CloseReason::Idle | CloseReason::StopTimeout,
-                deferred,
-                ..
-            } => {
-                slot.restarts.reset();
-                deferred
-            }
-            ServerState::ClosingArchived { .. } => {
-                slot.restarts.reset();
-                Vec::new()
-            }
-            ServerState::Closing {
-                reason: CloseReason::WriteFailed,
-                started_at,
-                deferred,
-                ..
-            } => {
-                slot.restarts.exited(started_at);
-                deferred
-            }
-            ServerState::Up(running) => {
-                slot.restarts.exited(running.started_at);
-                Vec::new()
-            }
-            ServerState::Starting { deferred } | ServerState::WaitingForRoom { deferred, .. } => {
-                slot.restarts.failed();
-                deferred
-            }
-            ServerState::Down | ServerState::StartingThenArchived { .. } => {
-                slot.restarts.failed();
-                Vec::new()
-            }
-        };
+        let deferred = deferred_on_exit(ended, &mut slot.restarts);
         if !deferred.is_empty() {
             slot.server = ServerState::WaitingForRoom { place, deferred };
         }
@@ -557,30 +560,7 @@ impl Actor {
             let Some(slot) = self.servers.get_mut(&key) else {
                 continue;
             };
-            let generation = slot.generation;
-            let deferred = match std::mem::replace(&mut slot.server, ServerState::Down) {
-                ServerState::Up(RunningServer { codex, .. })
-                | ServerState::ClosingArchived { codex } => {
-                    closes.push(codex);
-                    Vec::new()
-                }
-                ServerState::Closing {
-                    codex, deferred, ..
-                } => {
-                    closes.push(codex);
-                    deferred
-                }
-                ServerState::Starting { deferred } => {
-                    pending_starts.insert((key, generation), Vec::new());
-                    deferred
-                }
-                ServerState::StartingThenArchived { waiters } => {
-                    pending_starts.insert((key, generation), waiters);
-                    Vec::new()
-                }
-                ServerState::WaitingForRoom { deferred, .. } => deferred,
-                ServerState::Down => Vec::new(),
-            };
+            let deferred = collect_shutdown(key, slot, &mut closes, &mut pending_starts);
             for command in deferred {
                 command.fail(ProviderError::Stopped);
             }
@@ -593,21 +573,24 @@ impl Actor {
             let Some(completion) = self.completions.recv().await else {
                 break;
             };
-            if matches!(completion.done, Done::Connected { .. })
-                && let Some(waiters) =
-                    pending_starts.remove(&(completion.key, completion.generation))
-            {
-                if let Done::Connected {
-                    result: Ok((codex, _)),
-                } = completion.done
-                {
-                    codex.close().await;
+            match completion.done {
+                Done::Server(ServerDone::Connected { result }) => {
+                    if let Some(waiters) =
+                        pending_starts.remove(&(completion.key, completion.generation))
+                    {
+                        if let Ok((codex, _)) = result {
+                            codex.close().await;
+                        }
+                        for reply in waiters {
+                            let _ = reply.send(Ok(()));
+                        }
+                    } else {
+                        Done::Server(ServerDone::Connected { result })
+                            .discard_stale()
+                            .await;
+                    }
                 }
-                for reply in waiters {
-                    let _ = reply.send(Ok(()));
-                }
-            } else {
-                completion.done.discard_stale().await;
+                other => other.discard_stale().await,
             }
         }
     }
@@ -658,6 +641,85 @@ pub(super) async fn connect_ready(
     }
     #[cfg(not(windows))]
     Ok((codex, incoming))
+}
+
+enum AttachTarget {
+    Ready(String),
+    Wait,
+    Open {
+        codex: Codex,
+        reload: Option<String>,
+        access: kratos_protocol::AccessLimit,
+    },
+}
+
+fn deferred_on_exit(ended: ServerState, restarts: &mut Restarts) -> Vec<DeferrableCommand> {
+    match ended {
+        ServerState::Closing {
+            reason: CloseReason::Idle | CloseReason::StopTimeout,
+            deferred,
+            ..
+        } => {
+            restarts.reset();
+            deferred
+        }
+        ServerState::ClosingArchived { .. } => {
+            restarts.reset();
+            Vec::new()
+        }
+        ServerState::Closing {
+            reason: CloseReason::WriteFailed,
+            started_at,
+            deferred,
+            ..
+        } => {
+            restarts.exited(started_at);
+            deferred
+        }
+        ServerState::Up(running) => {
+            restarts.exited(running.started_at);
+            Vec::new()
+        }
+        ServerState::Starting { deferred } | ServerState::WaitingForRoom { deferred, .. } => {
+            restarts.failed();
+            deferred
+        }
+        ServerState::Down | ServerState::StartingThenArchived { .. } => {
+            restarts.failed();
+            Vec::new()
+        }
+    }
+}
+
+fn collect_shutdown(
+    key: ServerKey,
+    slot: &mut Slot,
+    closes: &mut Vec<Codex>,
+    pending_starts: &mut PendingStarts,
+) -> Vec<DeferrableCommand> {
+    let generation = slot.generation;
+    match std::mem::replace(&mut slot.server, ServerState::Down) {
+        ServerState::Up(RunningServer { codex, .. }) | ServerState::ClosingArchived { codex } => {
+            closes.push(codex);
+            Vec::new()
+        }
+        ServerState::Closing {
+            codex, deferred, ..
+        } => {
+            closes.push(codex);
+            deferred
+        }
+        ServerState::Starting { deferred } => {
+            pending_starts.insert((key, generation), Vec::new());
+            deferred
+        }
+        ServerState::StartingThenArchived { waiters } => {
+            pending_starts.insert((key, generation), waiters);
+            Vec::new()
+        }
+        ServerState::WaitingForRoom { deferred, .. } => deferred,
+        ServerState::Down => Vec::new(),
+    }
 }
 
 enum AttachAction {
@@ -803,7 +865,7 @@ mod tests {
             extra_args: Vec::new(),
             env_set: Vec::new(),
             server_folder: std::path::PathBuf::from("."),
-            protected: super::super::profiles::ProtectedFolders::new(
+            protected: crate::providers::ProtectedFolders::new(
                 std::path::PathBuf::from(".kratos"),
                 None,
                 None,

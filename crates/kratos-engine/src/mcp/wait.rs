@@ -20,6 +20,7 @@ const CANCEL_CHECK: Duration = Duration::from_secs(1);
 )]
 pub(crate) enum WaitOutcome {
     Idle,
+    Archived,
     WaitingForInput {
         approvals: Vec<Approval>,
         questions: Vec<Question>,
@@ -59,45 +60,51 @@ pub(super) fn wait(
             Err(error) => return Err(format!("Kratos is unreachable: {error}")),
         };
         last_seq = event.seq;
-        match event.event {
-            ThreadEventBody::ItemCompleted {
-                item: AgentItem::Message { text, .. },
-                ..
-            } => reply = Some(text),
-            ThreadEventBody::TurnCompleted { outcome, .. } => {
-                return Ok(WaitOutcome::TurnEnded { outcome, reply });
-            }
-            ThreadEventBody::ApprovalRequested { approval } => {
-                return Ok(WaitOutcome::WaitingForInput {
-                    approvals: vec![approval],
-                    questions: Vec::new(),
-                });
-            }
-            ThreadEventBody::QuestionAsked { question } => {
-                return Ok(WaitOutcome::WaitingForInput {
-                    approvals: Vec::new(),
-                    questions: vec![question],
-                });
-            }
-            ThreadEventBody::ThreadPaused { reason } => return Ok(WaitOutcome::Paused { reason }),
-            ThreadEventBody::UserMessage { .. }
-            | ThreadEventBody::MessageQueued { .. }
-            | ThreadEventBody::MessageStatusChanged { .. }
-            | ThreadEventBody::TurnStarted { .. }
-            | ThreadEventBody::ItemCompleted { .. }
-            | ThreadEventBody::ApprovalDecided { .. }
-            | ThreadEventBody::ApprovalClosed { .. }
-            | ThreadEventBody::QuestionAnswered { .. }
-            | ThreadEventBody::QuestionClosed { .. }
-            | ThreadEventBody::ThreadResumed
-            | ThreadEventBody::ThreadArchived
-            | ThreadEventBody::SettingsChanged { .. }
-            | ThreadEventBody::ProviderError { .. }
-            | ThreadEventBody::ContinuationChanged { .. }
-            | ThreadEventBody::ProviderSession { .. } => {}
+        if let Some(outcome) = apply_event(&mut reply, event.event) {
+            return Ok(outcome);
         }
     }
     Ok(WaitOutcome::TimedOut { last_seq })
+}
+
+fn apply_event(reply: &mut Option<String>, event: ThreadEventBody) -> Option<WaitOutcome> {
+    match event {
+        ThreadEventBody::ItemCompleted {
+            item: AgentItem::Message { text, .. },
+            ..
+        } => {
+            *reply = Some(text);
+            None
+        }
+        ThreadEventBody::TurnCompleted { outcome, .. } => Some(WaitOutcome::TurnEnded {
+            outcome,
+            reply: reply.take(),
+        }),
+        ThreadEventBody::ApprovalRequested { approval } => Some(WaitOutcome::WaitingForInput {
+            approvals: vec![approval],
+            questions: Vec::new(),
+        }),
+        ThreadEventBody::QuestionAsked { question } => Some(WaitOutcome::WaitingForInput {
+            approvals: Vec::new(),
+            questions: vec![question],
+        }),
+        ThreadEventBody::ThreadPaused { reason } => Some(WaitOutcome::Paused { reason }),
+        ThreadEventBody::ThreadArchived => Some(WaitOutcome::Archived),
+        ThreadEventBody::UserMessage { .. }
+        | ThreadEventBody::MessageQueued { .. }
+        | ThreadEventBody::MessageStatusChanged { .. }
+        | ThreadEventBody::TurnStarted { .. }
+        | ThreadEventBody::ItemCompleted { .. }
+        | ThreadEventBody::ApprovalDecided { .. }
+        | ThreadEventBody::ApprovalClosed { .. }
+        | ThreadEventBody::QuestionAnswered { .. }
+        | ThreadEventBody::QuestionClosed { .. }
+        | ThreadEventBody::ThreadResumed
+        | ThreadEventBody::SettingsChanged { .. }
+        | ThreadEventBody::ProviderError { .. }
+        | ThreadEventBody::ContinuationChanged { .. }
+        | ThreadEventBody::ProviderSession { .. } => None,
+    }
 }
 
 fn settled(details: ThreadDetails) -> Option<WaitOutcome> {
@@ -229,6 +236,10 @@ mod tests {
             ])
             .await,
             json!({ "state": "paused", "reason": { "reason": "interrupted" } })
+        );
+        assert_eq!(
+            after_events(vec![json!({ "kind": "thread.archived" })]).await,
+            json!({ "state": "archived" })
         );
     }
 }

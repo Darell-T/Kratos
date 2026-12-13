@@ -1,10 +1,4 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-#![expect(
-    clippy::struct_excessive_bools,
-    clippy::fn_params_excessive_bools,
-    clippy::unreachable,
-    reason = "the app's loose bool and Option state gets its own pass into enums; until then only the engine crates are held to these lints"
-)]
 
 mod access;
 mod agent;
@@ -146,21 +140,23 @@ fn project_dir(args: &[OsString]) -> PathBuf {
 }
 
 fn load_wallpaper(args: &[OsString], saved: Option<&Path>) -> Chosen {
-    let path = flag_value(args, "--wallpaper")
+    let Some(path) = flag_value(args, "--wallpaper")
         .or_else(|| env::var_os("KRATOS_WALLPAPER"))
         .map(PathBuf::from)
-        .or_else(|| saved.map(Path::to_path_buf));
-    let image = path.as_deref().and_then(|path| {
-        wallpaper::load(path)
-            .inspect_err(|error| {
-                eprintln!(
-                    "kratos: no wallpaper, {} could not be read: {error}",
-                    path.display()
-                )
-            })
-            .ok()
-    });
-    Chosen { path, image }
+        .or_else(|| saved.map(Path::to_path_buf))
+    else {
+        return Chosen::None;
+    };
+    match wallpaper::load(&path) {
+        Ok(image) => Chosen::Loaded { path, image },
+        Err(error) => {
+            eprintln!(
+                "kratos: no wallpaper, {} could not be read: {error}",
+                path.display()
+            );
+            Chosen::Missing(path)
+        }
+    }
 }
 
 fn flag_value(args: &[OsString], name: &str) -> Option<OsString> {
@@ -189,7 +185,7 @@ mod tests {
     fn a_saved_wallpaper_that_cannot_be_read_stays_chosen() {
         let missing = Path::new("pictures/moved-away.png");
         let chosen = load_wallpaper(&[], Some(missing));
-        assert_eq!(chosen.path.as_deref(), Some(missing));
-        assert!(chosen.image.is_none());
+        assert_eq!(chosen.path(), Some(missing));
+        assert!(chosen.image().is_none());
     }
 }

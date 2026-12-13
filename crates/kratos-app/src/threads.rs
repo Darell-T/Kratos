@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::SharedString;
 use kratos_api_client::Followed;
@@ -7,13 +7,196 @@ use kratos_protocol::{MessageInput, ThreadEventBody, TurnOrigin};
 use crate::{
     access::Access,
     agent::{self, Status, Turn},
+    attached,
     diff::Diff,
     effort::Effort,
     live::{self, Live},
     provider::Model,
+    ui,
 };
 
 pub(crate) type ThreadId = u32;
+pub(crate) type QueuedMessage = (SharedString, Vec<SharedString>);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ThreadDefaults {
+    pub(crate) model: Model,
+    effort: Effort,
+    pub(crate) access: Access,
+    pub(crate) plan: bool,
+}
+
+impl ThreadDefaults {
+    pub(crate) fn new(model: Model, effort: Effort, access: Access, plan: bool) -> Self {
+        Self {
+            model,
+            effort: effort.within(model),
+            access,
+            plan,
+        }
+    }
+
+    pub(crate) fn effort(self) -> Effort {
+        self.effort
+    }
+
+    pub(crate) fn set_model(&mut self, model: Model) {
+        self.model = model;
+        self.effort = self.effort.within(model);
+    }
+
+    pub(crate) fn set_effort(&mut self, effort: Effort) {
+        self.effort = effort.within(self.model);
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ProjectPlace {
+    #[default]
+    LocalCheckout,
+    NewWorktree,
+    ExistingWorktree {
+        path: PathBuf,
+        label: SharedString,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WorkspaceTarget {
+    #[default]
+    NoProject,
+    Project {
+        name: SharedString,
+        folder: PathBuf,
+        place: ProjectPlace,
+    },
+}
+
+impl WorkspaceTarget {
+    pub(crate) fn from_folder(folder: PathBuf) -> Self {
+        if folder.as_os_str().is_empty() {
+            return Self::NoProject;
+        }
+        Self::Project {
+            name: ui::file_name(&folder),
+            folder,
+            place: ProjectPlace::LocalCheckout,
+        }
+    }
+
+    pub(crate) fn project_label(&self) -> SharedString {
+        match self {
+            Self::NoProject => "No project".into(),
+            Self::Project { name, .. } => name.clone(),
+        }
+    }
+
+    pub(crate) fn folder(&self) -> &Path {
+        match self {
+            Self::NoProject => Path::new(""),
+            Self::Project { folder, .. } => folder.as_path(),
+        }
+    }
+
+    pub(crate) fn worktree_label(&self) -> &'static str {
+        match self {
+            Self::NoProject
+            | Self::Project {
+                place: ProjectPlace::LocalCheckout,
+                ..
+            } => "Local checkout",
+            Self::Project {
+                place: ProjectPlace::NewWorktree,
+                ..
+            } => "New worktree",
+            Self::Project {
+                place: ProjectPlace::ExistingWorktree { .. },
+                ..
+            } => "Existing worktree",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum ContextLevel {
+    #[default]
+    Unknown,
+    Used(f32),
+}
+
+impl ContextLevel {
+    pub(crate) fn fraction(self) -> Option<f32> {
+        match self {
+            Self::Unknown => None,
+            Self::Used(used) => Some(used),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ReplyMode {
+    #[default]
+    Normal,
+    Queue(Vec<QueuedMessage>),
+    Editing(usize),
+}
+
+impl ReplyMode {
+    pub(crate) fn queued(&self) -> &[QueuedMessage] {
+        match self {
+            Self::Queue(items) => items,
+            Self::Normal | Self::Editing(_) => &[],
+        }
+    }
+
+    pub(crate) fn enqueue(&mut self, item: QueuedMessage) {
+        match self {
+            Self::Normal => *self = Self::Queue(vec![item]),
+            Self::Queue(items) => items.push(item),
+            Self::Editing(_) => {}
+        }
+    }
+
+    pub(crate) fn pop_queued(&mut self, index: usize) -> Option<QueuedMessage> {
+        let Self::Queue(items) = self else {
+            return None;
+        };
+        if index >= items.len() {
+            return None;
+        }
+        let item = items.remove(index);
+        if items.is_empty() {
+            *self = Self::Normal;
+        }
+        Some(item)
+    }
+
+    pub(crate) fn take_editing(&mut self) -> Option<usize> {
+        match *self {
+            Self::Editing(index) => {
+                *self = Self::Normal;
+                Some(index)
+            }
+            Self::Normal | Self::Queue(_) => None,
+        }
+    }
+
+    pub(crate) fn clear_editing(&mut self) {
+        if matches!(self, Self::Editing(_)) {
+            *self = Self::Normal;
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ThreadBackend {
+    #[default]
+    Sample,
+    Live {
+        remote: Option<kratos_protocol::ThreadId>,
+        unechoed: Unechoed,
+    },
+}
 
 pub(crate) enum Entry {
     You {
@@ -27,21 +210,14 @@ pub(crate) struct Thread {
     pub(crate) id: ThreadId,
     pub(crate) title: SharedString,
     pub(crate) entries: Vec<Entry>,
-    pub(crate) model: Model,
-    pub(crate) effort: Effort,
-    pub(crate) access: Access,
-    pub(crate) project: SharedString,
-    pub(crate) folder: PathBuf,
-    pub(crate) worktree: bool,
-    pub(crate) context: Option<f32>,
-    pub(crate) plan: bool,
+    pub(crate) defaults: ThreadDefaults,
+    pub(crate) workspace: WorkspaceTarget,
+    pub(crate) context: ContextLevel,
     pub(crate) pinned: bool,
     pub(crate) when: &'static str,
-    pub(crate) queued: Vec<(SharedString, Vec<SharedString>)>,
-    pub(crate) editing: Option<usize>,
+    pub(crate) reply_mode: ReplyMode,
     pub(crate) allowed: Vec<SharedString>,
-    pub(crate) engine: Option<kratos_protocol::ThreadId>,
-    pub(crate) unechoed: Unechoed,
+    pub(crate) backend: ThreadBackend,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,31 +232,65 @@ impl Thread {
             id,
             title,
             entries: Vec::new(),
-            model,
-            effort: Effort::default(),
-            access: Access::default(),
-            project: SharedString::default(),
-            folder: PathBuf::new(),
-            worktree: false,
-            context: None,
-            plan: false,
+            defaults: ThreadDefaults::new(model, Effort::default(), Access::default(), false),
+            workspace: WorkspaceTarget::NoProject,
+            context: ContextLevel::Unknown,
             pinned: false,
             when: "now",
-            queued: Vec::new(),
-            editing: None,
+            reply_mode: ReplyMode::Normal,
             allowed: Vec::new(),
-            engine: None,
-            unechoed: Unechoed::default(),
+            backend: ThreadBackend::Sample,
         }
     }
 
+    pub(crate) fn is_sample(&self) -> bool {
+        matches!(self.backend, ThreadBackend::Sample)
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        matches!(self.backend, ThreadBackend::Live { .. })
+    }
+
+    pub(crate) fn remote(&self) -> Option<&kratos_protocol::ThreadId> {
+        match &self.backend {
+            ThreadBackend::Live { remote, .. } => remote.as_ref(),
+            ThreadBackend::Sample => None,
+        }
+    }
+
+    pub(crate) fn set_remote(&mut self, id: kratos_protocol::ThreadId) {
+        let unechoed = match &self.backend {
+            ThreadBackend::Live { unechoed, .. } => *unechoed,
+            ThreadBackend::Sample => Unechoed::default(),
+        };
+        self.backend = ThreadBackend::Live {
+            remote: Some(id),
+            unechoed,
+        };
+    }
+
     pub(crate) fn sent_to_engine(&mut self) {
-        self.unechoed.messages += 1;
-        self.unechoed.turns += 1;
+        match &mut self.backend {
+            ThreadBackend::Live { unechoed, .. } => {
+                unechoed.messages += 1;
+                unechoed.turns += 1;
+            }
+            ThreadBackend::Sample => {
+                self.backend = ThreadBackend::Live {
+                    remote: None,
+                    unechoed: Unechoed {
+                        messages: 1,
+                        turns: 1,
+                    },
+                };
+            }
+        }
     }
 
     pub(crate) fn send_failed(&mut self, reason: SharedString) {
-        self.unechoed = Unechoed::default();
+        if let ThreadBackend::Live { unechoed, .. } = &mut self.backend {
+            *unechoed = Unechoed::default();
+        }
         if let Some(live) = self.running_live() {
             live.fail(reason);
         }
@@ -88,7 +298,7 @@ impl Thread {
 
     pub(crate) fn follow(&mut self, followed: Followed) -> bool {
         if let Some(used) = live::context_used(&followed) {
-            self.context = Some(used);
+            self.context = ContextLevel::Used(used);
         }
         match &followed {
             Followed::Event(event) => match &event.event {
@@ -104,8 +314,10 @@ impl Thread {
     }
 
     fn echo_message(&mut self, input: &[MessageInput]) -> bool {
-        if self.unechoed.messages > 0 {
-            self.unechoed.messages -= 1;
+        if let ThreadBackend::Live { unechoed, .. } = &mut self.backend
+            && unechoed.messages > 0
+        {
+            unechoed.messages -= 1;
             return false;
         }
         let text = input
@@ -133,8 +345,11 @@ impl Thread {
     }
 
     fn echo_turn(&mut self, origin: &TurnOrigin) -> bool {
-        if origin.is_messages() && self.unechoed.turns > 0 {
-            self.unechoed.turns -= 1;
+        if origin.is_messages()
+            && let ThreadBackend::Live { unechoed, .. } = &mut self.backend
+            && unechoed.turns > 0
+        {
+            unechoed.turns -= 1;
             return false;
         }
         self.entries.push(Entry::Agent(Turn::live()));
@@ -142,11 +357,16 @@ impl Thread {
     }
 
     pub(crate) fn running_live(&mut self) -> Option<&mut Live> {
-        self.entries.iter_mut().find_map(|entry| match entry {
-            Entry::Agent(Turn {
-                live: Some(live), ..
-            }) if live.end.is_none() => Some(live),
-            _ => None,
+        self.entries.iter_mut().rev().find_map(|entry| match entry {
+            Entry::Agent(turn) => turn.live_state_mut().filter(|live| live.end.is_none()),
+            Entry::You { .. } => None,
+        })
+    }
+
+    pub(crate) fn last_prompt(&self) -> Option<String> {
+        self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::You { text, files } => Some(attached::prompt(text, files)),
+            Entry::Agent(_) => None,
         })
     }
 
@@ -186,8 +406,8 @@ impl Thread {
 
     pub(crate) fn turn(&self, steps: &'static [agent::Step]) -> Turn {
         let mut turn = Turn::new(steps);
-        turn.allow_all = self.access == Access::Full;
-        turn.allowed = self.allowed.clone();
+        turn.set_allowed(self.allowed.clone());
+        turn.set_allow_all(self.defaults.access == Access::Full);
         turn
     }
 
@@ -397,11 +617,7 @@ mod tests {
         event(ThreadEventBody::TurnCompleted {
             turn_id: TurnId::new("turn".into()),
             outcome: TurnOutcome::Completed,
-            changes: TurnChanges {
-                files: Vec::new(),
-                edited_since_command: false,
-                ran_command: false,
-            },
+            changes: TurnChanges::default(),
             context: None,
         })
     }
@@ -465,7 +681,30 @@ mod tests {
         thread.sent_to_engine();
         thread.send_failed("engine gone".into());
         assert!(!thread.is_working());
-        assert_eq!(thread.unechoed, Unechoed::default());
+        assert_eq!(
+            thread.backend,
+            ThreadBackend::Live {
+                remote: None,
+                unechoed: Unechoed::default(),
+            }
+        );
+    }
+
+    #[test]
+    fn running_live_returns_the_latest_unfinished_live_turn() {
+        let mut thread = Thread::new(0, "Live".into(), Model::default());
+        thread.entries.push(Entry::Agent(Turn::live()));
+        thread.entries.push(Entry::Agent(Turn::live()));
+        thread
+            .running_live()
+            .unwrap()
+            .parts
+            .push(live::Part::Trouble("second".into()));
+        let first_has_parts = match &thread.entries[0] {
+            Entry::Agent(turn) => !turn.live_state().unwrap().parts.is_empty(),
+            Entry::You { .. } => false,
+        };
+        assert!(!first_has_parts);
     }
 
     #[test]

@@ -16,7 +16,8 @@ const CARET_HEIGHT: f32 = 20.;
 const GRIP_CHANGE: f32 = 0.14;
 const ULTRA_GAP: f32 = 0.4;
 const GLIDE: f32 = 0.22;
-const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+pub(crate) const BAYER: [[u8; 4]; 4] =
+    [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Effort {
     Low,
@@ -126,6 +127,9 @@ fn span(levels: &[Effort]) -> f32 {
 pub(crate) fn at_x(meter: Bounds<Pixels>, x: Pixels, levels: &[Effort]) -> f32 {
     let run = f32::from(meter.size.width) - EDGE * 2.;
     let span = span(levels);
+    if run <= 0. || span <= 1. {
+        return 1.;
+    }
     ((f32::from(x - meter.origin.x) - EDGE) / run * (span - 1.) + 1.).clamp(1., span)
 }
 
@@ -281,73 +285,91 @@ fn inked(column: usize, row: usize, density: f32) -> bool {
     (f32::from(BAYER[row % 4][column % 4]) + 0.5) / 16. < density
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Grip {
-    Resting,
-    Held(f32),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GlideKind {
+    Steady,
     Landing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ThumbState {
+    Gliding { from: f32, to: f32, kind: GlideKind },
+    Held(f32),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Thumb {
-    from: f32,
-    to: f32,
     since: Instant,
-    grip: Grip,
+    state: ThumbState,
 }
 
 impl Thumb {
     pub(crate) fn new(effort: Effort) -> Self {
+        let stop = effort.stop();
         Self {
-            from: effort.stop(),
-            to: effort.stop(),
             since: Instant::now(),
-            grip: Grip::Resting,
+            state: ThumbState::Gliding {
+                from: stop,
+                to: stop,
+                kind: GlideKind::Steady,
+            },
         }
     }
 
     pub(crate) fn held(self) -> Option<f32> {
-        match self.grip {
-            Grip::Held(at) => Some(at),
-            Grip::Resting | Grip::Landing => None,
+        match self.state {
+            ThumbState::Held(at) => Some(at),
+            ThumbState::Gliding { .. } => None,
         }
     }
 
     pub(crate) fn hold(&mut self, at: f32) {
-        if self.held().is_none() {
+        if !matches!(self.state, ThumbState::Held(_)) {
             self.since = Instant::now();
         }
-        self.grip = Grip::Held(at);
+        self.state = ThumbState::Held(at);
     }
 
     fn at(self, now: Instant) -> f32 {
-        if let Some(at) = self.held() {
-            return at;
+        match self.state {
+            ThumbState::Held(at) => at,
+            ThumbState::Gliding { from, to, .. } => {
+                let done = (now.duration_since(self.since).as_secs_f32() / GLIDE).min(1.);
+                from + (to - from) * ease_out(done)
+            }
         }
-        let done = (now.duration_since(self.since).as_secs_f32() / GLIDE).min(1.);
-        self.from + (self.to - self.from) * ease_out(done)
     }
 
     fn width(self, now: Instant) -> f32 {
         let done = ease_out((now.duration_since(self.since).as_secs_f32() / GRIP_CHANGE).min(1.));
-        match self.grip {
-            Grip::Resting => BLOCK_WIDTH,
-            Grip::Held(_) => BLOCK_WIDTH + (BAR_WIDTH - BLOCK_WIDTH) * done,
-            Grip::Landing => BAR_WIDTH + (BLOCK_WIDTH - BAR_WIDTH) * done,
+        match self.state {
+            ThumbState::Gliding {
+                kind: GlideKind::Steady,
+                ..
+            } => BLOCK_WIDTH,
+            ThumbState::Held(_) => BLOCK_WIDTH + (BAR_WIDTH - BLOCK_WIDTH) * done,
+            ThumbState::Gliding {
+                kind: GlideKind::Landing,
+                ..
+            } => BAR_WIDTH + (BLOCK_WIDTH - BAR_WIDTH) * done,
         }
     }
 
     pub(crate) fn glide_to(&mut self, effort: Effort) {
-        let held = self.held().is_some();
-        if !held && self.to == effort.stop() {
-            return;
-        }
+        let next = effort.stop();
+        let kind = match self.state {
+            ThumbState::Gliding { to, .. } if to == next => return,
+            ThumbState::Gliding { .. } => GlideKind::Steady,
+            ThumbState::Held(_) => GlideKind::Landing,
+        };
         let now = Instant::now();
         *self = Self {
-            from: self.at(now),
-            to: effort.stop(),
             since: now,
-            grip: if held { Grip::Landing } else { Grip::Resting },
+            state: ThumbState::Gliding {
+                from: self.at(now),
+                to: next,
+                kind,
+            },
         };
     }
 }
@@ -389,7 +411,14 @@ pub(crate) fn paint_meter(bounds: Bounds<Pixels>, meter: &Meter, time: f32, wind
     let left = f32::from(bounds.origin.x);
     let width = f32::from(bounds.size.width);
     let span = span(meter.levels);
-    let x_of = |stop: f32| left + EDGE + (width - EDGE * 2.) * (stop - 1.) / (span - 1.);
+    let x_of = |stop: f32| {
+        let ratio = if span <= 1. {
+            0.
+        } else {
+            (stop - 1.) / (span - 1.)
+        };
+        left + EDGE + (width - EDGE * 2.).max(0.) * ratio
+    };
     let track = Bounds::new(
         point(bounds.origin.x, bounds.center().y - px(TRACK / 2.)),
         size(bounds.size.width, px(TRACK)),
@@ -647,5 +676,14 @@ mod tests {
         assert_eq!(parse_hex("#61AFE"), None);
         assert_eq!(parse_hex("#61AFEG"), None);
         assert_eq!(parse_hex("+61AFEF"), None);
+    }
+
+    #[test]
+    fn at_x_guards_zero_width_and_single_level_against_nan() {
+        let collapsed = Bounds::new(point(px(0.), px(0.)), size(px(0.), px(METER_HEIGHT)));
+        assert_eq!(at_x(collapsed, px(50.), &Effort::ALL), 1.);
+        let wide = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(METER_HEIGHT)));
+        assert_eq!(at_x(wide, px(100.), &[Effort::Low]), 1.);
+        assert_eq!(at_x(wide, px(100.), &[]), 1.);
     }
 }

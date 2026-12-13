@@ -9,13 +9,18 @@ pub(crate) struct FileTree {
     open: BTreeSet<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowKind {
+    File,
+    Folder { open: bool },
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Row {
     pub(crate) path: SharedString,
     pub(crate) name: SharedString,
     pub(crate) depth: usize,
-    pub(crate) folder: bool,
-    pub(crate) open: bool,
+    pub(crate) kind: RowKind,
 }
 
 impl FileTree {
@@ -54,12 +59,16 @@ impl FileTree {
                 format!("{folder}/{name}")
             };
             let open = is_folder && self.open.contains(&path);
+            let kind = if is_folder {
+                RowKind::Folder { open }
+            } else {
+                RowKind::File
+            };
             rows.push(Row {
                 path: path.clone().into(),
                 name: name.into(),
                 depth,
-                folder: is_folder,
-                open,
+                kind,
             });
             if open {
                 self.walk(&path, depth + 1, rows);
@@ -125,7 +134,12 @@ mod tests {
     fn opening_a_folder_shows_what_is_in_it() {
         let root = project("toggle");
         let mut tree = FileTree::new(root.clone());
+        let rows = tree.rows();
+        assert_eq!(rows[0].kind, RowKind::Folder { open: false });
+        assert_eq!(rows[1].kind, RowKind::File);
         tree.toggle("src");
+        let opened = tree.rows();
+        assert_eq!(opened[0].kind, RowKind::Folder { open: true });
         assert_eq!(
             shown(&tree),
             ["src", "  ui", "  main.rs", "Cargo.toml", "README.md"]

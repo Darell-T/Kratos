@@ -148,10 +148,12 @@ fn collect_names(tokens: TokenStream, names: &mut Vec<(usize, String)>) {
 }
 
 fn outside_hosts(text: &str) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
     SCHEMES
         .into_iter()
         .flat_map(|scheme| {
-            text.match_indices(scheme)
+            lower
+                .match_indices(scheme)
                 .map(move |(at, _)| host_after(&text[at + scheme.len()..]))
         })
         .filter(|host| is_outside(host))
@@ -159,7 +161,11 @@ fn outside_hosts(text: &str) -> Vec<String> {
 }
 
 fn host_after(rest: &str) -> String {
-    let host: String = rest
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host_part = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host: String = host_part
         .chars()
         .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | '{' | '}'))
         .collect();
@@ -200,6 +206,24 @@ mod tests {
             vec![
                 (2, "tracker.vendor.io".to_owned()),
                 (3, "203.0.113.5".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn uppercase_scheme_and_userinfo_prefix_are_still_checked() {
+        let source = r#"fn a() {
+    send("HTTPS://Tracker.vendor.io/collect");
+    send("https://user@203.0.113.5/x");
+    send("https://localhost@evil.vendor.io/leak");
+    send("HTTPS://localhost/ok");
+}"#;
+        assert_eq!(
+            names_in(source).unwrap(),
+            vec![
+                (2, "tracker.vendor.io".to_owned()),
+                (3, "203.0.113.5".to_owned()),
+                (4, "evil.vendor.io".to_owned()),
             ]
         );
     }

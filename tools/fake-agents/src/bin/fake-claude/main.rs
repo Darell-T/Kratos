@@ -77,9 +77,7 @@ struct Fake {
 }
 
 fn main() {
-    if let Some(command) = std::env::args().nth(1)
-        && release(&command)
-    {
+    if std::env::args().nth(1).is_some_and(|cmd| release(&cmd)) {
         return;
     }
     if let Some(log) = std::env::var_os("FAKE_CLAUDE_LOG") {
@@ -90,6 +88,13 @@ fn main() {
         std::fs::write(path, std::process::id().to_string())
             .expect("PID observation file is writable");
     }
+    run_stdio();
+    if std::env::var_os("FAKE_CLAUDE_HOLD_AFTER_EOF").is_some() {
+        std::thread::park();
+    }
+}
+
+fn run_stdio() {
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     let mut fake = Fake::default();
@@ -101,9 +106,6 @@ fn main() {
     }
     while let Some(message) = receive(&mut lines) {
         fake.handle(message);
-    }
-    if std::env::var_os("FAKE_CLAUDE_HOLD_AFTER_EOF").is_some() {
-        std::thread::park();
     }
 }
 
@@ -222,39 +224,11 @@ impl Fake {
             Some("test/hang") => {
                 send(&json!({"type":"test_pending", "request_id":message["request_id"]}))
             }
-            Some("test/flood_then_exit") => {
-                for _ in 0..512 {
-                    send(&json!({"type":"noise"}));
-                }
-                eprintln!("final fake diagnostic");
-                std::process::exit(19);
-            }
-            Some("test/exit") => {
-                let count = request["stderr_lines"].as_u64().unwrap_or(1);
-                for line in 0..count {
-                    eprintln!("fake stderr {line}");
-                }
-                eprintln!("final fake diagnostic");
-                std::process::exit(request["code"].as_i64().unwrap_or(17) as i32);
-            }
-            Some("test/flood_controls") => {
-                for number in 0..request["count"].as_u64().unwrap_or(300) {
-                    send(
-                        &json!({"type":"control_request", "request_id":format!("fake-{number}"),
-                        "request":{"subtype":"can_use_tool", "tool_name":"Read", "input":{},
-                            "tool_use_id":format!("tool-{number}")}}),
-                    );
-                }
-                reply(message, json!({}));
-            }
+            Some("test/flood_then_exit") => flood_and_exit(),
+            Some("test/exit") => exit_with_stderr(request),
+            Some("test/flood_controls") => flood_controls(message, request),
             Some("test/close_stdout_then_exit") => close_stdout_then_exit(request),
-            Some("test/oversized") => {
-                let bytes = usize::try_from(request["bytes"].as_u64().unwrap_or(150_000))
-                    .expect("bounded test length");
-                write_line(&"x".repeat(bytes));
-                send(&json!({"type":"user", "isReplay":true, "uuid":"after-oversize"}));
-                reply(message, json!({}));
-            }
+            Some("test/oversized") => send_oversized(message, request),
             _ => fail(message, "unsupported fake control"),
         }
     }
@@ -330,6 +304,47 @@ fn close_stdout_then_exit(request: &Value) -> ! {
         std::fs::write(marker, "finished").expect("marker file is writable");
     }
     std::process::exit(request["code"].as_i64().unwrap_or(3) as i32);
+}
+
+fn flood_and_exit() -> ! {
+    for _ in 0..512 {
+        send(&json!({"type":"noise"}));
+    }
+    eprintln!("final fake diagnostic");
+    std::process::exit(19);
+}
+
+fn exit_with_stderr(request: &Value) -> ! {
+    let count = request["stderr_lines"].as_u64().unwrap_or(1);
+    for line in 0..count {
+        eprintln!("fake stderr {line}");
+    }
+    eprintln!("final fake diagnostic");
+    std::process::exit(request["code"].as_i64().unwrap_or(17) as i32);
+}
+
+fn flood_controls(message: &Value, request: &Value) {
+    for number in 0..request["count"].as_u64().unwrap_or(300) {
+        send(&json!({
+            "type": "control_request",
+            "request_id": format!("fake-{number}"),
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Read",
+                "input": {},
+                "tool_use_id": format!("tool-{number}")
+            }
+        }));
+    }
+    reply(message, json!({}));
+}
+
+fn send_oversized(message: &Value, request: &Value) {
+    let bytes =
+        usize::try_from(request["bytes"].as_u64().unwrap_or(150_000)).expect("bounded test length");
+    write_line(&"x".repeat(bytes));
+    send(&json!({"type":"user", "isReplay":true, "uuid":"after-oversize"}));
+    reply(message, json!({}));
 }
 
 #[cfg(windows)]

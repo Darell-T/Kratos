@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
@@ -12,8 +12,8 @@ use kratos_process::OwnedChild;
 use kratos_process::output::{self, Line};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::io::BufReader;
+use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::locate::INSTALL_COMMAND;
@@ -21,6 +21,7 @@ use crate::protocol::{Method, Notification, ServerRequest, ServerResponse, Unhan
 use crate::{INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND, types};
 
 const INCOMING_CAPACITY: usize = 256;
+const STDERR_BYTES_KEPT: usize = 16 * 1024;
 const STDERR_LINES_KEPT: usize = 20;
 
 #[derive(Clone, Debug)]
@@ -254,10 +255,12 @@ pub async fn connect(
         close_timeout: launch.close_timeout,
         tree_ended,
     });
-    let stderr_lines = Arc::new(Mutex::new(VecDeque::new()));
-
     tokio::spawn(write_lines(stdin, writes));
-    tokio::spawn(keep_stderr(stderr, stderr_lines.clone()));
+    let stderr = tokio::spawn(output::read_tail_lines(
+        stderr,
+        STDERR_BYTES_KEPT,
+        STDERR_LINES_KEPT,
+    ));
     let (exited_sender, exited) = oneshot::channel();
     let (unreadable_sender, unreadable) = oneshot::channel();
     tokio::spawn(keep(
@@ -273,7 +276,7 @@ pub async fn connect(
         Reader {
             shared: shared.clone(),
             incoming: incoming_sender,
-            stderr_lines,
+            stderr,
         },
         stdout,
         Keeper {
@@ -414,23 +417,10 @@ impl Codex {
 
 async fn write_lines(mut stdin: ChildStdin, mut writes: mpsc::UnboundedReceiver<Write>) {
     while let Some(write) = writes.recv().await {
-        let Write::Line(mut line) = write else { return };
-        line.push('\n');
-        if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+        let Write::Line(line) = write else { return };
+        if output::write_line(&mut stdin, &line).await.is_err() {
             return;
         }
-    }
-}
-
-async fn keep_stderr(stderr: ChildStderr, kept: Arc<Mutex<VecDeque<String>>>) {
-    let mut lines = BufReader::new(stderr).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        eprintln!("codex: {line}");
-        let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
-        if kept.len() == STDERR_LINES_KEPT {
-            kept.pop_front();
-        }
-        kept.push_back(line);
     }
 }
 
@@ -449,29 +439,13 @@ async fn keep(
         close_requested,
         unreadable,
     } = ending;
-    let status = tokio::select! {
-        status = child.wait() => status,
-        Ok(()) = unreadable => {
-            let _ = child.end_tree();
-            child.wait().await
+    let status = kratos_process::wait_with_shutdown(&mut child, async {
+        tokio::select! {
+            _ = unreadable => Duration::ZERO,
+            requested = close_requested => requested.unwrap_or(Duration::ZERO),
         }
-        requested = close_requested => {
-            match requested {
-                Ok(timeout) => match tokio::time::timeout(timeout, child.wait()).await {
-                    Ok(status) => status,
-                    Err(_elapsed) => {
-                        let _ = child.end_tree();
-                        child.wait().await
-                    }
-                },
-                Err(_) => {
-                    let _ = child.end_tree();
-                    child.wait().await
-                }
-            }
-        }
-    };
-    let _ = child.end_tree();
+    })
+    .await;
     tree_ended.send_replace(true);
     let _ = exited.send(status.ok().and_then(|status| status.code()));
 }
@@ -479,7 +453,7 @@ async fn keep(
 struct Reader {
     shared: Arc<Shared>,
     incoming: mpsc::Sender<Incoming>,
-    stderr_lines: Arc<Mutex<VecDeque<String>>>,
+    stderr: tokio::task::JoinHandle<Vec<String>>,
 }
 
 struct Keeper {
@@ -618,13 +592,7 @@ impl Reader {
     }
 
     async fn finish(self, code: Option<i32>) {
-        let stderr = self
-            .stderr_lines
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .cloned()
-            .collect();
+        let stderr = self.stderr.await.unwrap_or_default();
         let exit = Exit { code, stderr };
         let pending = {
             let mut state = self.shared.state();

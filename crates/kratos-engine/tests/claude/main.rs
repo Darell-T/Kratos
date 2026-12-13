@@ -4,6 +4,8 @@
 )]
 
 mod clock;
+#[path = "../common/mod.rs"]
+mod common;
 mod context;
 mod guards;
 mod harness;

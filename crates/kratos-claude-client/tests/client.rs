@@ -97,20 +97,7 @@ async fn play(
     Vec<String>,
 ) {
     let rows = rows(scenario);
-    let answers: Arc<HashMap<_, _>> = Arc::new(
-        rows.iter()
-            .filter(|row| row.dir == "out" && row.msg["type"] == "control_response")
-            .map(|row| {
-                (
-                    row.msg["response"]["request_id"]
-                        .as_str()
-                        .unwrap()
-                        .to_owned(),
-                    row.msg["response"].clone(),
-                )
-            })
-            .collect(),
-    );
+    let answers = collect_answers(&rows);
     let observed = Arc::new(Mutex::new(Vec::new()));
     let mut launch = launch();
     launch.env_set.push((
@@ -166,6 +153,23 @@ async fn play(
     claude.close().await;
     let controls = observed.lock().unwrap().clone();
     (initialized, messages, controls, sent_ids)
+}
+
+fn collect_answers(rows: &[Row]) -> Arc<HashMap<String, Value>> {
+    Arc::new(
+        rows.iter()
+            .filter(|row| row.dir == "out" && row.msg["type"] == "control_response")
+            .map(|row| {
+                (
+                    row.msg["response"]["request_id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                    row.msg["response"].clone(),
+                )
+            })
+            .collect(),
+    )
 }
 
 type PendingReply = Pin<Box<dyn Future<Output = Result<Value, RequestError>> + Send>>;

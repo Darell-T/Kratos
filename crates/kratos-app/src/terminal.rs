@@ -353,15 +353,29 @@ pub(crate) enum Press {
 impl Press {
     pub(crate) fn of(keystroke: &Keystroke, selected: bool) -> Self {
         let held = &keystroke.modifiers;
-        match (keystroke.key.as_str(), held.control, held.shift) {
-            ("`", true, _) => Self::Window,
-            ("c", true, true) => Self::Copy,
-            ("c", true, false) if selected => Self::Copy,
-            ("v", true, _) | ("insert", _, true) => Self::Paste,
-            ("f", true, true) => Self::Find,
-            _ if typed(keystroke) => Self::Text,
-            _ => Self::Shell,
+        if held.alt || held.platform {
+            return Self::Shell;
         }
+        if held.control {
+            return control_press(&keystroke.key, held, selected);
+        }
+        if held.shift && keystroke.key == "insert" {
+            Self::Paste
+        } else if typed(keystroke) {
+            Self::Text
+        } else {
+            Self::Shell
+        }
+    }
+}
+
+fn control_press(key: &str, held: &gpui::Modifiers, selected: bool) -> Press {
+    match key {
+        "`" => Press::Window,
+        "c" if held.shift || selected => Press::Copy,
+        "v" => Press::Paste,
+        "f" if held.shift => Press::Find,
+        _ => Press::Shell,
     }
 }
 
@@ -514,6 +528,11 @@ mod tests {
         assert_eq!(pressed("ctrl-`", false), Press::Window);
         assert_eq!(pressed("ctrl-shift-f", false), Press::Find);
         assert_eq!(pressed("ctrl-f", false), Press::Shell);
+        assert_eq!(pressed("ctrl-alt-c", true), Press::Shell);
+        assert_eq!(pressed("ctrl-alt-v", false), Press::Shell);
+        assert_eq!(pressed("cmd-shift-f", false), Press::Shell);
+        assert_eq!(pressed("alt-shift-insert", false), Press::Shell);
+        assert_eq!(pressed("ctrl-shift-insert", false), Press::Shell);
         assert_eq!(pressed("v", false), Press::Shell);
         let mut typed = key("v");
         typed.key_char = Some("v".into());

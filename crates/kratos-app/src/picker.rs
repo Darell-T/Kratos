@@ -38,10 +38,24 @@ pub(crate) enum Choice {
     Effort(Effort),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowHighlight {
+    Plain,
+    Highlighted,
+}
+
+struct ModelRow {
+    index: usize,
+    model: Model,
+    highlight: RowHighlight,
+    subscription: Option<Provider>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PickerEvent {
     Chose(Choice),
     Closed,
+    FavoritesChanged,
 }
 
 impl EventEmitter<PickerEvent> for ModelPicker {}
@@ -55,7 +69,6 @@ enum ModelTab {
 #[derive(Clone, Copy, Debug)]
 struct TabSwitch {
     from: usize,
-    to: usize,
     serial: u64,
 }
 
@@ -65,19 +78,44 @@ pub(crate) enum ChipPlace {
     Thread,
 }
 
-pub(crate) struct ModelPicker {
-    pub(crate) current: (Model, Effort),
-    open: bool,
-    over_button: bool,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ButtonHover {
+    #[default]
+    Outside,
+    Over,
+}
+
+struct OpenMenu {
     tab: ModelTab,
     switch: Option<TabSwitch>,
     switches: u64,
-    pub(crate) favorites: Vec<Model>,
-    search: Entity<TextareaState>,
     highlighted: usize,
     thumb: Thumb,
     name: NameRoll,
     meter_bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl OpenMenu {
+    fn new(current: (Model, Effort)) -> Self {
+        let effort = current.1.within(current.0);
+        Self {
+            tab: ModelTab::Subscription(current.0.subscription),
+            switch: None,
+            switches: 0,
+            highlighted: 0,
+            thumb: Thumb::new(effort),
+            name: NameRoll::new(effort),
+            meter_bounds: Rc::default(),
+        }
+    }
+}
+
+pub(crate) struct ModelPicker {
+    pub(crate) current: (Model, Effort),
+    menu: Option<OpenMenu>,
+    hover: ButtonHover,
+    pub(crate) favorites: Vec<Model>,
+    search: Entity<TextareaState>,
     pub(crate) colors: Colors,
     pub(crate) place: ChipPlace,
     _keys: gpui::Subscription,
@@ -101,17 +139,10 @@ impl ModelPicker {
         });
         Self {
             current: (Model::default(), Effort::default()),
-            open: false,
-            over_button: false,
-            tab: ModelTab::Subscription(Provider::default()),
-            switch: None,
-            switches: 0,
+            menu: None,
+            hover: ButtonHover::Outside,
             favorites: Vec::new(),
             search,
-            highlighted: 0,
-            thumb: Thumb::new(Effort::default()),
-            name: NameRoll::new(Effort::default()),
-            meter_bounds: Rc::default(),
             colors: Colors::default(),
             place: ChipPlace::Thread,
             _keys: keys,
@@ -119,38 +150,39 @@ impl ModelPicker {
     }
 
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
+        if self.menu.is_some() {
             self.close(cx);
             return;
         }
-        self.open = true;
-        self.show_tab(
-            ModelTab::Subscription(self.current.0.subscription),
-            window,
-            cx,
-        );
-        self.switch = None;
-        self.search.update(cx, |state, cx| state.focus(window, cx));
+        self.menu = Some(OpenMenu::new(self.current));
+        self.search.update(cx, |state, cx| {
+            state.clean(window, cx);
+            state.focus(window, cx);
+        });
+        self.reset_highlight(cx);
+        cx.notify();
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        self.open = false;
+        self.menu = None;
         cx.emit(PickerEvent::Closed);
         cx.notify();
     }
 
     fn show_tab(&mut self, tab: ModelTab, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Some(from), Some(to)) = (rail_slot(self.tab), rail_slot(tab))
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
+        if let (Some(from), Some(to)) = (rail_slot(menu.tab), rail_slot(tab))
             && from != to
         {
-            self.switches += 1;
-            self.switch = Some(TabSwitch {
+            menu.switches += 1;
+            menu.switch = Some(TabSwitch {
                 from,
-                to,
-                serial: self.switches,
+                serial: menu.switches,
             });
         }
-        self.tab = tab;
+        menu.tab = tab;
         self.search.update(cx, |state, cx| state.clean(window, cx));
         self.reset_highlight(cx);
         cx.notify();
@@ -160,10 +192,10 @@ impl ModelPicker {
         self.search.read(cx).value().trim().to_owned()
     }
 
-    fn visible_models(&self, cx: &App) -> Vec<Model> {
+    fn visible_models(&self, tab: ModelTab, cx: &App) -> Vec<Model> {
         let query = self.query(cx);
         if query.is_empty() {
-            return match self.tab {
+            return match tab {
                 ModelTab::Favorites => self.favorites.clone(),
                 ModelTab::Subscription(provider) => provider.models().to_vec(),
             };
@@ -177,28 +209,41 @@ impl ModelPicker {
     }
 
     fn reset_highlight(&mut self, cx: &App) {
-        if !self.query(cx).is_empty() {
-            self.highlighted = 0;
+        let Some(tab) = self.menu.as_ref().map(|menu| menu.tab) else {
             return;
+        };
+        let highlighted = if !self.query(cx).is_empty() {
+            0
+        } else {
+            let current = self.current.0;
+            self.visible_models(tab, cx)
+                .iter()
+                .position(|model| *model == current)
+                .unwrap_or(0)
+        };
+        if let Some(menu) = self.menu.as_mut() {
+            menu.highlighted = highlighted;
         }
-        let current = self.current.0;
-        self.highlighted = self
-            .visible_models(cx)
-            .iter()
-            .position(|model| *model == current)
-            .unwrap_or(0);
     }
 
     fn handle_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
-        if !self.open || keystroke.modifiers.modified() {
+        let Some(tab) = self
+            .menu
+            .as_ref()
+            .filter(|_| !keystroke.modifiers.modified())
+            .map(|menu| menu.tab)
+        else {
             return;
-        }
-        let models = self.visible_models(cx);
+        };
+        let models = self.visible_models(tab, cx);
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
         match keystroke.key.as_str() {
-            "up" => self.highlighted = self.highlighted.saturating_sub(1),
-            "down" => self.highlighted = (self.highlighted + 1).min(models.len().saturating_sub(1)),
+            "up" => menu.highlighted = menu.highlighted.saturating_sub(1),
+            "down" => menu.highlighted = (menu.highlighted + 1).min(models.len().saturating_sub(1)),
             "enter" => {
-                if let Some(&model) = models.get(self.highlighted) {
+                if let Some(&model) = models.get(menu.highlighted) {
                     self.select(Choice::Model(model), cx);
                 }
             }
@@ -222,13 +267,14 @@ impl ModelPicker {
         cx.notify();
     }
 
-    fn toggle_favorite(&mut self, model: Model) {
+    fn toggle_favorite(&mut self, model: Model, cx: &mut Context<Self>) {
         match self.favorites.iter().position(|each| *each == model) {
             Some(index) => {
                 self.favorites.remove(index);
             }
             None => self.favorites.push(model),
         }
+        cx.emit(PickerEvent::FavoritesChanged);
     }
 
     fn effort_levels(&self) -> &'static [Effort] {
@@ -236,26 +282,33 @@ impl ModelPicker {
     }
 
     fn start_effort_drag(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        self.thumb.hold(effort::at_x(
-            self.meter_bounds.get(),
-            x,
-            self.effort_levels(),
-        ));
-        cx.notify();
+        let levels = self.effort_levels();
+        if let Some(menu) = self.menu.as_mut() {
+            menu.thumb
+                .hold(effort::at_x(menu.meter_bounds.get(), x, levels));
+            cx.notify();
+        }
     }
 
     fn update_effort_drag(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        if self.thumb.held().is_some() {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.thumb.held().is_some())
+        {
             self.start_effort_drag(x, cx);
         }
     }
 
     fn finish_effort_drag(&mut self, cx: &mut Context<Self>) {
-        let Some(position) = self.thumb.held() else {
+        let levels = self.effort_levels();
+        let Some(position) = self.menu.as_ref().and_then(|menu| menu.thumb.held()) else {
             return;
         };
-        let level = effort::nearest(self.effort_levels(), position);
-        self.thumb.glide_to(level);
+        let level = effort::nearest(levels, position);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.thumb.glide_to(level);
+        }
         self.select(Choice::Effort(level), cx);
     }
 }
@@ -263,6 +316,7 @@ impl ModelPicker {
 impl Render for ModelPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (model, effort) = self.current;
+        let open = self.menu.is_some();
         let subscription = model.subscription;
         let (height, radius) = match self.place {
             ChipPlace::NewThread => (28., 8.),
@@ -281,10 +335,14 @@ impl Render for ModelPicker {
                     .gap(px(6.))
                     .rounded(px(radius))
                     .cursor_pointer()
-                    .when(self.open, |button| button.bg(theme::hover()))
+                    .when(open, |button| button.bg(theme::hover()))
                     .hover(|style| style.bg(theme::hover()))
                     .on_hover(cx.listener(|picker, hovered: &bool, _, _| {
-                        picker.over_button = *hovered;
+                        picker.hover = if *hovered {
+                            ButtonHover::Over
+                        } else {
+                            ButtonHover::Outside
+                        };
                     }))
                     .on_click(cx.listener(|picker, _, window, cx| picker.toggle(window, cx)))
                     .child(
@@ -309,7 +367,7 @@ impl Render for ModelPicker {
                         button.child(Icon::CHEVRON_DOWN.render(10., theme::text_muted()))
                     }),
             )
-            .when(self.open, |picker| {
+            .when(open, |picker| {
                 picker.child(div().absolute().top_0().right_0().child(self.menu(cx)))
             })
     }
@@ -317,12 +375,16 @@ impl Render for ModelPicker {
 
 impl ModelPicker {
     fn menu(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(menu) = self.menu.as_ref() else {
+            return div().into_any_element();
+        };
+        let (tab, switch, highlighted) = (menu.tab, menu.switch, menu.highlighted);
         let searching = !self.query(cx).is_empty();
-        let active_provider = match self.tab {
+        let models = self.visible_models(tab, cx);
+        let active_provider = match tab {
             ModelTab::Subscription(provider) if !searching => provider,
-            _ => self
-                .visible_models(cx)
-                .get(self.highlighted)
+            _ => models
+                .get(highlighted)
                 .map(|model| model.subscription)
                 .unwrap_or(self.current.0.subscription),
         };
@@ -332,14 +394,16 @@ impl ModelPicker {
             .flex()
             .flex_col()
             .child(self.search_box())
-            .child(self.rail(searching, cx))
+            .child(self.rail(tab, switch, searching, cx))
             .child(
                 self.switched_in(
+                    tab,
+                    switch,
                     div()
                         .flex()
                         .flex_col()
                         .children(headline.map(|line| div().px(px(14.)).pb(px(8.)).child(line)))
-                        .child(self.model_list(searching, cx)),
+                        .child(self.model_list(tab, highlighted, searching, models, cx)),
                 ),
             )
             .child(self.effort_section(cx))
@@ -350,19 +414,20 @@ impl ModelPicker {
             point(px(0.), px(-8.)),
             WIDTH,
             cx.listener(|picker, _, _, cx| {
-                if !picker.over_button {
+                if picker.hover == ButtonHover::Outside {
                     picker.close(cx);
                 }
             }),
             [contents.into_any_element()],
         )
+        .into_any_element()
     }
 
-    fn switched_in(&self, content: Div) -> AnyElement {
-        let Some(switch) = self.switch else {
+    fn switched_in(&self, tab: ModelTab, switch: Option<TabSwitch>, content: Div) -> AnyElement {
+        let Some((switch, to)) = switch.zip(rail_slot(tab)) else {
             return content.into_any_element();
         };
-        let from_below = if switch.to > switch.from { 1. } else { -1. };
+        let from_below = if to > switch.from { 1. } else { -1. };
         content
             .relative()
             .with_animation(
@@ -377,8 +442,13 @@ impl ModelPicker {
             .into_any_element()
     }
 
-    fn tab_highlight(&self, searching: bool) -> Option<AnyElement> {
-        let at = rail_slot(self.tab).filter(|_| !searching)?;
+    fn tab_highlight(
+        &self,
+        tab: ModelTab,
+        switch: Option<TabSwitch>,
+        searching: bool,
+    ) -> Option<AnyElement> {
+        let at = rail_slot(tab).filter(|_| !searching)?;
         let highlight = |left: f32| {
             div()
                 .absolute()
@@ -388,9 +458,9 @@ impl ModelPicker {
                 .rounded(px(7.))
                 .bg(theme::hover())
         };
-        Some(match self.switch.filter(|switch| switch.to == at) {
+        Some(match switch {
             Some(switch) => {
-                let (from, to) = (tab_left(switch.from), tab_left(switch.to));
+                let (from, to) = (tab_left(switch.from), tab_left(at));
                 highlight(to)
                     .with_animation(
                         ("tab-highlight", switch.serial),
@@ -405,8 +475,14 @@ impl ModelPicker {
         })
     }
 
-    fn rail(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let favorites_active = !searching && self.tab == ModelTab::Favorites;
+    fn rail(
+        &self,
+        tab: ModelTab,
+        switch: Option<TabSwitch>,
+        searching: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let favorites_active = !searching && tab == ModelTab::Favorites;
         let star = if favorites_active {
             Icon::STAR_FILLED.render(15., theme::text())
         } else {
@@ -420,7 +496,7 @@ impl ModelPicker {
             .pt(px(8.))
             .pb(px(6.))
             .when(searching, |rail| rail.opacity(0.5))
-            .children(self.tab_highlight(searching))
+            .children(self.tab_highlight(tab, switch, searching))
             .child(
                 tab_button("favorites", favorites_active)
                     .debug_selector(|| "tab-0".to_owned())
@@ -429,8 +505,8 @@ impl ModelPicker {
                     }))
                     .child(star),
             )
-            .children(rail_providers().map(|provider| {
-                let active = !searching && self.tab == ModelTab::Subscription(provider);
+            .children(Provider::ALL.into_iter().map(|provider| {
+                let active = !searching && tab == ModelTab::Subscription(provider);
                 tab_button(("subscription", provider as usize), active)
                     .debug_selector(move || {
                         let slot = rail_slot(ModelTab::Subscription(provider)).unwrap_or_default();
@@ -458,10 +534,16 @@ impl ModelPicker {
             .child(key_chip("Esc"))
     }
 
-    fn model_list(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let models = self.visible_models(cx);
-        let show_subscription = searching || self.tab == ModelTab::Favorites;
-        let empty_message = match (searching, self.tab) {
+    fn model_list(
+        &self,
+        tab: ModelTab,
+        highlighted: usize,
+        searching: bool,
+        models: Vec<Model>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let show_subscription = searching || tab == ModelTab::Favorites;
+        let empty_message = match (searching, tab) {
             (true, _) => "No model matches the search.",
             (false, ModelTab::Favorites) => "Star a model to keep it here.",
             (false, ModelTab::Subscription(_)) => "This subscription offers no models.",
@@ -485,21 +567,28 @@ impl ModelPicker {
                         .child(empty_message),
                 )
             })
-            .children(
-                models
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, model)| self.model_row(index, model, show_subscription, cx)),
-            )
+            .children(models.into_iter().enumerate().map(|(index, model)| {
+                let row = ModelRow {
+                    index,
+                    model,
+                    highlight: if index == highlighted {
+                        RowHighlight::Highlighted
+                    } else {
+                        RowHighlight::Plain
+                    },
+                    subscription: show_subscription.then_some(model.subscription),
+                };
+                self.model_row(row, cx)
+            }))
     }
 
-    fn model_row(
-        &self,
-        index: usize,
-        model: Model,
-        show_subscription: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn model_row(&self, row: ModelRow, cx: &mut Context<Self>) -> AnyElement {
+        let ModelRow {
+            index,
+            model,
+            highlight,
+            subscription,
+        } = row;
         let selected = model == self.current.0;
         let favorite = self.favorites.contains(&model);
         let group: SharedString = format!("model-{index}").into();
@@ -507,13 +596,13 @@ impl ModelPicker {
             .h(px(ROW_HEIGHT))
             .flex_none()
             .group(group.clone())
-            .when(index == self.highlighted, |row| {
+            .when(highlight == RowHighlight::Highlighted, |row| {
                 row.bg(theme::hover()).text_color(theme::text())
             })
             .when(selected, |row| row.text_color(theme::text()))
             .on_hover(cx.listener(move |picker, hovered: &bool, _, cx| {
-                if *hovered {
-                    picker.highlighted = index;
+                if *hovered && let Some(menu) = picker.menu.as_mut() {
+                    menu.highlighted = index;
                     cx.notify();
                 }
             }))
@@ -531,13 +620,13 @@ impl ModelPicker {
             .when(selected, |row| {
                 row.child(Icon::CHECK.render(13., theme::text()))
             })
-            .when(show_subscription, |row| {
+            .when_some(subscription, |row, subscription| {
                 row.child(
                     div()
                         .flex_none()
                         .text_size(px(11.))
                         .text_color(theme::text_faint())
-                        .child(model.subscription.name()),
+                        .child(subscription.name()),
                 )
             })
             .child(div().flex_1())
@@ -557,7 +646,7 @@ impl ModelPicker {
                     })
                     .on_click(cx.listener(move |picker, _, _, cx| {
                         cx.stop_propagation();
-                        picker.toggle_favorite(model);
+                        picker.toggle_favorite(model, cx);
                         cx.notify();
                     }))
                     .child(if favorite {
@@ -573,20 +662,25 @@ impl ModelPicker {
         let model = self.current.0;
         let levels = self.effort_levels();
         let effort = self.current.1.within(model);
-        if self.thumb.held().is_none() {
-            self.thumb.glide_to(effort);
+        let colors = self.colors;
+        let Some(menu) = self.menu.as_mut() else {
+            return div().into_any_element();
+        };
+        if menu.thumb.held().is_none() {
+            menu.thumb.glide_to(effort);
         }
-        let displayed = self
+        let displayed = menu
             .thumb
             .held()
             .map_or(effort, |position| effort::nearest(levels, position));
-        self.name.show(displayed);
+        menu.name.show(displayed);
         let meter = Meter {
-            thumb: self.thumb,
+            thumb: menu.thumb,
             levels,
-            colors: self.colors,
+            colors,
         };
-        let bounds = self.meter_bounds.clone();
+        let name = menu.name;
+        let bounds = menu.meter_bounds.clone();
         let picker = cx.weak_entity();
         let meter_canvas = canvas(
             |_, _, _| {},
@@ -637,7 +731,7 @@ impl ModelPicker {
                     )
                     .child(div().flex_1())
                     .child(div().text_color(theme::text_muted()).child("Effort"))
-                    .child(div().text_color(theme::text()).child(self.name.render())),
+                    .child(div().text_color(theme::text()).child(name.render())),
             )
             .child(
                 div()
@@ -652,6 +746,7 @@ impl ModelPicker {
                     )
                     .child(meter_canvas),
             )
+            .into_any_element()
     }
 }
 
@@ -715,14 +810,11 @@ fn key_hints() -> impl IntoElement {
         .child(hint("↵", "pick"))
 }
 
-fn rail_providers() -> impl Iterator<Item = Provider> {
-    Provider::ALL.into_iter()
-}
-
 fn rail_slot(tab: ModelTab) -> Option<usize> {
     match tab {
         ModelTab::Favorites => Some(0),
-        ModelTab::Subscription(provider) => rail_providers()
+        ModelTab::Subscription(provider) => Provider::ALL
+            .into_iter()
             .position(|each| each == provider)
             .map(|place| place + 1),
     }
@@ -752,11 +844,13 @@ mod tests {
         let (picker, cx) = cx.add_window_view(ModelPicker::new);
         picker.update_in(cx, |picker, window, cx| picker.toggle(window, cx));
         let tabs = std::iter::once(ModelTab::Favorites)
-            .chain(rail_providers().map(ModelTab::Subscription));
+            .chain(Provider::ALL.into_iter().map(ModelTab::Subscription));
         for (slot, tab) in tabs.enumerate() {
             picker.update_in(cx, |picker, window, cx| {
                 picker.show_tab(tab, window, cx);
-                picker.switch = None;
+                if let Some(menu) = picker.menu.as_mut() {
+                    menu.switch = None;
+                }
             });
             cx.run_until_parked();
             let tile = cx
@@ -776,7 +870,7 @@ mod tests {
     #[test]
     fn tabs_take_their_place_in_the_row_in_order() {
         assert_eq!(rail_slot(ModelTab::Favorites), Some(0));
-        let first = rail_providers().next().expect("a subscription has a tab");
+        let first = Provider::ALL[0];
         assert_eq!(rail_slot(ModelTab::Subscription(first)), Some(1));
         assert!(tab_left(2) > tab_left(1) && tab_left(1) > tab_left(0));
     }
@@ -785,20 +879,49 @@ mod tests {
     fn a_pick_slides_the_highlight_and_opening_the_menu_does_not(cx: &mut TestAppContext) {
         cx.update(gpui_base::init);
         let (picker, cx) = cx.add_window_view(ModelPicker::new);
-        let last = rail_providers().last().expect("a subscription has a tab");
+        let last = Provider::ALL[Provider::ALL.len() - 1];
         picker.update_in(cx, |picker, window, cx| {
             picker.toggle(window, cx);
             picker.show_tab(ModelTab::Subscription(last), window, cx);
         });
-        let switch = picker
-            .read_with(cx, |picker, _| picker.switch)
-            .expect("the pick slid the highlight");
-        assert_eq!(Some(switch.to), rail_slot(ModelTab::Subscription(last)));
+        let (tab, switch) = picker.read_with(cx, |picker, _| {
+            let menu = picker.menu.as_ref().expect("the menu is open");
+            (menu.tab, menu.switch)
+        });
+        assert!(switch.is_some(), "the pick slid the highlight");
+        assert_eq!(rail_slot(tab), rail_slot(ModelTab::Subscription(last)));
         picker.update_in(cx, |picker, window, cx| {
             picker.toggle(window, cx);
             picker.toggle(window, cx);
         });
-        assert!(picker.read_with(cx, |picker, _| picker.switch).is_none());
+        assert!(picker.read_with(cx, |picker, _| {
+            picker.menu.as_ref().and_then(|menu| menu.switch).is_none()
+        }));
+    }
+
+    #[gpui::test]
+    fn closing_mid_drag_drops_held_thumb_state(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let (picker, cx) = cx.add_window_view(ModelPicker::new);
+        picker.update_in(cx, |picker, window, cx| {
+            picker.toggle(window, cx);
+            picker.start_effort_drag(px(50.), cx);
+            assert!(
+                picker
+                    .menu
+                    .as_ref()
+                    .is_some_and(|menu| menu.thumb.held().is_some())
+            );
+            picker.close(cx);
+            assert!(picker.menu.is_none());
+            picker.toggle(window, cx);
+            assert!(
+                picker
+                    .menu
+                    .as_ref()
+                    .is_some_and(|menu| menu.thumb.held().is_none())
+            );
+        });
     }
 
     #[test]

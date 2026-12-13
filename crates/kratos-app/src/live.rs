@@ -11,7 +11,7 @@ use kratos_protocol::{
 pub(crate) enum Part {
     Reply {
         id: String,
-        text: SharedString,
+        text: String,
     },
     Command {
         id: String,
@@ -77,6 +77,13 @@ impl Live {
 
     pub(crate) fn apply(&mut self, followed: Followed) -> bool {
         if self.end.is_some() {
+            if let Followed::Event(event) = &followed
+                && matches!(event.event, ThreadEventBody::ThreadResumed)
+                && self.end == Some(End::Failed)
+            {
+                self.end = None;
+                return true;
+            }
             return false;
         }
         match followed {
@@ -99,11 +106,7 @@ impl Live {
     fn update(&mut self, update: LiveUpdate) -> bool {
         match update {
             LiveUpdate::ReplyDelta { item_id, delta, .. } => {
-                let text = match self.reply(&item_id) {
-                    Some(text) => format!("{text}{delta}"),
-                    None => delta,
-                };
-                self.put_reply(item_id, text);
+                self.push_reply_delta(item_id, &delta);
                 true
             }
             LiveUpdate::Snapshot { replies, .. } => {
@@ -121,11 +124,7 @@ impl Live {
         match event {
             ThreadEventBody::ItemCompleted { item, .. } => self.item(item, true),
             ThreadEventBody::TurnCompleted { outcome, .. } => {
-                match outcome {
-                    TurnOutcome::Completed => self.end = Some(End::Done),
-                    TurnOutcome::Interrupted => self.end = Some(End::Stopped),
-                    TurnOutcome::Failed { error } => self.fail(error.into()),
-                }
+                self.finish(outcome);
                 true
             }
             ThreadEventBody::ApprovalRequested { approval } => {
@@ -145,41 +144,56 @@ impl Live {
             ThreadEventBody::ApprovalClosed { approval_id, .. } => {
                 self.decide(&approval_id, ApprovalDecision::Cancel)
             }
+            other => self.lifecycle_event(other),
+        }
+    }
+
+    fn finish(&mut self, outcome: TurnOutcome) {
+        match outcome {
+            TurnOutcome::Completed => self.end = Some(End::Done),
+            TurnOutcome::Interrupted => self.end = Some(End::Stopped),
+            TurnOutcome::Failed { error } => self.fail(error.into()),
+        }
+    }
+
+    fn lifecycle_event(&mut self, event: ThreadEventBody) -> bool {
+        match event {
             ThreadEventBody::ProviderError {
                 message,
                 will_retry: false,
                 ..
-            } => {
-                self.parts.push(Part::Trouble(message.into()));
-                true
-            }
+            } => self.parts.push(Part::Trouble(message.into())),
             ThreadEventBody::MessageStatusChanged {
                 status: MessageStatus::Failed { error } | MessageStatus::Unknown { error },
                 ..
-            } => {
-                self.fail(error.into());
-                true
-            }
-            ThreadEventBody::ThreadPaused { reason } => {
-                self.fail(paused(reason).into());
-                true
-            }
-            _ => false,
+            } => self.fail(error.into()),
+            ThreadEventBody::ThreadPaused {
+                reason: reason @ PauseReason::UsageLimit { .. },
+            } => self.parts.push(Part::Trouble(paused(reason).into())),
+            ThreadEventBody::ThreadPaused { reason } => self.fail(paused(reason).into()),
+            ThreadEventBody::ThreadResumed => self.end = None,
+            _ => return false,
+        }
+        true
+    }
+
+    fn push_reply_delta(&mut self, id: String, delta: &str) {
+        if let Some(Part::Reply { text, .. }) = self
+            .parts
+            .iter_mut()
+            .find(|part| matches!(part, Part::Reply { id: own, .. } if own == &id))
+        {
+            text.push_str(delta);
+        } else {
+            self.parts.push(Part::Reply {
+                id,
+                text: delta.to_owned(),
+            });
         }
     }
 
-    fn reply(&self, id: &str) -> Option<&SharedString> {
-        self.parts.iter().find_map(|part| match part {
-            Part::Reply { id: own, text } if own == id => Some(text),
-            _ => None,
-        })
-    }
-
     fn put_reply(&mut self, id: String, text: String) {
-        self.put(Part::Reply {
-            id,
-            text: text.into(),
-        });
+        self.put(Part::Reply { id, text });
     }
 
     fn put(&mut self, part: Part) {
@@ -196,13 +210,12 @@ impl Live {
 
     fn item(&mut self, item: AgentItem, finished: bool) -> bool {
         let part = match item {
-            AgentItem::Message { id, text } | AgentItem::Plan { id, text } => Part::Reply {
-                id,
-                text: text.into(),
-            },
+            AgentItem::Message { id, text } | AgentItem::Plan { id, text } => {
+                Part::Reply { id, text }
+            }
             AgentItem::Report { id, report } => Part::Reply {
                 id,
-                text: format!("```json\n{report:#}\n```").into(),
+                text: format!("```json\n{report:#}\n```"),
             },
             AgentItem::Command {
                 id,
@@ -337,11 +350,7 @@ mod tests {
         let after = event(ThreadEventBody::TurnCompleted {
             turn_id: turn(),
             outcome: TurnOutcome::Completed,
-            changes: kratos_protocol::TurnChanges {
-                files: Vec::new(),
-                edited_since_command: false,
-                ran_command: false,
-            },
+            changes: kratos_protocol::TurnChanges::default(),
             context: Some(usage(150_000, Some(200_000))),
         });
         let no_window = Followed::Live(LiveUpdate::Context {
@@ -437,11 +446,7 @@ mod tests {
         live.apply(event(ThreadEventBody::TurnCompleted {
             turn_id: turn(),
             outcome: TurnOutcome::Completed,
-            changes: kratos_protocol::TurnChanges {
-                files: Vec::new(),
-                edited_since_command: false,
-                ran_command: false,
-            },
+            changes: kratos_protocol::TurnChanges::default(),
             context: None,
         }));
         assert_eq!(live.end, Some(End::Done));
@@ -449,5 +454,27 @@ mod tests {
             !live.apply(delta("m9", "late")),
             "nothing lands after the end"
         );
+    }
+
+    #[test]
+    fn usage_limit_pause_stays_resumable_and_thread_resumed_allows_continuation() {
+        let mut live = Live::new();
+        assert!(live.apply(event(ThreadEventBody::ThreadPaused {
+            reason: PauseReason::UsageLimit {
+                turn_id: turn(),
+                resets_at: None,
+            },
+        })));
+        assert_eq!(live.end, None);
+        assert!(live.apply(event(ThreadEventBody::ThreadResumed)));
+        assert!(live.apply(delta("m1", "After reset")));
+        assert_eq!(texts(&live), ["After reset"]);
+        assert!(live.apply(event(ThreadEventBody::TurnCompleted {
+            turn_id: turn(),
+            outcome: TurnOutcome::Completed,
+            changes: kratos_protocol::TurnChanges::default(),
+            context: None,
+        })));
+        assert_eq!(live.end, Some(End::Done));
     }
 }

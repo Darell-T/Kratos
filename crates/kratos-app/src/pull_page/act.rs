@@ -1,16 +1,16 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, Context, Div, Focusable as _, InteractiveElement as _, IntoElement, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window, div, point, px,
 };
 use gpui_base::Textarea;
 
 use std::rc::Rc;
 
-use super::PullPage;
+use super::{Prompt, PullPage};
 use crate::{
     assets::Icon,
-    composer::{self, ComposerState},
+    composer::{self, SendButton},
     frost::{floating_shadow, frosted},
     menu,
     pulls::{self, MergeMethod, Reply, State},
@@ -22,42 +22,36 @@ use crate::{
 const PILL: f32 = 48.;
 const SEND: f32 = 32.;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Send {
     Reply(Reply),
     Merge(MergeMethod),
-    Delete,
+    Delete(String),
 }
 
 pub(super) enum Sending {
     Idle,
-    Busy,
+    Busy { _task: Task<()> },
     Failed(Send, SharedString),
 }
 
 impl PullPage {
     pub(super) fn send(&mut self, send: Send, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.sending, Sending::Busy) {
+        if matches!(self.sending, Sending::Busy { .. }) {
             return;
         }
         let body = self.reply.read(cx).value().to_string();
-        let doomed = self.confirm_delete.take();
-        if send == Send::Delete && doomed.is_none() {
-            return;
-        }
-        self.merge_menu = false;
-        self.sending = Sending::Busy;
+        self.prompt = Prompt::None;
         let (folder, number) = (self.folder.clone(), self.pull.number);
-        self.send_work = Some(cx.spawn_in(window, async move |page, cx| {
+        let request = send.clone();
+        let task = cx.spawn_in(window, async move |page, cx| {
             let sent = cx
                 .background_executor()
                 .spawn(async move {
-                    match send {
+                    match request {
                         Send::Reply(reply) => pulls::reply(&folder, number, reply, &body),
                         Send::Merge(method) => pulls::merge(&folder, number, method),
-                        Send::Delete => {
-                            pulls::delete_comment(&folder, doomed.as_deref().unwrap_or_default())
-                        }
+                        Send::Delete(id) => pulls::delete_comment(&folder, &id),
                     }
                 })
                 .await;
@@ -78,13 +72,14 @@ impl PullPage {
                 cx.notify();
             })
             .ok();
-        }));
+        });
+        self.sending = Sending::Busy { _task: task };
         cx.notify();
     }
 
-    fn failure(&self, failed: impl Fn(Send) -> bool) -> Option<Div> {
+    fn failure(&self, failed: impl Fn(&Send) -> bool) -> Option<Div> {
         match &self.sending {
-            Sending::Failed(send, why) if failed(*send) => Some(
+            Sending::Failed(send, why) if failed(send) => Some(
                 div()
                     .text_size(px(12.))
                     .text_color(theme::coral())
@@ -95,7 +90,7 @@ impl PullPage {
     }
 
     pub(super) fn reply_box(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let busy = matches!(self.sending, Sending::Busy);
+        let busy = matches!(self.sending, Sending::Busy { .. });
         let typed = !self.reply.read(cx).value().trim().is_empty();
         let action = |id: &'static str, icon, label, reply: Reply, ready: bool| {
             let ready = ready && !busy;
@@ -108,8 +103,7 @@ impl PullPage {
                 }))
         };
         let yours = self
-            .viewer
-            .as_deref()
+            .viewer()
             .is_some_and(|login| login.eq_ignore_ascii_case(&self.pull.author));
         let reviewable = self.pull.state == State::Open && !yours;
         let reviews = reviewable.then(|| {
@@ -130,7 +124,7 @@ impl PullPage {
                 ),
             ]
         });
-        let failure = self.failure(|send| matches!(send, Send::Reply(_) | Send::Delete));
+        let failure = self.failure(|send| matches!(send, Send::Reply(_) | Send::Delete(_)));
         let under = reviewable || busy || failure.is_some();
         div()
             .flex_none()
@@ -167,10 +161,10 @@ impl PullPage {
                 .ok();
             }
         });
-        let state = ComposerState {
-            has_text: ready,
-            focused,
-            working: false,
+        let button = if ready {
+            SendButton::Send
+        } else {
+            SendButton::Disabled
         };
         frosted(
             PILL / 2.,
@@ -201,7 +195,12 @@ impl PullPage {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .child(composer::send_button(SEND, state, comment.clone(), comment)),
+                        .child(composer::send_button(
+                            SEND,
+                            button,
+                            comment.clone(),
+                            comment,
+                        )),
                 ),
         )
     }
@@ -225,7 +224,7 @@ impl PullPage {
         if self.pull.state != State::Open || self.pull.draft {
             return None;
         }
-        let busy = matches!(self.sending, Sending::Busy);
+        let busy = matches!(self.sending, Sending::Busy { .. });
         let ways = MergeMethod::ALL.map(|method| {
             menu::item(method.name())
                 .on_click(cx.listener(move |page, _, window, cx| {
@@ -247,19 +246,22 @@ impl PullPage {
                             .when(busy, |button| button.opacity(0.45).cursor_default())
                             .on_click(cx.listener(move |page, _, _, cx| {
                                 if !busy {
-                                    page.merge_menu = !page.merge_menu;
+                                    page.prompt = match page.prompt {
+                                        Prompt::MergeMenu => Prompt::None,
+                                        _ => Prompt::MergeMenu,
+                                    };
                                     cx.notify();
                                 }
                             })),
                     )
-                    .when(self.merge_menu, |wrap| {
+                    .when(matches!(self.prompt, Prompt::MergeMenu), |wrap| {
                         wrap.child(div().absolute().top_0().right_0().child(menu::popover(
                             "merge-menu",
                             Anchor::TopRight,
                             point(px(0.), px(36.)),
                             230.,
                             cx.listener(|page, _, _, cx| {
-                                page.merge_menu = false;
+                                page.prompt = Prompt::None;
                                 cx.notify();
                             }),
                             ways,

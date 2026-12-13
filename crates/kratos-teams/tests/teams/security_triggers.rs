@@ -43,7 +43,8 @@ fn stored_security_triggers_keep_their_wire_shape_and_match_after_reading() {
         { "kind": "code", "pattern": " spawn " }
     ]);
     fact["started"]["triggers"] = triggers.clone();
-    let kratos_teams::facts::Fact::TaskStarted { started } = serde_json::from_value(fact).unwrap()
+    let kratos_teams::facts::Fact::Task(kratos_teams::facts::TaskFact::TaskStarted { started }) =
+        serde_json::from_value(fact).unwrap()
     else {
         panic!("the initial fact starts the task");
     };

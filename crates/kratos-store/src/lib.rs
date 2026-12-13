@@ -26,7 +26,7 @@ pub use continuations::{ContinuationNotSendable, ContinueCheckbox};
 pub use data_directory::DirectoryError;
 pub use messages::{Enqueued, QueuePlace};
 pub use migrations::SCHEMA_VERSION;
-pub use requests::{Settle, StoredApproval, StoredQuestion};
+pub use requests::{Settle, StoredRequest};
 pub use threads::{ActiveThreadState, ProviderThread, ThreadLifecycle};
 pub use worktrees::{
     Checkout, KratosWorktree, NewPlace, Removal, RemovalEnd, WorktreeClaim, WorktreeReservation,
@@ -59,11 +59,7 @@ impl Store {
                 supported: SCHEMA_VERSION,
             });
         }
-        for (name, value) in [
-            ("journal_mode", "WAL"),
-            ("foreign_keys", "ON"),
-            ("synchronous", "FULL"),
-        ] {
+        for (name, value) in [("journal_mode", "WAL"), ("synchronous", "FULL")] {
             connection
                 .pragma_update(None, name, value)
                 .map_err(at_database)?;

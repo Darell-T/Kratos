@@ -8,7 +8,7 @@ string_id! {
     MessageId
 }
 
-pub const MAX_MESSAGE_ID_CHARS: usize = 128;
+const MAX_MESSAGE_ID_CHARS: usize = 128;
 
 impl<'de> Deserialize<'de> for MessageId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -82,11 +82,6 @@ pub struct Message {
     #[serde(flatten)]
     pub status: MessageStatus,
     pub queued_at: Timestamp,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct PostMessage {
-    pub text: RequiredText,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

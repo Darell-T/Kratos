@@ -25,34 +25,32 @@ use gpui_base::input::TextareaState;
 
 use self::{
     conversation::composer_input,
-    panes::{FRAME_MARGIN, PaneState, panel_origin, panel_size},
-    settings::{AppearanceState, map_window_appearance},
+    panes::{DragState, FRAME_MARGIN, PaneState, panel_origin, panel_size},
+    settings::{AppearanceState, Persistence, map_window_appearance},
 };
 use crate::{
-    access::{Access, AccessPicker, Pick},
+    access::{AccessPicker, Pick},
     appearance::ThemeSettings,
     code::CodeStyle,
     composer::{self, reply_composer},
-    effort::Effort,
     engine::Engine,
     environment::{Environment, EnvironmentEvent},
     home::home,
-    keys,
+    keys::{self, AppCommand, HistoryStep, PaneCommand, TabCommand},
     markdown::{InlineCode, Scope},
     motion,
     palette::{self as command_palette, Palette},
     picker::{ChipPlace, ModelPicker, PickerEvent},
-    provider::Model,
     pull_page::PullPage,
     pulls_page::{OpenPull, PullsPage},
     ring::ContextMeter,
     saved::{Look, Saved, WindowPlace},
     settings_page::{Settings, settings_page},
     sidebar::{self, EngineLink},
-    team::{self as team_dialog, Team, TeamDialog},
+    team::{self as team_dialog, Team, TeamDialog, TeamTarget},
     theme, themes,
     thread::thread,
-    threads::{Place, Tab, Thread, ThreadId},
+    threads::{Place, Tab, Thread, ThreadDefaults, ThreadId, WorkspaceTarget},
     title_bar::{self, title_bar},
     tree::FileTree,
     ui::{self, WindowAction},
@@ -90,6 +88,58 @@ impl EngineState {
     }
 }
 
+pub(super) enum Overlay {
+    None,
+    Palette(Palette),
+    Team(Box<TeamDialog>),
+    ThreadMenu(ThreadId),
+    Renaming(ThreadId, Entity<TextareaState>),
+}
+
+pub(super) enum CopyFeedback {
+    None,
+    Copied { key: SharedString, _clear: Task<()> },
+}
+
+impl CopyFeedback {
+    fn key(&self) -> Option<&SharedString> {
+        match self {
+            Self::None => None,
+            Self::Copied { key, .. } => Some(key),
+        }
+    }
+}
+
+pub(super) enum Playback {
+    Idle,
+    Running { _task: Task<()> },
+}
+
+pub(super) enum ProjectFiles {
+    Unloaded,
+    Loading(PathBuf),
+    Loaded {
+        root: PathBuf,
+        files: Vec<SharedString>,
+    },
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum TeamSelection {
+    #[default]
+    None,
+    Open(usize),
+}
+
+impl TeamSelection {
+    pub(super) fn index(self) -> Option<usize> {
+        match self {
+            Self::None => None,
+            Self::Open(index) => Some(index),
+        }
+    }
+}
+
 pub(crate) struct Shell {
     wallpaper: WallpaperState,
     threads: Vec<Thread>,
@@ -101,7 +151,7 @@ pub(crate) struct Shell {
     usage: Entity<UsageStack>,
     updates: Entity<UpdateBanner>,
     transcript: motion::Glide,
-    playback_task: Option<Task<()>>,
+    playback: Playback,
     engine: EngineState,
     following: HashMap<ThreadId, Task<()>>,
     project: PathBuf,
@@ -111,35 +161,25 @@ pub(crate) struct Shell {
     panes: PaneState,
     code_style: CodeStyle,
     sidebar_scroll: motion::Glide,
-    sidebar_open: bool,
-    model: Model,
-    effort: Effort,
-    access: Access,
-    plan: bool,
+    defaults: ThreadDefaults,
     appearance: AppearanceState,
     picker: Entity<ModelPicker>,
     access_picker: Entity<AccessPicker>,
     context_meter: Entity<ContextMeter>,
     environment: Entity<Environment>,
     attachments: Vec<SharedString>,
-    copied: Option<SharedString>,
-    copied_clear_task: Option<Task<()>>,
-    palette: Option<Palette>,
+    copied: CopyFeedback,
     teams: Vec<Team>,
-    team_dialog: Option<TeamDialog>,
-    open_team: Option<usize>,
+    open_team: TeamSelection,
     tab_scroll: ScrollHandle,
-    project_files: Option<Vec<SharedString>>,
-    thread_menu: Option<ThreadId>,
+    project_files: ProjectFiles,
     folded_sections: Vec<sidebar::Section>,
-    renaming: Option<(ThreadId, Entity<TextareaState>)>,
+    overlay: Overlay,
     focus: FocusHandle,
     sidebar_motion: motion::Presence,
-    window_place: Option<WindowPlace>,
+    window_place: WindowPlace,
     looks: BTreeMap<String, Look>,
-    saved: Saved,
-    settings_path: Option<PathBuf>,
-    save_task: Option<Task<()>>,
+    persistence: Option<Persistence>,
     _intercept: Subscription,
     _appearance_watch: Subscription,
 }
@@ -179,18 +219,19 @@ impl Shell {
         });
         cx.subscribe_in(&picker, window, |shell, _, event, window, cx| {
             match *event {
-                PickerEvent::Chose(choice) => shell.apply_model_choice(choice),
+                PickerEvent::Chose(choice) => shell.apply_model_choice(choice, cx),
                 PickerEvent::Closed => shell
                     .active_input()
                     .update(cx, |state, cx| state.focus(window, cx)),
+                PickerEvent::FavoritesChanged => shell.schedule_save(cx),
             }
             cx.notify();
         })
         .detach();
         let on_access_pick = Self::callback(cx, |shell, pick, _, cx| {
             match pick {
-                Pick::Access(access) => shell.set_access(access),
-                Pick::Plan(enabled) => shell.set_plan(enabled),
+                Pick::Access(access) => shell.set_access(access, cx),
+                Pick::Plan(enabled) => shell.set_plan(enabled, cx),
             }
             cx.notify();
         });
@@ -215,7 +256,7 @@ impl Shell {
         });
         let appearance_watch = cx.observe_window_appearance(window, |shell, window, cx| {
             shell.appearance.system_appearance = map_window_appearance(window.appearance());
-            shell.apply_theme(cx);
+            shell.apply_theme(window, cx);
         });
         let pulls = cx.new(|cx| PullsPage::new(project.clone(), window, cx));
         cx.subscribe_in(&pulls, window, |shell, _, open: &OpenPull, window, cx| {
@@ -224,9 +265,9 @@ impl Shell {
         .detach();
         let mut threads = crate::sample_data::threads();
         if !project.as_os_str().is_empty() {
+            let workspace = WorkspaceTarget::from_folder(project.clone());
             for thread in &mut threads {
-                thread.project = ui::file_name(&project);
-                thread.folder = project.clone();
+                thread.workspace = workspace.clone();
             }
         }
         let mut shell = Self {
@@ -240,7 +281,7 @@ impl Shell {
             usage: cx.new(|_| UsageStack::default()),
             updates: cx.new(UpdateBanner::new),
             transcript: motion::Glide::new(),
-            playback_task: None,
+            playback: Playback::Idle,
             engine: EngineState::Checking,
             following: HashMap::new(),
             tree: FileTree::new(project.clone()),
@@ -250,45 +291,38 @@ impl Shell {
             panes,
             code_style,
             sidebar_scroll: motion::Glide::new(),
-            sidebar_open: saved.layout.sidebar_open,
-            model: saved.model,
-            effort: saved.effort,
-            access: saved.access,
-            plan: saved.plan,
+            defaults: saved.defaults,
             appearance,
             picker,
             access_picker,
             context_meter: cx.new(|_| ContextMeter::new()),
             environment,
             attachments: Vec::new(),
-            copied: None,
-            copied_clear_task: None,
-            palette: None,
+            copied: CopyFeedback::None,
             teams: crate::sample_data::teams(),
-            team_dialog: None,
-            open_team: None,
+            open_team: TeamSelection::None,
             tab_scroll: ScrollHandle::new(),
-            project_files: None,
-            thread_menu: None,
+            project_files: ProjectFiles::Unloaded,
             folded_sections: Vec::new(),
-            renaming: None,
+            overlay: Overlay::None,
             focus: cx.focus_handle(),
             sidebar_motion: motion::Presence::new(saved.layout.sidebar_open),
-            window_place: Some(WindowPlace::of(window.window_bounds())),
-            looks: saved.looks.clone(),
-            saved,
-            settings_path,
-            save_task: None,
+            window_place: WindowPlace::of(window.window_bounds()),
+            looks: saved.looks,
+            persistence: settings_path.map(Persistence::new),
             _intercept: intercept,
             _appearance_watch: appearance_watch,
         };
-        shell.apply_theme(cx);
+        shell.apply_theme(window, cx);
         shell.find_engine(cx);
-        Self::read_desktop_shade(cx);
+        Self::read_desktop_shade(window, cx);
         shell.start_playback(cx);
         cx.observe_window_bounds(window, |shell, window, cx| {
-            shell.window_place = Some(WindowPlace::of(window.window_bounds()));
-            shell.schedule_save(cx);
+            let place = WindowPlace::of(window.window_bounds());
+            if place != shell.window_place {
+                shell.window_place = place;
+                shell.schedule_save(cx);
+            }
         })
         .detach();
         let weak_close = cx.weak_entity();
@@ -297,6 +331,17 @@ impl Shell {
             true
         });
         shell
+    }
+
+    pub(super) fn sidebar_open(&self) -> bool {
+        self.sidebar_motion.is_visible()
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        let open = !self.sidebar_open();
+        self.sidebar_motion.set_visible(open);
+        self.schedule_save(cx);
+        cx.notify();
     }
 
     fn place(&self) -> Place {
@@ -373,7 +418,7 @@ impl Shell {
         })
     }
 
-    fn apply_theme(&mut self, cx: &mut Context<Self>) {
+    fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let appearance = self
             .appearance
             .theme_choice
@@ -383,6 +428,7 @@ impl Shell {
             themes::find(&self.appearance.themes, name, appearance).palette,
             self.appearance.theme_choice.glass,
         );
+        window.set_background_appearance(theme::backdrop());
         self.code_style = zed::code_style(appearance);
         cx.set_focus_ring(theme::focus_ring());
         self.panes
@@ -395,35 +441,36 @@ impl Shell {
     }
 
     fn sync_pickers(&mut self, cx: &mut Context<Self>) {
-        let (model, effort, access, plan) = match self.current() {
-            Some(thread) => (thread.model, thread.effort, thread.access, thread.plan),
-            None => (self.model, self.effort, self.access, self.plan),
-        };
+        let defaults = self
+            .current()
+            .map_or(self.defaults, |thread| thread.defaults);
         let in_thread = self.current().is_some();
-        let context = self.current().and_then(|thread| thread.context);
+        let context = self.current().and_then(|thread| thread.context.fraction());
         self.context_meter
             .update(cx, |meter, _| meter.used = context);
         let colors = self.appearance.effort_colors;
+        let place = if in_thread {
+            ChipPlace::Thread
+        } else {
+            ChipPlace::NewThread
+        };
         self.picker.update(cx, |picker, _| {
-            picker.current = (model, effort);
+            picker.current = (defaults.model, defaults.effort());
             picker.colors = colors;
-            picker.place = if in_thread {
-                ChipPlace::Thread
-            } else {
-                ChipPlace::NewThread
-            };
+            picker.place = place;
         });
         self.access_picker.update(cx, |picker, _| {
-            picker.current = access;
-            picker.plan = plan;
-            picker.compact = in_thread;
+            picker.current = defaults.access;
+            picker.plan = defaults.plan;
+            picker.place = place;
         });
     }
 
     fn wallpaper_layer(&mut self, window: &mut Window) -> Option<WallpaperLayer> {
-        let panel = panel_size(window, self.sidebar_open);
+        let open = self.sidebar_open();
+        let panel = panel_size(window, open);
         self.wallpaper
-            .prepare_layer(window, panel, panel_origin(self.sidebar_open))
+            .prepare_layer(window, panel, panel_origin(open))
     }
 
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -440,15 +487,15 @@ impl Shell {
                 let on_change = Self::callback(cx, Self::handle_settings_change);
                 settings_page(
                     &Settings {
-                        model: self.model,
-                        effort: self.effort,
+                        model: self.defaults.model,
+                        effort: self.defaults.effort(),
                         colors: self.appearance.effort_colors,
                         color_slot: self.appearance.color_slot,
                         color_hex: self.appearance.color_hex.clone(),
                         agent_colors: self.appearance.agent_colors,
                         agent_hex: self.appearance.agent_hex.clone(),
-                        access: self.access,
-                        plan: self.plan,
+                        access: self.defaults.access,
+                        plan: self.defaults.plan,
                         wallpaper: self.wallpaper.path().map(ui::file_name),
                         wallpaper_settings: self.wallpaper.settings,
                         shells: terminal.shell_names(),
@@ -490,8 +537,11 @@ impl Shell {
                 let scope = Scope {
                     style: &self.code_style,
                     act: &on_action,
-                    copied: self.copied.as_ref(),
-                    agent_color: self.appearance.agent_colors.rgb(current.model.maker),
+                    copied: self.copied.key(),
+                    agent_color: self
+                        .appearance
+                        .agent_colors
+                        .rgb(current.defaults.model.maker),
                     code: InlineCode::Tinted,
                     text_size: crate::markdown::TEXT_SIZE,
                 };
@@ -512,19 +562,60 @@ impl Shell {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" && self.team_dialog.is_some() {
-            self.close_team(window, cx);
+        if event.keystroke.key != "escape" || !self.panes.dock.is_sheet_open() {
             return;
         }
-        if event.keystroke.key != "escape" || !self.panes.sheet_open {
-            return;
-        }
-        if self.panes.sheet_full {
-            self.panes.sheet_full = false;
+        if self.panes.dock.is_full_sheet() {
+            self.panes.dock.unfull_sheet();
         } else {
-            self.panes.sheet_open = false;
+            self.panes.dock.close_sheet();
+        }
+        let _ = window;
+        cx.notify();
+    }
+
+    pub(super) fn run_command(
+        &mut self,
+        command: AppCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            AppCommand::NewThread => self.navigate_to(Place::Home, window, cx),
+            AppCommand::NewTeam => self.open_team(TeamTarget::New, window, cx),
+            AppCommand::OpenPalette => self.open_palette(window, cx),
+            AppCommand::Settings => self.navigate_to(Place::Settings, window, cx),
+            AppCommand::Fullscreen => window.toggle_fullscreen(),
+            AppCommand::Tab(tab) => self.run_tab_command(tab, window, cx),
+            AppCommand::History(step) => self.run_history_step(step, window, cx),
+            AppCommand::Pane(pane) => self.run_pane_command(pane, window, cx),
         }
         cx.notify();
+    }
+
+    fn run_tab_command(&mut self, tab: TabCommand, window: &mut Window, cx: &mut Context<Self>) {
+        match tab {
+            TabCommand::New => self.new_tab(window, cx),
+            TabCommand::Close => self.close_tab(self.active, window, cx),
+        }
+    }
+
+    fn run_history_step(&mut self, step: HistoryStep, window: &mut Window, cx: &mut Context<Self>) {
+        match step {
+            HistoryStep::Back => self.tabs[self.active].back(),
+            HistoryStep::Forward => self.tabs[self.active].forward(),
+        }
+        self.sync_after_navigation(window, cx);
+    }
+
+    fn run_pane_command(&mut self, pane: PaneCommand, window: &mut Window, cx: &mut Context<Self>) {
+        match pane {
+            PaneCommand::Sidebar => self.toggle_sidebar(cx),
+            PaneCommand::Terminal => self.toggle_terminal(window, cx),
+            PaneCommand::Details => self.toggle_card(),
+            PaneCommand::Code => self.panes.dock.open_sheet(),
+            PaneCommand::Changes => self.show_changes(),
+        }
     }
 }
 
@@ -536,21 +627,14 @@ impl Focusable for Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let window_backdrop = theme::backdrop();
-        if self.appearance.backdrop != Some(window_backdrop) {
-            window.set_background_appearance(window_backdrop);
-            self.appearance.backdrop = Some(window_backdrop);
-        }
         self.sync_pickers(cx);
         self.sync_pulls_in_tabs(cx);
-        self.schedule_save(cx);
         self.watch_git(cx);
         let wallpaper_layer = if self.place() == Place::Home {
             self.wallpaper_layer(window)
         } else {
             None
         };
-        self.sidebar_motion.set_visible(self.sidebar_open);
         let sidebar_progress = self.sidebar_motion.progress(window);
         let content = div()
             .relative()
@@ -567,26 +651,32 @@ impl Render for Shell {
             )
             .into_any_element();
         let content = self.wrap_with_panes(content, window, cx);
-        let palette_overlay = self.palette.as_ref().map(|palette| {
-            command_palette::render(
-                palette,
-                &self.filtered_commands(cx),
-                Self::callback(cx, Self::execute_command),
-                Self::action(cx, Self::close_palette),
-            )
-        });
-        let team_overlay = self.team_dialog.as_ref().map(|dialog| {
-            team_dialog::render(
-                dialog,
-                team_dialog::Place {
-                    project: ui::file_name(&self.project),
-                    machine: "This machine",
-                    named: self.team_named(cx),
-                },
-                Self::callback(cx, Self::handle_team_action),
-            )
-        });
-        div()
+        let overlay = match &self.overlay {
+            Overlay::Palette(palette) => Some(
+                command_palette::render(
+                    palette,
+                    &self.filtered_commands(cx),
+                    Self::callback(cx, Self::execute_command),
+                    Self::action(cx, Self::close_palette),
+                )
+                .into_any_element(),
+            ),
+            Overlay::Team(dialog) => Some(
+                team_dialog::render(
+                    dialog,
+                    team_dialog::Place {
+                        project: ui::file_name(&self.project),
+                        machine: "This machine",
+                        named: self.team_named(cx),
+                    },
+                    Self::callback(cx, Self::handle_team_action),
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            Overlay::None | Overlay::ThreadMenu(_) | Overlay::Renaming(..) => None,
+        };
+        let root = div()
             .id("shell")
             .key_context("Kratos")
             .track_focus(&self.focus)
@@ -598,58 +688,27 @@ impl Render for Shell {
             .text_color(theme::text())
             .font_family(theme::UI_FONT)
             .text_size(px(14.))
-            .on_action(cx.listener(|shell, _: &keys::NewThread, window, cx| {
-                shell.navigate_to(Place::Home, window, cx);
-            }))
             .on_action(|_: &keys::FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &keys::FocusPrevious, window, cx| window.focus_prev(cx))
-            .on_action(|_: &keys::ToggleFullscreen, window, _| window.toggle_fullscreen())
-            .on_action(cx.listener(|shell, _: &keys::NewTab, window, cx| shell.new_tab(window, cx)))
-            .on_action(cx.listener(|shell, _: &keys::CloseTab, window, cx| {
-                shell.close_tab(shell.active, window, cx);
-            }))
-            .on_action(cx.listener(|shell, _: &keys::OpenPalette, window, cx| {
-                shell.open_palette(window, cx)
-            }))
-            .on_action(cx.listener(|shell, _: &keys::ToggleSidebar, _, cx| {
-                shell.sidebar_open = !shell.sidebar_open;
-                cx.notify();
-            }))
-            .on_action(cx.listener(|shell, _: &keys::ToggleTerminal, window, cx| {
-                shell.toggle_terminal(window, cx);
-            }))
-            .on_action(cx.listener(|shell, _: &keys::ViewChanges, _, cx| {
-                shell.show_changes();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|shell, _: &keys::ToggleDetails, _, cx| {
-                shell.toggle_card();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|shell, _: &keys::GoBack, window, cx| {
-                shell.tabs[shell.active].back();
-                shell.sync_after_navigation(window, cx);
-            }))
-            .on_action(cx.listener(|shell, _: &keys::GoForward, window, cx| {
-                shell.tabs[shell.active].forward();
-                shell.sync_after_navigation(window, cx);
-            }))
-            .on_action(cx.listener(|shell, _: &keys::OpenSettings, window, cx| {
-                shell.navigate_to(Place::Settings, window, cx);
-            }))
             .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
                 shell.on_key(event, window, cx)
             }))
             .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, cx| {
-                if shell.panes.resize_drag.is_some() {
+                if !matches!(shell.panes.drag, DragState::Idle) {
                     shell.resize_pane(event.position, window);
                     cx.notify();
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|shell, _: &MouseUpEvent, _, _| shell.panes.resize_drag = None),
-            )
+                cx.listener(|shell, _: &MouseUpEvent, _, cx| {
+                    if !matches!(shell.panes.drag, DragState::Idle) {
+                        shell.panes.drag = DragState::Idle;
+                        shell.schedule_save(cx);
+                    }
+                }),
+            );
+        bind_commands(root, cx)
             .child(title_bar(self.title_bar_props(window, cx)))
             .child(
                 div()
@@ -688,9 +747,37 @@ impl Render for Shell {
                         .child(self.updates.clone()),
                 )
             })
-            .children(palette_overlay)
-            .children(team_overlay)
+            .children(overlay)
     }
+}
+
+fn bind_commands(
+    mut el: gpui::Stateful<gpui::Div>,
+    cx: &Context<Shell>,
+) -> gpui::Stateful<gpui::Div> {
+    macro_rules! on_cmd {
+        ($action:ty, $cmd:expr) => {
+            el = el.on_action(cx.listener(|shell, _: &$action, window, cx| {
+                shell.run_command($cmd, window, cx);
+            }));
+        };
+    }
+    on_cmd!(keys::NewThread, AppCommand::NewThread);
+    on_cmd!(keys::NewTab, AppCommand::Tab(TabCommand::New));
+    on_cmd!(keys::CloseTab, AppCommand::Tab(TabCommand::Close));
+    on_cmd!(keys::OpenPalette, AppCommand::OpenPalette);
+    on_cmd!(keys::ToggleSidebar, AppCommand::Pane(PaneCommand::Sidebar));
+    on_cmd!(
+        keys::ToggleTerminal,
+        AppCommand::Pane(PaneCommand::Terminal)
+    );
+    on_cmd!(keys::ToggleDetails, AppCommand::Pane(PaneCommand::Details));
+    on_cmd!(keys::ViewChanges, AppCommand::Pane(PaneCommand::Changes));
+    on_cmd!(keys::GoBack, AppCommand::History(HistoryStep::Back));
+    on_cmd!(keys::GoForward, AppCommand::History(HistoryStep::Forward));
+    on_cmd!(keys::OpenSettings, AppCommand::Settings);
+    on_cmd!(keys::ToggleFullscreen, AppCommand::Fullscreen);
+    el
 }
 
 fn main_panel(
@@ -739,10 +826,7 @@ mod tests {
         let project = dir.path().to_path_buf();
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(
-                Chosen {
-                    path: None,
-                    image: None,
-                },
+                Chosen::None,
                 project.clone(),
                 (Saved::default(), None),
                 window,
@@ -778,10 +862,10 @@ mod tests {
         crate::saved::store(&settings_path, &initial).unwrap();
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(
-                Chosen {
-                    path: initial.wallpaper.clone(),
-                    image: None,
-                },
+                initial
+                    .wallpaper
+                    .clone()
+                    .map_or(Chosen::None, Chosen::Missing),
                 PathBuf::new(),
                 (initial.clone(), Some(settings_path.clone())),
                 window,
@@ -807,10 +891,7 @@ mod tests {
         crate::saved::store(&settings_path, &initial).unwrap();
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(
-                Chosen {
-                    path: None,
-                    image: None,
-                },
+                Chosen::None,
                 PathBuf::new(),
                 (initial.clone(), Some(settings_path.clone())),
                 window,
@@ -818,11 +899,11 @@ mod tests {
             )
         });
         shell.update_in(cx, |shell, _, cx| {
-            shell.plan = !initial.plan;
+            shell.defaults.plan = !initial.defaults.plan;
             shell.schedule_save(cx);
             shell.save_now(cx);
         });
         let loaded = crate::saved::load(&settings_path);
-        assert_eq!(loaded.plan, !initial.plan);
+        assert_eq!(loaded.defaults.plan, !initial.defaults.plan);
     }
 }

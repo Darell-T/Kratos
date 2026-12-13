@@ -11,11 +11,10 @@ use gpui::{
 use image::{Frame, ImageResult, RgbaImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 
-use crate::{home::wallpaper_focus, slider::SliderRange, theme};
+use crate::{effort::BAYER, home::wallpaper_focus, slider::SliderRange, theme};
 
 const DITHER_CELL_SIZE: u32 = 2;
 const DITHER_LEVELS: u8 = 8;
-const BAYER_4X4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 const BLUR_REFERENCE_HEIGHT: f32 = 650.;
 const FOCUS_POINT: (f32, f32) = (0.5, 0.4);
 
@@ -126,9 +125,32 @@ pub(crate) struct Wallpaper {
     cached: Option<(RenderKey, Arc<RenderImage>)>,
 }
 
-pub(crate) struct Chosen {
-    pub(crate) path: Option<PathBuf>,
-    pub(crate) image: Option<Wallpaper>,
+#[derive(Default)]
+pub(crate) enum Chosen {
+    #[default]
+    None,
+    Missing(PathBuf),
+    Loaded {
+        path: PathBuf,
+        image: Wallpaper,
+    },
+}
+
+impl Chosen {
+    pub(crate) fn path(&self) -> Option<&Path> {
+        match self {
+            Self::None => None,
+            Self::Missing(path) | Self::Loaded { path, .. } => Some(path),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn image(&self) -> Option<&Wallpaper> {
+        match self {
+            Self::Loaded { image, .. } => Some(image),
+            Self::None | Self::Missing(_) => None,
+        }
+    }
 }
 
 pub(crate) struct WallpaperState {
@@ -142,21 +164,15 @@ impl WallpaperState {
     }
 
     pub(crate) fn set_image(&mut self, image: Wallpaper, path: PathBuf) {
-        self.chosen = Chosen {
-            path: Some(path),
-            image: Some(image),
-        };
+        self.chosen = Chosen::Loaded { path, image };
     }
 
     pub(crate) fn clear(&mut self) {
-        self.chosen = Chosen {
-            path: None,
-            image: None,
-        };
+        self.chosen = Chosen::None;
     }
 
     pub(crate) fn path(&self) -> Option<&Path> {
-        self.chosen.path.as_deref()
+        self.chosen.path()
     }
 
     pub(crate) fn dim_fraction(&self) -> f32 {
@@ -169,7 +185,9 @@ impl WallpaperState {
         panel: Size<Pixels>,
         panel_origin: Point<Pixels>,
     ) -> Option<WallpaperLayer> {
-        let image = self.chosen.image.as_mut()?;
+        let Chosen::Loaded { image, .. } = &mut self.chosen else {
+            return None;
+        };
         let focus = wallpaper_focus(panel) + panel_origin;
         let placed = image.placement(window.viewport_size(), focus);
         let scale = window.scale_factor();
@@ -234,22 +252,38 @@ fn bottom_fade_overlay(height_fraction: f32) -> impl IntoElement {
         ))
 }
 
+fn same_file(first: &Path, second: &Path) -> bool {
+    first == second
+        || matches!(
+            (fs::canonicalize(first), fs::canonicalize(second)),
+            (Ok(first), Ok(second)) if first == second
+        )
+}
+
+fn remove_stale(folder: &Path, kept: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry.path();
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if !is_dir && !same_file(&old, kept) {
+            let _ = fs::remove_file(old);
+        }
+    }
+}
+
 pub(crate) fn keep(picked: &Path, folder: &Path) -> io::Result<PathBuf> {
     let name = picked
         .file_name()
         .ok_or_else(|| io::Error::other("the picture has no file name"))?;
     let kept = folder.join(name);
-    if picked == kept {
+    if same_file(picked, &kept) {
         return Ok(kept);
     }
     fs::create_dir_all(folder)?;
     fs::copy(picked, &kept)?;
-    for entry in fs::read_dir(folder)? {
-        let old = entry?.path();
-        if old != kept {
-            fs::remove_file(old)?;
-        }
-    }
+    remove_stale(folder, &kept);
     Ok(kept)
 }
 
@@ -353,7 +387,7 @@ fn apply_dither(source: &RgbaImage) -> RgbaImage {
         image::imageops::resize(source, width.max(1), height.max(1), FilterType::Triangle);
     let step = 255. / f32::from(DITHER_LEVELS - 1);
     for (x, y, pixel) in cells.enumerate_pixels_mut() {
-        let threshold = f32::from(BAYER_4X4[(y % 4) as usize][(x % 4) as usize]) / 16. - 0.5;
+        let threshold = f32::from(BAYER[(y % 4) as usize][(x % 4) as usize]) / 16. - 0.5;
         for channel in &mut pixel.0[..3] {
             let level = (f32::from(*channel) / step + threshold).round();
             *channel = (level.clamp(0., f32::from(DITHER_LEVELS - 1)) * step).round() as u8;
@@ -384,6 +418,35 @@ mod tests {
             .map(|entry| entry.expect("an entry").file_name())
             .collect();
         assert_eq!(left, ["harbor.jpg"]);
+    }
+
+    #[test]
+    fn keeping_an_aliased_path_inside_the_folder_does_not_truncate_it() {
+        let home = tempfile::tempdir().expect("a temp folder");
+        let folder = home.path().join("wallpaper");
+        let source = home.path().join("dunes.png");
+        fs::write(&source, b"pixels").expect("write source");
+        let kept = keep(&source, &folder).expect("keep picture");
+        let alias = folder.join("..").join("wallpaper").join("dunes.png");
+        assert_ne!(alias, kept);
+        assert_eq!(keep(&alias, &folder).expect("re-keep alias"), kept);
+        assert_eq!(fs::read(&kept).expect("bytes preserved"), b"pixels");
+    }
+
+    #[test]
+    fn keeping_a_picture_skips_subdirectories_without_failing() {
+        let home = tempfile::tempdir().expect("a temp folder");
+        let folder = home.path().join("wallpaper");
+        let nested = folder.join("archive");
+        fs::create_dir_all(&nested).expect("create subdir");
+        let old = folder.join("old.png");
+        let next = home.path().join("new.png");
+        fs::write(&old, b"old").expect("write old");
+        fs::write(&next, b"new").expect("write next");
+        let kept = keep(&next, &folder).expect("keep succeeds despite subdir");
+        assert_eq!(fs::read(&kept).expect("new bytes"), b"new");
+        assert!(!old.exists(), "old file removed");
+        assert!(nested.is_dir(), "subdirectory preserved");
     }
     use image::Rgba;
 

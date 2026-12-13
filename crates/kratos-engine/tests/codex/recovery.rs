@@ -1,5 +1,6 @@
 use kratos_protocol::{
-    ApprovalOutcome, MessageStatus, PauseReason, ThreadEventBody, TurnChanges, TurnOutcome,
+    ApprovalOutcome, EditActivity, MessageStatus, PauseReason, ThreadEventBody, TurnChanges,
+    TurnOutcome,
 };
 use serde_json::json;
 
@@ -87,8 +88,7 @@ async fn a_turn_cut_off_by_a_restart_keeps_the_changes_its_log_recorded() {
         changes,
         TurnChanges {
             files: vec!["src/a.rs".into(), "src/b.rs".into()],
-            edited_since_command: true,
-            ran_command: true,
+            activity: EditActivity::EditedAfterCommand,
         }
     );
 }

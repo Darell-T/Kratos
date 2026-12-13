@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use kratos_claude_client::{
     LimitWindow, RateLimitInfo, RateLimitStatus, RateLimitType, UsageRead,
@@ -29,31 +29,8 @@ pub(super) fn percent_of_percent(percent: f64) -> Option<i32> {
 }
 
 pub(super) fn timestamp_of_iso(text: &str) -> Option<Timestamp> {
-    let instant = match Timestamp::try_from(text.to_owned()) {
-        Ok(parsed) => parsed.instant(),
-        Err(_) => instant_with_offset(text)?,
-    };
+    let instant: SystemTime = chrono::DateTime::parse_from_rfc3339(text).ok()?.into();
     Timestamp::at(instant).ok()
-}
-
-fn instant_with_offset(text: &str) -> Option<SystemTime> {
-    let time_starts = text.find('T')?;
-    let split = text.rfind(['+', '-']).filter(|&at| at > time_starts)?;
-    let (clock, offset) = text.split_at(split);
-    let local = Timestamp::try_from(format!("{clock}Z")).ok()?;
-    let (sign, digits) = offset.split_at(1);
-    let (hours, minutes) = digits.split_once(':')?;
-    let seconds = hours
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(3600)?
-        .checked_add(minutes.parse::<u64>().ok()?.checked_mul(60)?)?;
-    let shift = Duration::from_secs(seconds);
-    if sign == "+" {
-        local.instant().checked_sub(shift)
-    } else {
-        local.instant().checked_add(shift)
-    }
 }
 
 fn window_of_read(window: &LimitWindow, minutes: i64) -> Option<UsageWindow> {
@@ -130,18 +107,23 @@ fn bucket(
     }
 }
 
+fn is_blocked(buckets: &[UsageBucket]) -> bool {
+    buckets.iter().any(|bucket| {
+        bucket.reached.is_some()
+            || (bucket.limit_id == UNIFIED
+                && [&bucket.primary, &bucket.secondary]
+                    .into_iter()
+                    .flatten()
+                    .any(|window| window.used_percent >= 100))
+    })
+}
+
 fn read_allowance(read: &UsageRead, buckets: &[UsageBucket]) -> Allowance {
-    let unified = buckets.iter().find(|bucket| bucket.limit_id == UNIFIED);
-    let windows = |bucket: &UsageBucket| [bucket.primary.clone(), bucket.secondary.clone()];
-    let is_spent = unified.is_some_and(|bucket| {
-        windows(bucket)
-            .iter()
-            .flatten()
-            .any(|window| window.used_percent >= 100)
-    });
-    let reason = if is_spent {
+    if is_blocked(buckets) {
         return Allowance::Blocked;
-    } else if !read.rate_limits_available {
+    }
+    let unified = buckets.iter().find(|bucket| bucket.limit_id == UNIFIED);
+    let reason = if !read.rate_limits_available {
         "Claude's plan limits do not apply to this session"
     } else if read.rate_limits.is_none() {
         "Claude did not report the plan's limits"
@@ -156,43 +138,33 @@ fn read_allowance(read: &UsageRead, buckets: &[UsageBucket]) -> Allowance {
     }
 }
 
-fn keep_rejections(buckets: &mut Vec<UsageBucket>, previous: &AccountUsage, now: SystemTime) {
-    let is_kept = |window: &&UsageWindow| {
+fn kept_window(window: Option<&UsageWindow>, now: SystemTime) -> Option<&UsageWindow> {
+    window.filter(|window| {
         window.used_percent >= 100
             && window
                 .resets_at
                 .as_ref()
                 .is_some_and(|reset| reset.instant() > now)
-    };
-    for earlier in previous
-        .buckets
-        .iter()
-        .filter(|bucket| bucket.reached.is_some())
-    {
-        let position = match buckets
-            .iter()
-            .position(|bucket| bucket.limit_id == earlier.limit_id)
-        {
-            Some(position) => position,
-            None => {
-                buckets.push(bucket(&earlier.limit_id, None, None));
-                buckets.len() - 1
-            }
-        };
-        let current = &mut buckets[position];
-        let primary = earlier.primary.iter().find(is_kept);
-        let secondary = earlier.secondary.iter().find(is_kept);
-        if primary.is_some() || secondary.is_some() {
+    })
+}
+
+fn keep_rejections(buckets: &mut Vec<UsageBucket>, previous: &AccountUsage, now: SystemTime) {
+    for earlier in previous.buckets.iter().filter(|b| b.reached.is_some()) {
+        let primary = kept_window(earlier.primary.as_ref(), now).cloned();
+        let secondary = kept_window(earlier.secondary.as_ref(), now).cloned();
+        if primary.is_none() && secondary.is_none() {
+            continue;
+        }
+        if let Some(current) = buckets.iter_mut().find(|b| b.limit_id == earlier.limit_id) {
             current.reached = earlier.reached.clone();
-        }
-        if let Some(window) = primary {
-            current.primary = Some(window.clone());
-        }
-        if let Some(window) = secondary {
-            current.secondary = Some(window.clone());
+            current.primary = primary.or(current.primary.take());
+            current.secondary = secondary.or(current.secondary.take());
+        } else {
+            let mut kept = bucket(&earlier.limit_id, primary, secondary);
+            kept.reached = earlier.reached.clone();
+            buckets.push(kept);
         }
     }
-    buckets.retain(|bucket| bucket.primary.is_some() || bucket.secondary.is_some());
 }
 
 pub(super) fn account_from_event(
@@ -242,16 +214,17 @@ fn overlay(unified: Option<UsageWindow>, reported: Option<UsageWindow>) -> Optio
     }
 }
 
+fn unified_window(window: Option<&EventWindow>, minutes: i64) -> Option<UsageWindow> {
+    let window = window?;
+    Some(UsageWindow {
+        used_percent: percent_of_fraction(window.utilization?)?,
+        window_minutes: Some(minutes),
+        resets_at: window.resets_at.and_then(timestamp_of_unix),
+    })
+}
+
 fn event_buckets(info: &RateLimitInfo) -> Vec<UsageBucket> {
     let windows = info.unified_windows.as_ref();
-    let unified_window = |window: Option<&EventWindow>, minutes| {
-        let window = window?;
-        Some(UsageWindow {
-            used_percent: percent_of_fraction(window.utilization?)?,
-            window_minutes: Some(minutes),
-            resets_at: window.resets_at.and_then(timestamp_of_unix),
-        })
-    };
     let mut five = unified_window(
         windows.and_then(|w| w.five_hour.as_ref()),
         FIVE_HOUR_MINUTES,
@@ -261,7 +234,6 @@ fn event_buckets(info: &RateLimitInfo) -> Vec<UsageBucket> {
         SEVEN_DAY_MINUTES,
     );
     let kind = info.rate_limit_type.as_ref();
-    let is_rejected = info.status == RateLimitStatus::Rejected;
     match kind {
         Some(RateLimitType::FiveHour) => {
             five = overlay(five, reported_window(info, Some(FIVE_HOUR_MINUTES)));
@@ -274,13 +246,13 @@ fn event_buckets(info: &RateLimitInfo) -> Vec<UsageBucket> {
     let mut buckets = Vec::new();
     if five.is_some() || seven.is_some() {
         let mut unified = bucket(UNIFIED, five, seven);
-        if is_rejected
-            && matches!(
-                kind,
-                Some(RateLimitType::FiveHour | RateLimitType::SevenDay)
-            )
-        {
-            unified.reached = kind.map(|kind| kind.as_str().to_owned());
+        if info.status == RateLimitStatus::Rejected {
+            unified.reached = match kind {
+                Some(kind @ (RateLimitType::FiveHour | RateLimitType::SevenDay)) => {
+                    Some(kind.as_str().to_owned())
+                }
+                _ => None,
+            };
         }
         buckets.push(unified);
     }
@@ -580,6 +552,42 @@ mod tests {
             matches!(&account.allowance, Allowance::Unavailable { reason } if reason.contains("throttled")),
             "{:?}",
             account.allowance
+        );
+    }
+
+    #[test]
+    fn a_kept_model_rejection_keeps_allowance_blocked() {
+        let info: RateLimitInfo = serde_json::from_value(serde_json::json!({
+            "status": "rejected",
+            "rateLimitType": "seven_day_opus",
+            "resetsAt": 1_893_474_000_u64,
+        }))
+        .unwrap();
+        let rejected = account_from_event(&info, None, stamp(BEFORE));
+        let account = account_at(
+            &read(Some((10.0, SOON)), Some((15.0, LATER))),
+            Some(&rejected),
+            BEFORE,
+        );
+
+        assert_eq!(account.allowance, Allowance::Blocked);
+        assert!(
+            account
+                .buckets
+                .iter()
+                .any(|bucket| bucket.limit_id == "seven_day_opus"
+                    && bucket.reached.as_deref() == Some("seven_day_opus")),
+            "{:?}",
+            account.buckets
+        );
+    }
+
+    #[test]
+    fn timestamp_of_iso_parses_numeric_offsets() {
+        let with_offset = timestamp_of_iso("2030-01-01T00:00:00-05:00").unwrap();
+        assert_eq!(
+            with_offset.instant(),
+            stamp("2030-01-01T05:00:00Z").instant()
         );
     }
 }

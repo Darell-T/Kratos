@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
@@ -57,25 +58,20 @@ impl ApiRequest {
     ) -> Vec<u8> {
         let mut text = format!("{} {} HTTP/1.1\r\n", self.method, self.path);
         for (name, value) in &self.headers {
-            text.push_str(&format!("{name}: {value}\r\n"));
+            let _ = write!(text, "{name}: {value}\r\n");
         }
-        for (name, value) in default_headers {
+        let content_length = self.body.as_ref().map(|body| body.len().to_string());
+        let standard = [
+            ("Host", Some(authority)),
+            ("Content-Length", content_length.as_deref()),
+            ("Connection", Some("close")),
+        ];
+        for (name, value) in default_headers.iter().chain(&standard) {
             if let Some(value) = value
                 && !self.names_header(name)
             {
-                text.push_str(&format!("{name}: {value}\r\n"));
+                let _ = write!(text, "{name}: {value}\r\n");
             }
-        }
-        if !self.names_header("Host") {
-            text.push_str(&format!("Host: {authority}\r\n"));
-        }
-        if let Some(body) = &self.body
-            && !self.names_header("Content-Length")
-        {
-            text.push_str(&format!("Content-Length: {}\r\n", body.len()));
-        }
-        if !self.names_header("Connection") {
-            text.push_str("Connection: close\r\n");
         }
         text.push_str("\r\n");
         let mut bytes = text.into_bytes();

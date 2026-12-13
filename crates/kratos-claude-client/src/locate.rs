@@ -1,26 +1,14 @@
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+use kratos_process::is_runnable;
 
 pub fn locate_claude(
     claude_exe: Option<&OsStr>,
     path: Option<&OsStr>,
 ) -> Result<PathBuf, LocateError> {
     if let Some(value) = claude_exe.filter(|value| !value.is_empty()) {
-        let path = PathBuf::from(value);
-        if cfg!(windows)
-            && path.extension().is_some_and(|extension| {
-                ["cmd", "bat", "ps1"]
-                    .iter()
-                    .any(|script| extension.eq_ignore_ascii_case(script))
-            })
-        {
-            return Err(LocateError::Launcher(path));
-        }
-        return if runnable(&path) {
-            Ok(path)
-        } else {
-            Err(LocateError::InvalidOverride(path))
-        };
+        return locate_override(PathBuf::from(value));
     }
     let searched: Vec<PathBuf> = path.into_iter().flat_map(std::env::split_paths).collect();
     for folder in &searched {
@@ -29,7 +17,7 @@ pub fn locate_claude(
         } else {
             "claude"
         });
-        if runnable(&candidate) {
+        if is_runnable(&candidate) {
             return Ok(candidate);
         }
         if cfg!(windows) {
@@ -42,22 +30,19 @@ pub fn locate_claude(
     Err(LocateError::NotOnPath { searched })
 }
 
-fn runnable(path: &Path) -> bool {
-    let Ok(metadata) = path.metadata() else {
-        return false;
-    };
-    if !metadata.is_file() {
-        return false;
+fn locate_override(path: PathBuf) -> Result<PathBuf, LocateError> {
+    let is_script = cfg!(windows)
+        && path.extension().is_some_and(|extension| {
+            ["cmd", "bat", "ps1"]
+                .iter()
+                .any(|script| extension.eq_ignore_ascii_case(script))
+        });
+    if is_script {
+        return Err(LocateError::Launcher(path));
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    is_runnable(&path)
+        .then_some(path.clone())
+        .ok_or(LocateError::InvalidOverride(path))
 }
 
 #[derive(Debug, thiserror::Error)]

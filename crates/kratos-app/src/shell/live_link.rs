@@ -1,16 +1,18 @@
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use gpui::{AppContext as _, AsyncApp, Context, SharedString, WeakEntity};
-use kratos_api_client::{ClientError, Followed};
+use kratos_api_client::{ClientError, EventSocket, Followed};
 use kratos_protocol::{ApprovalDecision, ApprovalId, UsageReport};
 
 use super::{EngineState, Shell};
 use crate::{
     agent::Answer,
-    attached,
     engine::{self, Engine},
     sample_data,
-    threads::{Entry, Thread, ThreadId},
+    threads::{Thread, ThreadId},
     usage,
 };
 
@@ -57,53 +59,27 @@ impl Shell {
     }
 
     fn watch_usage(&mut self, engine: Engine, cx: &mut Context<Self>) {
-        let cache = self.settings_path.as_deref().map(usage::cache_path);
-        let stream_engine = engine.clone();
-        let stream_cache = cache.clone();
+        let cache = self
+            .persistence
+            .as_ref()
+            .map(|persistence| usage::cache_path(&persistence.path));
         cx.spawn(async move |shell, cx| {
-            let Some(mut socket) = cx
-                .background_spawn(async move { stream_engine.open_usage_watch() })
-                .await
-            else {
+            if !fetch_usage_once(&shell, &engine, cache.as_ref(), cx).await {
                 return;
-            };
-            loop {
-                let (next_socket, next) = cx
-                    .background_spawn(async move {
-                        let next = Engine::next_usage(&mut socket);
-                        (socket, next)
-                    })
-                    .await;
-                socket = next_socket;
-                match next {
-                    engine::UsageStep::Report(report) => {
-                        if !apply_usage_report(&shell, report, stream_cache.as_ref(), cx) {
-                            return;
-                        }
-                    }
-                    engine::UsageStep::Quiet => {
-                        if shell.upgrade().is_none() {
-                            return;
-                        }
-                    }
-                    engine::UsageStep::Closed => return,
-                }
             }
-        })
-        .detach();
-        cx.spawn(async move |shell, cx| {
             loop {
-                let engine = engine.clone();
-                let report = cx.background_spawn(async move { engine.usage() }).await;
-                match report {
-                    Ok(report) => {
-                        if !apply_usage_report(&shell, report, cache.as_ref(), cx) {
-                            return;
-                        }
-                    }
-                    Err(error) => eprintln!("kratos: the engine's usage was not read: {error}"),
+                let ws_engine = engine.clone();
+                if let Some(socket) = cx
+                    .background_spawn(async move { ws_engine.open_usage_watch() })
+                    .await
+                    && !drain_usage_socket(&shell, socket, cache.as_ref(), cx).await
+                {
+                    return;
                 }
                 cx.background_executor().timer(USAGE_EVERY).await;
+                if !fetch_usage_once(&shell, &engine, cache.as_ref(), cx).await {
+                    return;
+                }
             }
         })
         .detach();
@@ -116,22 +92,28 @@ impl Shell {
         let samples: Vec<ThreadId> = self
             .threads
             .iter()
-            .filter(|thread| thread.engine.is_none())
+            .filter(|thread| thread.is_sample())
             .map(|thread| thread.id)
             .collect();
-        self.threads.retain(|thread| thread.engine.is_some());
+        self.threads.retain(|thread| !thread.is_sample());
         for tab in &mut self.tabs {
             for &id in &samples {
                 tab.forget(id);
             }
         }
         for saved in saved {
+            if self
+                .threads
+                .iter()
+                .any(|existing| existing.remote() == Some(&saved.details.thread.id))
+            {
+                continue;
+            }
             let id = self.next_id;
             self.next_id += 1;
             let mut thread = engine::saved_thread(id, saved);
             if let Some(look) = thread
-                .engine
-                .as_ref()
+                .remote()
                 .and_then(|remote| self.looks.get(remote.as_str()))
             {
                 thread.pinned = look.pinned;
@@ -139,7 +121,7 @@ impl Shell {
                     thread.title = title.clone().into();
                 }
             }
-            let followed = thread.engine.clone().map(|remote| engine.follow(remote));
+            let followed = thread.remote().cloned().map(|remote| engine.follow(remote));
             self.threads.push(thread);
             if let Some(followed) = followed {
                 self.follow_live(id, followed, cx);
@@ -148,7 +130,7 @@ impl Shell {
         let folders: Vec<_> = self
             .threads
             .iter()
-            .map(|thread| thread.folder.clone())
+            .map(|thread| thread.workspace.folder().to_path_buf())
             .collect();
         self.environment
             .update(cx, |environment, _| environment.remember_projects(folders));
@@ -166,25 +148,13 @@ impl Shell {
         let Some(thread) = self.thread_mut(id) else {
             return;
         };
-        let Some(text) = thread.entries.iter().rev().find_map(|entry| match entry {
-            Entry::You { text, files } => Some(attached::prompt(text, files)),
-            Entry::Agent(_) => None,
-        }) else {
-            return;
-        };
-        let Some(order) = engine::order(thread) else {
+        let (Some(text), Some(order)) = (thread.last_prompt(), engine::order(thread)) else {
             return;
         };
         thread.sent_to_engine();
-        let existing = thread.engine.clone();
+        let existing = thread.remote().cloned();
         let title = thread.title.to_string();
-        let folder = if !thread.folder.as_os_str().is_empty() {
-            thread.folder.clone()
-        } else if !project.as_os_str().is_empty() {
-            project
-        } else {
-            engine.no_project_folder()
-        };
+        let folder = target_folder(thread.workspace.folder(), &project, &engine);
         cx.spawn(async move |shell, cx| {
             let sent = cx
                 .background_spawn({
@@ -216,7 +186,7 @@ impl Shell {
         match sent {
             Ok(Some(started)) => {
                 if let Some(thread) = self.thread_mut(id) {
-                    thread.engine = Some(started.clone());
+                    thread.set_remote(started.clone());
                 }
                 let followed = engine.follow(started);
                 self.follow_live(id, followed, cx);
@@ -271,7 +241,7 @@ impl Shell {
     pub(super) fn stop_live(&self, id: ThreadId, cx: &mut Context<Self>) {
         let (Some(engine), Some(thread)) = (
             self.engine.connected().cloned(),
-            self.thread(id).and_then(|thread| thread.engine.clone()),
+            self.thread(id).and_then(|thread| thread.remote().cloned()),
         ) else {
             return;
         };
@@ -308,6 +278,62 @@ pub(super) enum Runner {
     Missing(SharedString),
 }
 
+async fn fetch_usage_once(
+    shell: &WeakEntity<Shell>,
+    engine: &Engine,
+    cache: Option<&PathBuf>,
+    cx: &mut AsyncApp,
+) -> bool {
+    let engine = engine.clone();
+    match cx.background_spawn(async move { engine.usage() }).await {
+        Ok(report) => apply_usage_report(shell, report, cache, cx),
+        Err(error) => {
+            eprintln!("kratos: the engine's usage was not read: {error}");
+            shell.upgrade().is_some()
+        }
+    }
+}
+
+async fn drain_usage_socket(
+    shell: &WeakEntity<Shell>,
+    mut socket: EventSocket,
+    cache: Option<&PathBuf>,
+    cx: &mut AsyncApp,
+) -> bool {
+    loop {
+        let (next_socket, next) = cx
+            .background_spawn(async move {
+                let next = Engine::next_usage(&mut socket);
+                (socket, next)
+            })
+            .await;
+        socket = next_socket;
+        match next {
+            engine::UsageStep::Report(report) => {
+                if !apply_usage_report(shell, report, cache, cx) {
+                    return false;
+                }
+            }
+            engine::UsageStep::Quiet => {
+                if shell.upgrade().is_none() {
+                    return false;
+                }
+            }
+            engine::UsageStep::Closed => return true,
+        }
+    }
+}
+
+fn target_folder(thread_folder: &Path, project: &Path, engine: &Engine) -> PathBuf {
+    if !thread_folder.as_os_str().is_empty() {
+        return thread_folder.to_path_buf();
+    }
+    if !project.as_os_str().is_empty() {
+        return project.to_path_buf();
+    }
+    engine.no_project_folder()
+}
+
 fn apply_usage_report(
     shell: &WeakEntity<Shell>,
     report: UsageReport,
@@ -323,11 +349,12 @@ fn apply_usage_report(
     }
     shell
         .update(cx, |_, cx| {
-            let keep_cached = found.is_empty()
-                && cx
-                    .try_global::<usage::Subscriptions>()
-                    .is_some_and(|existing| !existing.0.is_empty());
-            if !keep_cached {
+            let unchanged = cx
+                .try_global::<usage::Subscriptions>()
+                .is_some_and(|existing| {
+                    existing.0 == found || (found.is_empty() && !existing.0.is_empty())
+                });
+            if !unchanged {
                 cx.set_global(usage::Subscriptions(found));
                 cx.refresh_windows();
             }
@@ -340,7 +367,7 @@ pub(super) fn runner(engine: &EngineState, thread: &Thread) -> Runner {
         return Runner::Samples;
     }
     if engine::order(thread).is_none() {
-        let provider = thread.model.subscription.name();
+        let provider = thread.defaults.model.subscription.name();
         return Runner::Missing(
             format!("Kratos cannot run {provider} threads yet. Pick a Claude or OpenAI model.")
                 .into(),

@@ -27,9 +27,17 @@ pub(super) async fn prepare(
     let readiness = codex
         .request::<methods::WindowsSandboxReadiness>(&())
         .await?;
-    if readiness.status == types::WindowsSandboxReadiness::Ready {
-        return Ok(());
+    if readiness.status != types::WindowsSandboxReadiness::Ready {
+        run_setup(codex, incoming, cwd).await?;
     }
+    Ok(())
+}
+
+async fn run_setup(
+    codex: &Codex,
+    incoming: &mut tokio::sync::mpsc::Receiver<Incoming>,
+    cwd: PathBuf,
+) -> Result<(), SandboxError> {
     let params = types::WindowsSandboxSetupStartParams {
         mode: MODE,
         cwd: Some(types::AbsolutePathBuf(cwd.to_string_lossy().into_owned())),

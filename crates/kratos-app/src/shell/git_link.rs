@@ -30,12 +30,12 @@ impl Shell {
     }
 
     pub(super) fn show_changes(&mut self) {
-        self.panes.sheet_open = true;
+        self.panes.dock.open_sheet();
         self.panes.side = Side::Changes;
     }
 
     pub(super) fn watch_git(&mut self, cx: &mut Context<Self>) {
-        let active = self.panes.sheet_open && self.panes.side == Side::Changes;
+        let active = self.panes.dock.is_sheet_open() && self.panes.side == Side::Changes;
         self.panes.git.update(cx, |git, cx| git.watch(active, cx));
     }
 }

@@ -1,17 +1,19 @@
-use kratos_teams::decisions::{Decision, DecisionKind, allowed_decisions};
-use kratos_teams::facts::Fact;
+use kratos_teams::decisions::{
+    Decision, DecisionKind, HoldDecision, PlanDecision, TaskDecision, allowed_decisions,
+};
+use kratos_teams::facts::{Fact, RolesFact, TaskFact};
 use kratos_teams::fold::Rejection;
 use kratos_teams::members::{Bindings, Role};
 use kratos_teams::next_step::Step;
-use kratos_teams::view::{ApprovedBy, FindingStatus, Trouble, Waiting, Work};
+use kratos_teams::view::{Activity, ApprovedBy, FindingStatus, Phase, Trouble, Waiting, Work};
 
 use crate::replay::*;
 use crate::support::*;
 
 fn swap() -> Decision {
-    Decision::ReassignRoles {
+    Decision::Task(TaskDecision::ReassignRoles {
         to: swapped_members(),
-    }
+    })
 }
 
 fn until_next_is(task: &mut ScriptedTask, wanted: fn(&Step) -> bool) {
@@ -118,14 +120,16 @@ fn a_change_requested_while_a_question_waits_applies_after_the_asking_step_finis
         ..Script::default()
     });
     task.run();
-    task.decide_while_working(Decision::ApprovePlan { conditions: None });
+    task.decide_while_working(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     until_next_is(
         &mut task,
         |step| matches!(step, Step::Run { run } if run.role == Role::Planner && run.plan_mode && matches!(run.work, kratos_teams::view::Work::Answer { .. })),
     );
-    task.decide_while_working(Decision::ReassignRoles {
+    task.decide_while_working(Decision::Task(TaskDecision::ReassignRoles {
         to: swap_implementer_and_reviewer(&task.view().bindings),
-    });
+    }));
 
     task.run();
 
@@ -155,10 +159,12 @@ fn a_change_pending_when_a_question_is_asked_waits_until_the_asking_step_finishe
         ..Script::default()
     });
     task.run();
-    task.decide_while_working(Decision::ApprovePlan { conditions: None });
-    task.decide_while_working(Decision::ReassignRoles {
+    task.decide_while_working(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
+    task.decide_while_working(Decision::Task(TaskDecision::ReassignRoles {
         to: swap_implementer_and_reviewer(&task.view().bindings),
-    });
+    }));
 
     task.run();
 
@@ -198,9 +204,9 @@ fn a_change_that_adds_a_member_removes_one_or_changes_nothing_is_refused() {
     let same = two_members();
 
     let refuse = |to: Bindings| {
-        view.accepts(&Fact::UserDecided {
-            decision: Decision::ReassignRoles { to },
-        })
+        view.accepts(&Fact::Task(TaskFact::UserDecided {
+            decision: Decision::Task(TaskDecision::ReassignRoles { to }),
+        }))
     };
 
     assert!(matches!(
@@ -229,9 +235,9 @@ fn a_three_member_team_can_rearrange_every_role() {
     .expect("distinct");
 
     assert_eq!(
-        task.view().accepts(&Fact::UserDecided {
-            decision: Decision::ReassignRoles { to: rotated }
-        }),
+        task.view().accepts(&Fact::Task(TaskFact::UserDecided {
+            decision: Decision::Task(TaskDecision::ReassignRoles { to: rotated })
+        })),
         Ok(())
     );
 }
@@ -243,11 +249,14 @@ fn asking_for_the_current_roles_while_a_change_is_pending_takes_the_request_back
     task.decide_while_working(swap());
     assert!(task.view().pending_roles.is_some());
 
-    task.decide_while_working(Decision::ReassignRoles { to: two_members() });
+    task.decide_while_working(Decision::Task(TaskDecision::ReassignRoles {
+        to: two_members(),
+    }));
 
     assert_eq!(task.view().pending_roles, None);
     assert!(matches!(
-        task.view().accepts(&Fact::RolesReassigned),
+        task.view()
+            .accepts(&Fact::Roles(RolesFact::RolesReassigned)),
         Err(Rejection::Misfit { .. })
     ));
     task.run();
@@ -267,22 +276,22 @@ fn withdrawal_is_rejected_once_the_role_change_checkpoint_has_started() {
     task.decide_while_working(swap());
     until_next_is(&mut task, |step| matches!(step, Step::ApplyRoles { .. }));
     let checkpoint = task.next();
-    let withdrawal = Decision::ReassignRoles { to: two_members() };
+    let withdrawal = Decision::Task(TaskDecision::ReassignRoles { to: two_members() });
 
     assert!(!allowed_decisions(&task.view()).contains(&DecisionKind::ReassignRoles));
     assert!(matches!(
-        task.view().accepts(&Fact::UserDecided {
+        task.view().accepts(&Fact::Task(TaskFact::UserDecided {
             decision: withdrawal.clone()
-        }),
+        })),
         Err(Rejection::NotAllowed {
             decision: DecisionKind::ReassignRoles,
             ..
         })
     ));
     assert!(matches!(
-        task.append(Fact::UserDecided {
+        task.append(Fact::Task(TaskFact::UserDecided {
             decision: withdrawal
-        }),
+        })),
         Err(Rejection::NotAllowed {
             decision: DecisionKind::ReassignRoles,
             ..
@@ -293,14 +302,21 @@ fn withdrawal_is_rejected_once_the_role_change_checkpoint_has_started() {
         checkpoint,
         "the rejected withdrawal changes no authorization"
     );
-    assert_eq!(task.view().pending_roles, Some(swapped_members()));
+    assert_eq!(task.view().pending_roles, None);
+    assert!(matches!(
+        &task.view().phase,
+        Phase::Active {
+            activity: Activity::Rebinding { to, .. }
+        } if *to == swapped_members()
+    ));
 
     task.run();
 
     assert_eq!(task.view().bindings, swapped_members());
     assert_eq!(runs(&task, Role::Reviewer)[0].member, coder());
     assert!(matches!(
-        task.view().accepts(&Fact::RolesReassigned),
+        task.view()
+            .accepts(&Fact::Roles(RolesFact::RolesReassigned)),
         Err(Rejection::Misfit { .. })
     ));
     assert_replayable(&task);
@@ -328,16 +344,16 @@ fn an_engine_that_cannot_apply_the_change_leaves_the_old_roles_and_pauses_with_t
         ))
     );
     assert!(matches!(
-        view.accepts(&Fact::UserDecided {
-            decision: Decision::ReassignRoles { to: two_members() }
-        }),
+        view.accepts(&Fact::Task(TaskFact::UserDecided {
+            decision: Decision::Task(TaskDecision::ReassignRoles { to: two_members() })
+        })),
         Err(Rejection::InvalidDecision { .. })
     ));
     assert!(matches!(
-        view.accepts(&Fact::RolesReassigned),
+        view.accepts(&Fact::Roles(RolesFact::RolesReassigned)),
         Err(Rejection::Misfit { .. })
     ));
-    task.decide(Decision::Resume);
+    task.decide(Decision::Hold(HoldDecision::Resume));
     assert_eq!(task.view().phase, approved(1, ApprovedBy::Reviewer));
     assert_eq!(
         runs(&task, Role::Reviewer)[0].member,
@@ -358,11 +374,13 @@ fn a_plan_waiting_for_approval_does_not_block_a_request_and_the_change_applies_a
     task.run();
     assert_eq!(waiting(&task.view()), Some(&Waiting::PlanApproval));
 
-    task.decide(Decision::ReassignRoles {
+    task.decide(Decision::Task(TaskDecision::ReassignRoles {
         to: swap_implementer_and_reviewer(&task.view().bindings),
-    });
+    }));
     assert_eq!(waiting(&task.view()), Some(&Waiting::PlanApproval));
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
 
     let building = &runs(&task, Role::Implementer)[0];
     assert_eq!(
@@ -403,7 +421,7 @@ fn applying_a_change_gives_the_new_holder_fresh_fix_attempts_but_no_extra_rounds
     let applied_at = task
         .log()
         .iter()
-        .position(|stored| matches!(stored.fact, kratos_teams::facts::Fact::RolesReassigned))
+        .position(|stored| matches!(stored.fact, Fact::Roles(RolesFact::RolesReassigned)))
         .expect("the change applied");
     let just_after = kratos_teams::fold::fold(&task.log()[..=applied_at]).expect("folds");
     assert!(matches!(

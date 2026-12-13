@@ -995,11 +995,7 @@ fn settings_pauses_and_running_turns_survive_reopening() {
     );
 
     let mut write = store.write_thread(&thread).unwrap();
-    let changes = TurnChanges {
-        files: Vec::new(),
-        edited_since_command: false,
-        ran_command: false,
-    };
+    let changes = TurnChanges::default();
     write
         .complete_turn(
             TurnId::new("turn-1".into()),
@@ -1027,4 +1023,21 @@ fn settings_pauses_and_running_turns_survive_reopening() {
             "thread.resumed"
         ]
     );
+}
+
+#[test]
+fn ultra_effort_roundtrips_through_the_store() {
+    let home = home();
+    let (mut store, thread) = store_with_thread(home.path());
+    let settings = ThreadSettings {
+        effort: Some(kratos_protocol::Effort::Ultra),
+        ..ThreadSettings::default()
+    };
+    let mut write = store.write_thread(&thread).unwrap();
+    write.set_settings(settings.clone()).unwrap();
+    write.commit().unwrap();
+    drop(store);
+
+    let store = Store::open(home.path()).unwrap();
+    assert_eq!(store.provider_thread(&thread).unwrap().settings, settings);
 }

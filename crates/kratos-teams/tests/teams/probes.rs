@@ -1,6 +1,8 @@
-use kratos_teams::decisions::{Decision, DecisionKind, approval_report};
-use kratos_teams::evidence::ProbeCapture;
-use kratos_teams::facts::{ChangeSize, Ended, Fact, ProbePolicy};
+use kratos_teams::decisions::{Decision, DecisionKind, ReviewDecision, approval_report};
+use kratos_teams::evidence::{CapturedText, ProbeCapture};
+use kratos_teams::facts::{
+    ChangeSize, Ended, Fact, ProbePolicy, ProbeRunOutcome, StepFact, TaskFact,
+};
 use kratos_teams::fold::Rejection;
 use kratos_teams::members::Role;
 use kratos_teams::next_step::Step;
@@ -16,8 +18,10 @@ const PROBE: &str = "probes/null_session.rs";
 fn capture(path: &str) -> ProbeCapture {
     ProbeCapture {
         path: path.to_owned(),
-        content: Some("#[test] fn null_session() {}".to_owned()),
-        truncated: false,
+        content: Some(CapturedText {
+            text: "#[test] fn null_session() {}".to_owned(),
+            truncated: false,
+        }),
     }
 }
 
@@ -75,11 +79,14 @@ fn a_probe_is_captured_with_its_finding_and_the_output_that_showed_the_bug() {
 
     let kept = probe(&task);
     assert_eq!(kept.path, PROBE);
-    assert_eq!(kept.finding, Some(fid(1)));
-    assert_eq!(kept.showed.as_deref(), Some("FAIL"));
+    assert_eq!(kept.origin.as_ref().map(|o| o.finding), Some(fid(1)));
+    assert_eq!(
+        kept.origin.as_ref().map(|o| o.showed.as_str()),
+        Some("FAIL")
+    );
     assert_eq!(kept.status, ProbeStatus::Offered);
     assert_eq!(
-        kept.content.as_deref(),
+        kept.content.as_ref().map(|c| c.text.as_str()),
         Some("#[test] fn null_session() {}")
     );
 }
@@ -116,9 +123,9 @@ fn the_user_decides_which_probes_stay_and_the_implementer_adds_the_picks_in_one_
         ]
     );
 
-    task.decide(Decision::KeepProbes {
+    task.decide(Decision::Review(ReviewDecision::KeepProbes {
         keep: vec![PROBE.to_owned()],
-    });
+    }));
 
     let adding = runs(&task, Role::Implementer)
         .pop()
@@ -145,7 +152,10 @@ fn the_user_decides_which_probes_stay_and_the_implementer_adds_the_picks_in_one_
         }
     );
     let report = approval_report(&view).expect("approved");
-    assert_eq!(report.probes[0].showed.as_deref(), Some("FAIL"));
+    assert_eq!(
+        report.probes[0].origin.as_ref().map(|o| o.showed.as_str()),
+        Some("FAIL")
+    );
     assert_replayable(&task);
 }
 
@@ -158,7 +168,9 @@ fn unpicked_probes_are_rejected_and_picking_none_adds_no_step() {
     task.run();
     let steps_before = task.steps.len();
 
-    let ran = task.decide(Decision::KeepProbes { keep: vec![] });
+    let ran = task.decide(Decision::Review(ReviewDecision::KeepProbes {
+        keep: vec![],
+    }));
 
     assert_eq!(ran, Vec::<String>::new());
     assert_eq!(task.steps.len(), steps_before);
@@ -187,11 +199,11 @@ fn a_pick_must_be_a_probe_the_reviewer_left() {
     ));
     task.run();
 
-    let refused = task.view().accepts(&Fact::UserDecided {
-        decision: Decision::KeepProbes {
+    let refused = task.view().accepts(&Fact::Task(TaskFact::UserDecided {
+        decision: Decision::Review(ReviewDecision::KeepProbes {
             keep: vec!["probes/other.rs".to_owned()],
-        },
-    });
+        }),
+    }));
 
     assert!(matches!(refused, Err(Rejection::InvalidDecision { .. })));
 }
@@ -209,9 +221,9 @@ fn an_implementer_who_forgets_a_pick_is_sent_the_missing_path() {
     let mut task = Task::two().script(script);
     task.run();
 
-    task.decide(Decision::KeepProbes {
+    task.decide(Decision::Review(ReviewDecision::KeepProbes {
         keep: vec![PROBE.to_owned()],
-    });
+    }));
 
     let asked = runs(&task, Role::Implementer);
     assert_eq!(
@@ -266,22 +278,22 @@ fn a_probe_the_reviewer_never_left_cannot_be_added() {
     );
 }
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "the two bools are ProbeRun's independent results, and the tests try every pair"
-)]
+fn verified() -> ProbeRunOutcome {
+    ProbeRunOutcome::Verified {
+        evidence: "assertion failed".to_owned(),
+    }
+}
+
 fn delegated_outcome(
     scope: &[&str],
     test_paths: &[&str],
     to: &str,
-    failed_before_fix: bool,
-    passed_after_fix: bool,
+    outcome: ProbeRunOutcome,
 ) -> ProbeStatus {
     let mut script = script_with_probe(implements_adding(PROBE, to), vec![approves()]);
-    script.probe_runs.insert(
-        PROBE.to_owned(),
-        probe_run(PROBE, failed_before_fix, passed_after_fix),
-    );
+    script
+        .probe_runs
+        .insert(PROBE.to_owned(), probe_run(PROBE, outcome));
     let mut task = Task::two()
         .scope(scope)
         .probes(delegated(test_paths))
@@ -297,8 +309,7 @@ fn a_delegated_probe_inside_the_users_folders_and_scope_that_fails_before_and_pa
         &["src/**", "tests/**"],
         &["tests/**"],
         "tests/null_session.rs",
-        true,
-        true,
+        verified(),
     );
 
     assert_eq!(
@@ -312,7 +323,7 @@ fn a_delegated_probe_inside_the_users_folders_and_scope_that_fails_before_and_pa
 
 #[test]
 fn a_delegated_copy_outside_the_users_folders_is_rejected() {
-    let status = delegated_outcome(&["**"], &["tests/**"], "src/null_session.rs", true, true);
+    let status = delegated_outcome(&["**"], &["tests/**"], "src/null_session.rs", verified());
 
     assert_eq!(
         status,
@@ -328,8 +339,7 @@ fn a_delegated_copy_outside_the_scope_is_rejected() {
         &["src/**"],
         &["tests/**"],
         "tests/null_session.rs",
-        true,
-        true,
+        verified(),
     );
 
     assert_eq!(
@@ -342,7 +352,12 @@ fn a_delegated_copy_outside_the_scope_is_rejected() {
 
 #[test]
 fn a_copy_that_already_passes_before_the_fix_proves_nothing_and_is_rejected() {
-    let status = delegated_outcome(&["**"], &["tests/**"], "tests/null_session.rs", false, true);
+    let status = delegated_outcome(
+        &["**"],
+        &["tests/**"],
+        "tests/null_session.rs",
+        ProbeRunOutcome::PassedBeforeFix,
+    );
 
     assert_eq!(
         status,
@@ -354,7 +369,12 @@ fn a_copy_that_already_passes_before_the_fix_proves_nothing_and_is_rejected() {
 
 #[test]
 fn a_copy_that_still_fails_after_the_fix_is_rejected() {
-    let status = delegated_outcome(&["**"], &["tests/**"], "tests/null_session.rs", true, false);
+    let status = delegated_outcome(
+        &["**"],
+        &["tests/**"],
+        "tests/null_session.rs",
+        ProbeRunOutcome::FailedAfterFix,
+    );
 
     assert_eq!(
         status,
@@ -444,12 +464,12 @@ fn a_commit_without_a_run_for_an_added_probe_is_a_damaged_record() {
     let mut task = Task::two().probes(delegated(&["tests/**"])).script(script);
     task.step_until(|task| matches!(task.next(), Step::Commit { commit } if commit.round == 2));
 
-    let refused = task.view().accepts(&Fact::Committed {
+    let refused = task.view().accepts(&Fact::Step(StepFact::Committed {
         commit: sha(2),
         files: vec!["src/a.rs".to_owned()],
         size: ChangeSize::default(),
         probe_runs: vec![],
-    });
+    }));
 
     assert!(matches!(refused, Err(Rejection::InvalidFact(_))));
 }

@@ -20,12 +20,14 @@ pub use socket::{EventSocket, Incoming};
 #[derive(Clone, Debug)]
 pub struct Client {
     authority: String,
-    token: Option<Token>,
+    token: Token,
     acting_for: Option<ThreadId>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 enum Token {
+    #[default]
+    None,
     File(PathBuf),
     Fixed(String),
 }
@@ -33,6 +35,7 @@ enum Token {
 impl std::fmt::Debug for Token {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Token::None => formatter.write_str("None"),
             Token::File(path) => formatter.debug_tuple("File").field(path).finish(),
             Token::Fixed(_) => formatter.write_str("Fixed([redacted])"),
         }
@@ -47,7 +50,7 @@ impl Client {
         {
             Some(authority) if !authority.is_empty() && !authority.contains('/') => Ok(Client {
                 authority: authority.to_owned(),
-                token: None,
+                token: Token::None,
                 acting_for: None,
             }),
             _ => Err(ClientError::Address(base_url.to_owned())),
@@ -55,12 +58,15 @@ impl Client {
     }
 
     pub fn with_token_from(mut self, home: &Path) -> Client {
-        self.token = Some(Token::File(home.join(CLIENT_TOKEN_FILE)));
+        self.token = Token::File(home.join(CLIENT_TOKEN_FILE));
         self
     }
 
     pub fn with_current_token(mut self) -> Result<Client, ClientError> {
-        self.token = self.bearer()?.map(Token::Fixed);
+        self.token = match self.bearer()? {
+            Some(bearer) => Token::Fixed(bearer),
+            None => Token::None,
+        };
         Ok(self)
     }
 
@@ -107,7 +113,7 @@ impl Client {
 
     fn bearer(&self) -> Result<Option<String>, ClientError> {
         let token = match &self.token {
-            Some(Token::File(path)) => match std::fs::read_to_string(path) {
+            Token::File(path) => match std::fs::read_to_string(path) {
                 Ok(token) => token,
                 Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(source) => {
@@ -117,8 +123,8 @@ impl Client {
                     });
                 }
             },
-            Some(Token::Fixed(bearer)) => return Ok(Some(bearer.clone())),
-            None => return Ok(None),
+            Token::Fixed(bearer) => return Ok(Some(bearer.clone())),
+            Token::None => return Ok(None),
         };
         let token = token.trim();
         Ok((!token.is_empty()).then(|| format!("Bearer {token}")))
@@ -224,7 +230,7 @@ mod tests {
     #[test]
     fn debug_output_does_not_reveal_a_fixed_client_token() {
         let mut client = Client::new("http://127.0.0.1:4200").unwrap();
-        client.token = Some(Token::Fixed("Bearer PRIVATE_TOKEN_FOR_TEST".to_owned()));
+        client.token = Token::Fixed("Bearer PRIVATE_TOKEN_FOR_TEST".to_owned());
         assert!(!format!("{client:?}").contains("PRIVATE_TOKEN_FOR_TEST"));
     }
 }

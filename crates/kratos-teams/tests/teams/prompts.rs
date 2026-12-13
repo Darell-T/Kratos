@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
 use kratos_protocol::Provider;
-use kratos_teams::decisions::{Decision, PlanChangeResponse};
-use kratos_teams::evidence::{EvidenceCheck, Seen, Start, start_check};
-use kratos_teams::facts::{Depth, Disposition, Fact, FactSeq, MessageId, StepId};
+use kratos_teams::decisions::{Decision, PlanChangeResponse, PlanDecision, ReviewDecision};
+use kratos_teams::evidence::{CapturedText, EvidenceCheck, Seen, Start, start_check};
+use kratos_teams::facts::{Depth, Disposition, Fact, FactSeq, MessageFact, MessageId, StepId};
 use kratos_teams::members::Role;
 use kratos_teams::naming::{branch_name, commit_subject, task_title};
 use kratos_teams::prompts::{Platform, PromptContext, STEP_BACK_TEXT, Session, message};
@@ -186,15 +186,15 @@ fn the_reviewer_sees_everything_the_user_said_including_what_was_sent_to_the_imp
         .constraints(&["Keep the existing route names."])
         .script(script(vec![implements()], vec![approves()]));
     task.step_until(|task| matches!(task.next(), kratos_teams::next_step::Step::Run { .. }));
-    task.record(Fact::UserMessage {
+    task.record(Fact::Message(MessageFact::UserMessage {
         delivery: delivery("d1"),
         member: coder(),
         text: "Use tabs.".to_owned(),
-    });
-    task.record(Fact::MessageDisposed {
+    }));
+    task.record(Fact::Message(MessageFact::MessageDisposed {
         delivery: delivery("d1"),
         how: Disposition::Steered,
-    });
+    }));
     task.run();
     let review = runs(&task, Role::Reviewer)[0].clone();
 
@@ -217,9 +217,9 @@ fn a_direct_requirement_reaches_the_next_reviewer_and_its_evidence_check() {
         ],
     ));
     task.run();
-    task.decide_while_working(Decision::Direct {
+    task.decide_while_working(Decision::Review(ReviewDecision::Direct {
         text: "Record logout audit entries.".to_owned(),
-    });
+    }));
     task.step_until(|task| {
         matches!(task.next(), kratos_teams::next_step::Step::Run { run } if run.role == Role::Reviewer)
     });
@@ -268,18 +268,20 @@ fn a_direct_requirement_survives_step_back_and_replanning_for_every_later_role()
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
-    task.decide(Decision::Direct {
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
+    task.decide(Decision::Review(ReviewDecision::Direct {
         text: "Record logout audit entries.".to_owned(),
-    });
-    task.decide(Decision::StepBack);
+    }));
+    task.decide(Decision::Review(ReviewDecision::StepBack));
     let stepping = runs(&task, Role::Implementer)[2];
     assert!(text_of(&task, stepping, Session::Continuing).contains("Record logout audit entries."));
 
-    task.decide(Decision::PlanChange {
+    task.decide(Decision::Plan(PlanDecision::PlanChange {
         response: PlanChangeResponse::Replan,
         instructions: Some("Use the shared audit helper.".to_owned()),
-    });
+    }));
     let planning = runs(&task, Role::Planner)[1];
     assert!(text_of(&task, planning, Session::Fresh).contains("Record logout audit entries."));
     assert!(
@@ -288,7 +290,9 @@ fn a_direct_requirement_survives_step_back_and_replanning_for_every_later_role()
             .contains(&"Record logout audit entries.")
     );
 
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     let building = runs(&task, Role::Implementer)[3];
     let reviewing = runs(&task, Role::Reviewer)[1];
     assert!(text_of(&task, building, Session::Fresh).contains("Record logout audit entries."));
@@ -306,9 +310,9 @@ fn the_reviewer_is_told_the_approved_plan_its_scope_and_the_changed_files_outsid
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::ApprovePlan {
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
         conditions: Some("Keep the route names.".to_owned()),
-    });
+    }));
     let review = runs(&task, Role::Reviewer)[0].clone();
 
     let text = text_of(&task, &review, Session::Fresh);
@@ -362,9 +366,9 @@ fn a_plan_sent_back_shows_the_author_the_old_plan_and_what_the_user_wants_change
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::RevisePlan {
+    task.decide(Decision::Plan(PlanDecision::RevisePlan {
         feedback: "Cover every folder under src.".to_owned(),
-    });
+    }));
     let revising = runs(&task, Role::Planner)[1].clone();
 
     let text = text_of(&task, &revising, Session::Continuing);
@@ -401,7 +405,9 @@ fn a_planner_asked_by_the_reviewer_sees_what_the_implementer_reported_and_not_it
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     let answering = runs(&task, Role::Planner)[1].clone();
 
     let text = text_of(&task, &answering, Session::Fresh);
@@ -432,7 +438,9 @@ fn a_planner_asked_to_rule_sees_each_disputed_finding_with_the_implementers_reas
     script_commands(&mut script, "cmd1", vec![fails()]);
     let mut task = Task::three().script(script);
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     let ruling = runs(&task, Role::Planner)[1].clone();
     assert!(matches!(ruling.work, Work::Rule { .. }));
 
@@ -453,7 +461,9 @@ fn an_answer_and_a_plan_decision_ride_in_the_steps_next_message() {
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     let resumed = runs(&task, Role::Implementer)[1].clone();
 
     let text = text_of(&task, &resumed, Session::Continuing);
@@ -474,10 +484,10 @@ fn a_plan_change_decision_and_the_users_instructions_ride_in_the_next_message() 
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::PlanChange {
+    task.decide(Decision::Plan(PlanDecision::PlanChange {
         response: kratos_teams::decisions::PlanChangeResponse::Allow,
         instructions: Some("Touch only session.rs.".to_owned()),
-    });
+    }));
     let resumed = runs(&task, Role::Implementer)[1].clone();
 
     let text = text_of(&task, &resumed, Session::Continuing);
@@ -502,15 +512,15 @@ fn a_message_the_user_queued_rides_in_the_members_next_message() {
     script_commands(&mut script, "cmd1", vec![fails(), passes()]);
     let mut task = Task::two().script(script);
     task.step_until(|task| matches!(task.next(), kratos_teams::next_step::Step::Run { .. }));
-    task.record(Fact::UserMessage {
+    task.record(Fact::Message(MessageFact::UserMessage {
         delivery: delivery("d1"),
         member: coder(),
         text: "Use tabs.".to_owned(),
-    });
-    task.record(Fact::MessageDisposed {
+    }));
+    task.record(Fact::Message(MessageFact::MessageDisposed {
         delivery: delivery("d1"),
         how: Disposition::Queued,
-    });
+    }));
     task.run();
     let fixing = runs(&task, Role::Implementer)[1].clone();
 
@@ -530,9 +540,9 @@ fn the_first_message_to_a_new_implementer_session_after_a_planners_plan_carries_
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::ApprovePlan {
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
         conditions: Some("Keep the route names.".to_owned()),
-    });
+    }));
     let building = runs(&task, Role::Implementer)[0].clone();
     assert_eq!(
         building.work,
@@ -568,7 +578,7 @@ fn the_step_back_prompt_is_kratos_own_and_goes_to_the_implementer_unchanged() {
     );
     let mut task = Task::two().script(script);
     task.run();
-    task.decide(Decision::StepBack);
+    task.decide(Decision::Review(ReviewDecision::StepBack));
     let stepping = runs(&task, Role::Implementer)
         .pop()
         .expect("the implementer stepped back");
@@ -662,8 +672,10 @@ fn a_big_probe_file_is_cut_so_it_cannot_fill_the_implementers_context() {
     script_commands(&mut script, "cmd1", vec![fails(), passes()]);
     script.probes = vec![kratos_teams::evidence::ProbeCapture {
         path: "probes/big.rs".to_owned(),
-        content: Some(big),
-        truncated: false,
+        content: Some(CapturedText {
+            text: big,
+            truncated: false,
+        }),
     }];
     let policy = kratos_teams::facts::ProbePolicy::Delegated {
         constraints: kratos_teams::task_plan::ProbeConstraints {

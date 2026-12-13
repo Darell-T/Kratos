@@ -1,4 +1,4 @@
-use kratos_teams::decisions::{Decision, DecisionKind};
+use kratos_teams::decisions::{Decision, DecisionKind, HoldDecision, ReviewDecision};
 use kratos_teams::facts::ChangeSize;
 use kratos_teams::members::Role;
 use kratos_teams::security_triggers::TriggerHit;
@@ -117,9 +117,9 @@ fn a_finding_that_survives_two_fixes_pauses_with_the_reviewers_diagnosis_and_a_d
             DecisionKind::Cancel
         ]
     );
-    task.decide(Decision::Direct {
+    task.decide(Decision::Review(ReviewDecision::Direct {
         text: "Guard the session in b() as well.".to_owned(),
-    });
+    }));
     let view = task.view();
     assert_eq!(view.phase, approved(4, ApprovedBy::Reviewer));
     assert_eq!(view.leg_start, 3);
@@ -153,9 +153,9 @@ fn a_direction_restores_fix_attempts_so_the_finding_is_not_stuck_again_at_once()
         })
     ));
 
-    task.decide(Decision::Direct {
+    task.decide(Decision::Review(ReviewDecision::Direct {
         text: "Try the other approach.".to_owned(),
-    });
+    }));
 
     assert_eq!(task.view().phase, approved(5, ApprovedBy::Reviewer));
     assert_eq!(runs(&task, Role::Implementer).len(), 5);
@@ -247,7 +247,7 @@ fn only_the_users_explicit_requests_to_go_on_add_rounds_not_a_resume_or_a_ruling
         Some(Trouble::Lost)
     );
 
-    task.decide(Decision::Resume);
+    task.decide(Decision::Hold(HoldDecision::Resume));
 
     let view = task.view();
     assert_eq!(view.leg_start, 0);
@@ -479,9 +479,9 @@ fn a_direction_after_approval_is_a_new_round_and_a_scan_with_no_hits_keeps_the_s
     assert_eq!(task.view().phase, approved(1, ApprovedBy::Reviewer));
     assert!(!task.view().passes_done.contains(&PassKind::Security));
 
-    task.decide(Decision::Direct {
+    task.decide(Decision::Review(ReviewDecision::Direct {
         text: "Also rename the route.".to_owned(),
-    });
+    }));
 
     let view = task.view();
     assert_eq!(view.phase, approved(2, ApprovedBy::Reviewer));
@@ -524,9 +524,9 @@ fn a_dispute_goes_to_the_user_when_there_is_no_planner_and_a_not_a_bug_ruling_co
             DecisionKind::Cancel
         ]
     );
-    task.decide(Decision::Rule {
+    task.decide(Decision::Review(ReviewDecision::Rule {
         not_bug: vec![fid(1)],
-    });
+    }));
     let view = task.view();
     assert_eq!(view.phase, approved(2, ApprovedBy::Reviewer));
     assert_eq!(
@@ -555,7 +555,7 @@ fn a_dispute_the_user_rules_a_bug_goes_back_to_the_implementer() {
     let mut task = Task::two().script(script);
     task.run();
 
-    task.decide(Decision::Rule { not_bug: vec![] });
+    task.decide(Decision::Review(ReviewDecision::Rule { not_bug: vec![] }));
 
     let implementer = runs(&task, Role::Implementer);
     assert_eq!(

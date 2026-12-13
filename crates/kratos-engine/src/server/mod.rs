@@ -1,8 +1,6 @@
 mod acting;
-mod agent;
 mod agents;
 mod auth;
-mod follows;
 mod json;
 mod local_only;
 mod socket;
@@ -17,7 +15,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, Request};
+use axum::extract::{Path, Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{StatusCode, Uri};
 use axum::middleware::{self, Next};
@@ -29,15 +27,15 @@ use kratos_protocol::routes::{
     THREAD_DIFF, THREAD_EVENTS, THREAD_MESSAGES, THREAD_PULL_REQUEST, THREAD_RESUME,
     THREAD_SETTINGS, THREAD_SKILLS, THREAD_STOP, THREADS, USAGE, WORKSPACE_WORKTREES, WORKSPACES,
 };
-use kratos_protocol::{ErrorBody, Health, MessageId, ThreadId};
-use kratos_store::{Refusal, StoreError};
+use kratos_protocol::{ErrorBody, Health, MessageId, Provider, ThreadId};
+use kratos_store::{ProviderThread, Refusal, StoreError};
 use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 use crate::hub::Hub;
 use crate::providers::codex::CodexProvider;
-use crate::providers::{ProviderError, Providers};
+use crate::providers::{Agent, ProviderError, Providers};
 use crate::scheduler::{SchedulerError, SchedulerHandle};
 use crate::store_thread::StoreThread;
 use crate::usage::UsageTracker;
@@ -66,6 +64,43 @@ impl ServerState {
             .codex
             .as_ref()
             .map_err(|missing| ApiError::unavailable(missing.clone()))
+    }
+
+    pub(super) async fn provider_thread(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<ProviderThread, ApiError> {
+        let lookup = thread_id.clone();
+        Ok(self
+            .store
+            .call(move |store| store.provider_thread(&lookup))
+            .await?)
+    }
+
+    pub(super) async fn active_provider_thread(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<ProviderThread, ApiError> {
+        let thread = self.provider_thread(thread_id).await?;
+        if thread.lifecycle.is_archived() {
+            return Err(StoreError::ThreadArchived(thread_id.clone()).into());
+        }
+        Ok(thread)
+    }
+
+    pub(super) fn agent_of(&self, provider: Provider) -> Result<Agent<'_>, ApiError> {
+        self.providers
+            .agent(provider)
+            .map_err(ApiError::unavailable)
+    }
+
+    pub(super) async fn agent(&self, thread_id: &ThreadId) -> Result<Agent<'_>, ApiError> {
+        let provider = self
+            .active_provider_thread(thread_id)
+            .await?
+            .thread
+            .provider;
+        self.agent_of(provider)
     }
 }
 
@@ -160,14 +195,35 @@ fn agent_routes() -> Router<ServerState> {
 }
 
 fn user_routes() -> Router<ServerState> {
+    use agents::{MessageAction, ScheduleAction};
     Router::new()
         .route(HEALTH, get(health))
         .route(WORKSPACES, post(workspaces::create_workspace))
         .route(WORKSPACE_WORKTREES, get(workspaces::list_worktrees))
-        .route(MESSAGE, delete(agents::remove_message))
-        .route(MESSAGE_STEER, post(agents::steer))
-        .route(MESSAGE_RETRY, post(agents::retry_message))
-        .route(MESSAGE_DISCARD, post(agents::discard_message))
+        .route(
+            MESSAGE,
+            delete(|State(state): State<ServerState>, ids| {
+                agents::message_action(state, ids, MessageAction::Remove)
+            }),
+        )
+        .route(
+            MESSAGE_STEER,
+            post(|State(state): State<ServerState>, ids| {
+                agents::message_action(state, ids, MessageAction::Steer)
+            }),
+        )
+        .route(
+            MESSAGE_RETRY,
+            post(|State(state): State<ServerState>, ids| {
+                agents::message_action(state, ids, MessageAction::Retry)
+            }),
+        )
+        .route(
+            MESSAGE_DISCARD,
+            post(|State(state): State<ServerState>, ids| {
+                agents::message_action(state, ids, MessageAction::Discard)
+            }),
+        )
         .route(THREAD_RESUME, post(agents::resume))
         .route(THREAD_ARCHIVE, post(threads::archive_thread))
         .route(THREAD_DIFF, get(work::diff))
@@ -177,7 +233,12 @@ fn user_routes() -> Router<ServerState> {
         .route(THREAD_SKILLS, get(agents::skills))
         .route(
             CONTINUATION_SCHEDULE,
-            post(agents::schedule).delete(agents::unschedule),
+            post(|State(state): State<ServerState>, id| {
+                agents::schedule_action(state, id, ScheduleAction::Schedule)
+            })
+            .delete(|State(state): State<ServerState>, id| {
+                agents::schedule_action(state, id, ScheduleAction::Unschedule)
+            }),
         )
         .route(USAGE, get(agents::usage))
         .route(CLAUDE_CLI, get(agents::claude_cli))

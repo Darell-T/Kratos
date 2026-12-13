@@ -1,11 +1,11 @@
 use kratos_protocol::{
     AccessLimit, AgentItem, Approval, ApprovalDecision, ApprovalId, ApprovalRequest, AskReason,
     CappedText, ContextLimit, ContextUsage, Continuation, ContinuationId, ContinuationState,
-    ExtraAccess, FileChange, FileChangeKind, ItemStatus, LiveUpdate, Message, MessageId,
-    MessageInput, MessageOrigin, MessageStatus, NetworkAccess, PathAccess, PathAccessMode,
-    PauseReason, Permission, Provider, Question, QuestionId, QuestionItem, QuestionOption,
-    ReplySoFar, RequiredText, SendMessage, ServerMessage, ThreadEventBody, ThreadId,
-    ThreadSettings, Timestamp, TurnChanges, TurnId, TurnOrigin, TurnOutcome, UsageWait,
+    EditActivity, ExtraAccess, FileChange, FileChangeKind, ItemStatus, LiveUpdate, Message,
+    MessageId, MessageInput, MessageOrigin, MessageStatus, NetworkAccess, PathAccess,
+    PathAccessMode, PauseReason, Permission, Provider, Question, QuestionId, QuestionItem,
+    QuestionOption, ReplySoFar, RequiredText, SendMessage, ServerMessage, ThreadEventBody,
+    ThreadId, ThreadSettings, Timestamp, TurnChanges, TurnId, TurnOrigin, TurnOutcome, UsageWait,
 };
 use std::fmt::Debug;
 
@@ -186,8 +186,7 @@ fn turn_events_keep_their_stored_shape() {
             },
             changes: TurnChanges {
                 files: vec!["a.rs".into()],
-                edited_since_command: true,
-                ran_command: false,
+                activity: EditActivity::EditedOnly,
             },
             context: Some(ContextUsage {
                 input_tokens: 1200,
@@ -206,8 +205,7 @@ fn turn_events_keep_their_stored_shape() {
             outcome: TurnOutcome::Interrupted,
             changes: TurnChanges {
                 files: Vec::new(),
-                edited_since_command: false,
-                ran_command: true,
+                activity: EditActivity::RanCommand,
             },
             context: None,
         },

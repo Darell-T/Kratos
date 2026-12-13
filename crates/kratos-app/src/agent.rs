@@ -323,48 +323,113 @@ fn runs(shown: Vec<Shown>) -> Vec<(usize, Vec<Shown>)> {
     runs
 }
 
+#[derive(Clone)]
+pub(crate) enum Approval {
+    Ask(Vec<SharedString>),
+    AllowAll,
+}
+
+impl Approval {
+    fn skips(&self, command: &str) -> bool {
+        match self {
+            Self::AllowAll => true,
+            Self::Ask(allowed) => allowed.iter().any(|each| each == command),
+        }
+    }
+}
+
+enum Source {
+    Sample {
+        steps: &'static [Step],
+        tick: u32,
+        answers: Vec<Answer>,
+        approval: Approval,
+    },
+    Live(Live),
+}
+
 pub(crate) struct Turn {
-    steps: &'static [Step],
-    tick: u32,
+    source: Source,
     stopped: bool,
-    answers: Vec<Answer>,
-    pub(crate) allow_all: bool,
-    pub(crate) allowed: Vec<SharedString>,
     open: Vec<usize>,
     folds: Vec<(usize, bool)>,
-    pub(crate) live: Option<Live>,
 }
 
 impl Turn {
     pub(crate) fn new(steps: &'static [Step]) -> Self {
         Self {
-            steps,
-            tick: 0,
+            source: Source::Sample {
+                steps,
+                tick: 0,
+                answers: Vec::new(),
+                approval: Approval::Ask(Vec::new()),
+            },
             stopped: false,
-            answers: Vec::new(),
-            allow_all: false,
-            allowed: Vec::new(),
             open: Vec::new(),
             folds: Vec::new(),
-            live: None,
         }
     }
 
     pub(crate) fn live() -> Self {
-        let mut turn = Self::new(&[]);
-        turn.live = Some(Live::new());
-        turn
+        Self {
+            source: Source::Live(Live::new()),
+            stopped: false,
+            open: Vec::new(),
+            folds: Vec::new(),
+        }
     }
 
     pub(crate) fn finished(steps: &'static [Step]) -> Self {
         let mut turn = Self::new(steps);
-        turn.allow_all = true;
+        turn.set_allow_all(true);
         while turn.advance() {}
         turn
     }
 
-    fn skips(&self, command: &str) -> bool {
-        self.allow_all || self.allowed.iter().any(|allowed| allowed == command)
+    pub(crate) fn live_state(&self) -> Option<&Live> {
+        match &self.source {
+            Source::Live(live) => Some(live),
+            Source::Sample { .. } => None,
+        }
+    }
+
+    pub(crate) fn live_state_mut(&mut self) -> Option<&mut Live> {
+        match &mut self.source {
+            Source::Live(live) => Some(live),
+            Source::Sample { .. } => None,
+        }
+    }
+
+    pub(crate) fn set_allow_all(&mut self, allow_all: bool) {
+        if let Source::Sample { approval, .. } = &mut self.source {
+            if allow_all {
+                *approval = Approval::AllowAll;
+            } else if matches!(approval, Approval::AllowAll) {
+                *approval = Approval::Ask(Vec::new());
+            }
+        }
+    }
+
+    pub(crate) fn set_allowed(&mut self, allowed: Vec<SharedString>) {
+        if let Source::Sample { approval, .. } = &mut self.source
+            && !matches!(approval, Approval::AllowAll)
+        {
+            *approval = Approval::Ask(allowed);
+        }
+    }
+
+    pub(crate) fn allowed(&self) -> Vec<SharedString> {
+        match &self.source {
+            Source::Sample {
+                approval: Approval::Ask(allowed),
+                ..
+            } => allowed.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(crate) fn is_step_open(&self, step: usize) -> bool {
+        self.open.contains(&step)
     }
 
     fn resting(&self, status: Status) -> Status {
@@ -376,16 +441,23 @@ impl Turn {
     }
 
     fn progress(&self) -> (Vec<Shown>, Status) {
-        if let Some(live) = &self.live {
+        let Source::Sample {
+            steps,
+            tick,
+            answers,
+            approval,
+        } = &self.source
+        else {
+            let live = self.live_state().expect("matched above");
             return live_progress(live, self.stopped);
-        }
-        let mut left = self.tick;
+        };
+        let mut left = *tick;
         let mut asked = 0;
         let mut shown = Vec::new();
-        for (index, step) in self.steps.iter().enumerate() {
+        for (index, step) in steps.iter().enumerate() {
             if let Step::Ask { command, reason } = *step {
-                let answer = self.answers.get(asked).copied();
-                if answer.is_none() && self.skips(command) {
+                let answer = answers.get(asked).copied();
+                if answer.is_none() && approval.skips(command) {
                     continue;
                 }
                 asked += 1;
@@ -435,11 +507,11 @@ impl Turn {
     }
 
     pub(crate) fn advance(&mut self) -> bool {
-        if self.live.is_some() {
-            return self.is_working();
-        }
-        if self.is_working() {
-            self.tick += 1;
+        let working = self.is_working();
+        if let Source::Sample { tick, .. } = &mut self.source
+            && working
+        {
+            *tick += 1;
         }
         self.is_working()
     }
@@ -454,12 +526,21 @@ impl Turn {
         if self.status() != Status::Waiting {
             return;
         }
-        if answer == Answer::AlwaysAllow
-            && let Some(Shown::Ask { command, .. }) = self.progress().0.pop()
+        let command = (answer == Answer::AlwaysAllow)
+            .then(|| match self.progress().0.pop() {
+                Some(Shown::Ask { command, .. }) => Some(command),
+                _ => None,
+            })
+            .flatten();
+        if let Source::Sample {
+            answers, approval, ..
+        } = &mut self.source
         {
-            self.allowed.push(command);
+            if let (Some(command), Approval::Ask(allowed)) = (command, approval) {
+                allowed.push(command);
+            }
+            answers.push(answer);
         }
-        self.answers.push(answer);
     }
 
     pub(crate) fn toggle(&mut self, step: usize) {
@@ -537,7 +618,7 @@ fn live_progress(live: &Live, stopped: bool) -> (Vec<Shown>, Status) {
 
 fn part_row(step: usize, part: &Part) -> Shown {
     match part {
-        Part::Reply { text, .. } => Shown::Text(text.clone()),
+        Part::Reply { text, .. } => Shown::Text(text.clone().into()),
         Part::Command {
             command,
             output,
@@ -603,18 +684,14 @@ fn tool_named(name: &str) -> Tool {
 
 impl Turn {
     pub(crate) fn live_request(&self) -> Option<kratos_protocol::ApprovalId> {
-        self.live
-            .as_ref()?
-            .parts
-            .iter()
-            .find_map(|part| match part {
-                Part::Ask {
-                    approval,
-                    decided: None,
-                    ..
-                } => Some(approval.clone()),
-                _ => None,
-            })
+        self.live_state()?.parts.iter().find_map(|part| match part {
+            Part::Ask {
+                approval,
+                decided: None,
+                ..
+            } => Some(approval.clone()),
+            _ => None,
+        })
     }
 }
 
@@ -818,9 +895,9 @@ mod tests {
     fn always_allowing_skips_the_card_for_that_command() {
         let mut turn = Turn::new(ASKS);
         turn.answer(Answer::AlwaysAllow);
-        assert_eq!(turn.allowed, ["rm -rf target"]);
+        assert_eq!(turn.allowed(), ["rm -rf target"]);
         let mut next = Turn::new(ASKS);
-        next.allowed = turn.allowed.clone();
+        next.set_allowed(turn.allowed());
         assert_eq!(
             next.status(),
             Status::Working,

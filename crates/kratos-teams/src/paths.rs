@@ -12,9 +12,10 @@ pub struct RepoPath(String);
 impl RepoPath {
     pub fn new(raw: &str) -> Result<Self, RepoPathError> {
         let path = repo_path(raw);
-        let bytes = path.as_bytes();
-        let has_drive =
-            bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':');
+        let has_drive = path
+            .as_bytes()
+            .get(..2)
+            .is_some_and(|pair| matches!(pair, [b'a'..=b'z' | b'A'..=b'Z', b':']));
         if path.is_empty() || path.starts_with('/') || has_drive {
             return Err(RepoPathError::Rooted(raw.to_owned()));
         }

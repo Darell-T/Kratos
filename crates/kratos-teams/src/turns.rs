@@ -1,16 +1,17 @@
-use kratos_protocol::TurnChanges;
+use kratos_protocol::{EditActivity, TurnChanges};
 
 use crate::facts::{
-    ContinuationId, Declined, Ended, FactSeq, HandoffOutcome, MessageId, StepId, UnixMillis,
+    AccountHandoff, ContinuationId, Declined, Ended, FactSeq, HandoffOutcome, MessageId, StepId,
+    UnixMillis,
 };
 use crate::fold::Rejection;
 use crate::members::Role;
 use crate::reports::{AnswerDone, ImplementerDone, Report, Reported};
 use crate::task_plan::{PlanChangeRequest, TaskPlan};
 use crate::view::{
-    Activity, AfterCommit, Answerer, Hold, MAX_QUESTIONS_PER_STEP, Note, Pending, Phase, PlanState,
-    Question, Resolution, Retry, Stop, Suspended, TaskView, Trouble, Turn, UsageLimitAsk, Waiting,
-    Work, awaits_result,
+    Activity, AfterCommit, Answerer, Hold, MAX_QUESTIONS_PER_STEP, Note, Pending, Phase,
+    PlanRecord, PlanState, Question, Resolution, Retry, Stop, Suspended, TaskView, Trouble, Turn,
+    UsageLimitAsk, WaitPolicy, Waiting, Work, awaits_result,
 };
 
 impl TaskView {
@@ -155,15 +156,17 @@ impl TaskView {
         let stop = Stop {
             message: turn.message.clone(),
             delivered,
-            user_accepted_wait: false,
         };
-        if self.policy.account_handoff {
+        if self.policy.account_handoff == AccountHandoff::On {
             let ask = UsageLimitAsk::Handoff;
             return self.waiting(Waiting::UsageLimit { turn, stop, ask });
         }
         self.active(Activity::Turn {
             turn,
-            hold: Some(Hold::ToScheduler { stop }),
+            hold: Some(Hold::ToScheduler {
+                stop,
+                wait_policy: WaitPolicy::EnforceCap,
+            }),
         })
     }
 
@@ -188,7 +191,7 @@ impl TaskView {
         resumes_at: Option<UnixMillis>,
     ) -> Result<Box<TaskView>, Rejection> {
         let (mut turn, hold) = self.held_turn(step, "continuation_scheduled")?;
-        let Hold::ToScheduler { stop } = hold else {
+        let Hold::ToScheduler { stop, .. } = hold else {
             return Err(self.misfit("continuation_scheduled"));
         };
         if stop.message == message {
@@ -210,7 +213,7 @@ impl TaskView {
         why: Declined,
     ) -> Result<Box<TaskView>, Rejection> {
         let (turn, hold) = self.held_turn(step, "continuation_declined")?;
-        let Hold::ToScheduler { stop } = hold else {
+        let Hold::ToScheduler { stop, .. } = hold else {
             return Err(self.misfit("continuation_declined"));
         };
         let ask = UsageLimitAsk::LongWait { why };
@@ -232,7 +235,10 @@ impl TaskView {
                 turn.resend(seq, None);
                 None
             }
-            HandoffOutcome::Unavailable { .. } => Some(Hold::ToScheduler { stop }),
+            HandoffOutcome::Unavailable { .. } => Some(Hold::ToScheduler {
+                stop,
+                wait_policy: WaitPolicy::EnforceCap,
+            }),
         };
         Ok(self.active(Activity::Turn { turn, hold }))
     }
@@ -316,15 +322,13 @@ impl TaskView {
     ) -> Result<Box<TaskView>, Rejection> {
         let revision = match &self.plan {
             PlanState::NoPlan => 1,
-            PlanState::Drafted { revision, .. } | PlanState::Approved { revision, .. } => {
-                revision + 1
-            }
+            PlanState::Drafted(record) | PlanState::Approved { record, .. } => record.revision + 1,
         };
-        self.plan = PlanState::Drafted {
+        self.plan = PlanState::Drafted(PlanRecord {
             plan,
             author: turn.work.role(),
             revision,
-        };
+        });
         Ok(self.waiting(Waiting::PlanApproval))
     }
 
@@ -351,9 +355,9 @@ impl TaskView {
 }
 
 fn fold_dirty(dirty: bool, changes: &TurnChanges) -> bool {
-    if changes.ran_command {
-        changes.edited_since_command
-    } else {
-        dirty || changes.edited_since_command
+    match changes.activity {
+        EditActivity::None => dirty,
+        EditActivity::RanCommand => false,
+        EditActivity::EditedOnly | EditActivity::EditedAfterCommand => true,
     }
 }
