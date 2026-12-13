@@ -12,7 +12,6 @@ mod navigation;
 mod palette;
 mod panes;
 mod settings;
-mod teams;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -47,10 +46,9 @@ use crate::{
     saved::{Look, Saved, WindowPlace},
     settings_page::{Settings, settings_page},
     sidebar::{self, EngineLink},
-    team::{self as team_dialog, Team, TeamDialog, TeamTarget},
     theme, themes,
     thread::thread,
-    threads::{Place, Tab, Thread, ThreadDefaults, ThreadId, WorkspaceTarget},
+    threads::{Place, Tab, Thread, ThreadDefaults, ThreadId},
     title_bar::{self, title_bar},
     tree::FileTree,
     ui::{self, WindowAction},
@@ -91,7 +89,6 @@ impl EngineState {
 pub(super) enum Overlay {
     None,
     Palette(Palette),
-    Team(Box<TeamDialog>),
     ThreadMenu(ThreadId),
     Renaming(ThreadId, Entity<TextareaState>),
 }
@@ -110,11 +107,6 @@ impl CopyFeedback {
     }
 }
 
-pub(super) enum Playback {
-    Idle,
-    Running { _task: Task<()> },
-}
-
 pub(super) enum ProjectFiles {
     Unloaded,
     Loading(PathBuf),
@@ -122,22 +114,6 @@ pub(super) enum ProjectFiles {
         root: PathBuf,
         files: Vec<SharedString>,
     },
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum TeamSelection {
-    #[default]
-    None,
-    Open(usize),
-}
-
-impl TeamSelection {
-    pub(super) fn index(self) -> Option<usize> {
-        match self {
-            Self::None => None,
-            Self::Open(index) => Some(index),
-        }
-    }
 }
 
 pub(crate) struct Shell {
@@ -151,7 +127,6 @@ pub(crate) struct Shell {
     usage: Entity<UsageStack>,
     updates: Entity<UpdateBanner>,
     transcript: motion::Glide,
-    playback: Playback,
     engine: EngineState,
     following: HashMap<ThreadId, Task<()>>,
     project: PathBuf,
@@ -169,8 +144,6 @@ pub(crate) struct Shell {
     environment: Entity<Environment>,
     attachments: Vec<SharedString>,
     copied: CopyFeedback,
-    teams: Vec<Team>,
-    open_team: TeamSelection,
     tab_scroll: ScrollHandle,
     project_files: ProjectFiles,
     folded_sections: Vec<sidebar::Section>,
@@ -263,17 +236,10 @@ impl Shell {
             shell.open_pull(open.pull.clone(), open.opening, window, cx);
         })
         .detach();
-        let mut threads = crate::sample_data::threads();
-        if !project.as_os_str().is_empty() {
-            let workspace = WorkspaceTarget::from_folder(project.clone());
-            for thread in &mut threads {
-                thread.workspace = workspace.clone();
-            }
-        }
         let mut shell = Self {
             wallpaper: WallpaperState::new(wallpaper, saved.wallpaper_settings),
-            next_id: threads.len() as ThreadId,
-            threads,
+            next_id: 0,
+            threads: Vec::new(),
             tabs: vec![Tab::new(Place::Home)],
             active: 0,
             message,
@@ -281,7 +247,6 @@ impl Shell {
             usage: cx.new(|_| UsageStack::default()),
             updates: cx.new(UpdateBanner::new),
             transcript: motion::Glide::new(),
-            playback: Playback::Idle,
             engine: EngineState::Checking,
             following: HashMap::new(),
             tree: FileTree::new(project.clone()),
@@ -299,8 +264,6 @@ impl Shell {
             environment,
             attachments: Vec::new(),
             copied: CopyFeedback::None,
-            teams: crate::sample_data::teams(),
-            open_team: TeamSelection::None,
             tab_scroll: ScrollHandle::new(),
             project_files: ProjectFiles::Unloaded,
             folded_sections: Vec::new(),
@@ -316,7 +279,6 @@ impl Shell {
         shell.apply_theme(window, cx);
         shell.find_engine(cx);
         Self::read_desktop_shade(window, cx);
-        shell.start_playback(cx);
         cx.observe_window_bounds(window, |shell, window, cx| {
             let place = WindowPlace::of(window.window_bounds());
             if place != shell.window_place {
@@ -582,7 +544,6 @@ impl Shell {
     ) {
         match command {
             AppCommand::NewThread => self.navigate_to(Place::Home, window, cx),
-            AppCommand::NewTeam => self.open_team(TeamTarget::New, window, cx),
             AppCommand::OpenPalette => self.open_palette(window, cx),
             AppCommand::Settings => self.navigate_to(Place::Settings, window, cx),
             AppCommand::Fullscreen => window.toggle_fullscreen(),
@@ -658,19 +619,6 @@ impl Render for Shell {
                     &self.filtered_commands(cx),
                     Self::callback(cx, Self::execute_command),
                     Self::action(cx, Self::close_palette),
-                )
-                .into_any_element(),
-            ),
-            Overlay::Team(dialog) => Some(
-                team_dialog::render(
-                    dialog,
-                    team_dialog::Place {
-                        project: ui::file_name(&self.project),
-                        machine: "This machine",
-                        named: self.team_named(cx),
-                    },
-                    Self::callback(cx, Self::handle_team_action),
-                    cx,
                 )
                 .into_any_element(),
             ),

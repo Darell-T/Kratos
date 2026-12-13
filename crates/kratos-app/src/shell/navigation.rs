@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::{App, AppContext, Context, Entity, Focusable, IntoElement, SharedString, Window};
 use gpui_base::input::InputEvent;
 
-use super::{Overlay, Shell, TeamSelection};
+use super::{Overlay, Shell};
 use crate::{
     assets::Icon,
     pull_page::PullPage,
@@ -13,7 +13,7 @@ use crate::{
     sheet::View,
     sidebar::{
         self, Facts, OnSidebarAction, RowActivity, RowMode, RowSelection, Section, SidebarAction,
-        SidebarProps, TeamSidebarAction, ThreadAction, ThreadRow,
+        SidebarProps, ThreadAction, ThreadRow,
     },
     threads::{Place, Tab, Thread, ThreadId},
     title_bar::{
@@ -155,28 +155,9 @@ impl Shell {
             SidebarAction::NewThreadInProject(folder) => {
                 self.new_thread_in_project(folder, window, cx);
             }
-            SidebarAction::Team(team) => self.handle_team_sidebar_action(team, window, cx),
             SidebarAction::Thread(thread) => self.handle_thread_action(thread, window, cx),
         }
         cx.notify();
-    }
-
-    fn handle_team_sidebar_action(
-        &mut self,
-        action: TeamSidebarAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match action {
-            TeamSidebarAction::OpenDialog(target) => self.open_team(target, window, cx),
-            TeamSidebarAction::Toggle(at) => {
-                self.open_team = if self.open_team == TeamSelection::Open(at) {
-                    TeamSelection::None
-                } else {
-                    TeamSelection::Open(at)
-                };
-            }
-        }
     }
 
     fn handle_thread_action(
@@ -473,7 +454,7 @@ impl Shell {
         let mode = match &self.overlay {
             Overlay::ThreadMenu(id) => RowMode::Menu(*id),
             Overlay::Renaming(id, input) => RowMode::Renaming(*id, input),
-            Overlay::None | Overlay::Palette(_) | Overlay::Team(_) => RowMode::Normal,
+            Overlay::None | Overlay::Palette(_) => RowMode::Normal,
         };
         let on_action: OnSidebarAction = Self::callback(cx, Self::handle_sidebar_action);
         sidebar::sidebar(
@@ -484,8 +465,6 @@ impl Shell {
                 scroll: &self.sidebar_scroll,
                 engine: self.engine.link_status(),
                 folded: &self.folded_sections,
-                teams: &self.teams,
-                open_team: self.open_team.index(),
             },
             &on_action,
         )

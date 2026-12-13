@@ -338,11 +338,7 @@ impl Shell {
     }
 
     fn open_at(&mut self, path: SharedString, line: Option<u32>, cx: &mut Context<Self>) {
-        let diff = self
-            .current_changes()
-            .into_iter()
-            .find(|diff| diff.path == path.as_ref());
-        let view = View::open(path.clone(), diff, line, &self.project);
+        let view = View::open(path.clone(), None, line, &self.project);
         let target = self.project.join(path.as_ref());
         let target_line = view.line();
         self.panes
@@ -630,7 +626,7 @@ impl Shell {
         self.panes.column_motion.set_visible(column_visible);
         let card_progress = self.panes.card_motion.progress(window);
         let column_progress = self.panes.column_motion.progress(window);
-        let changes = self.current_changes();
+        let changes: [&'static Diff; 0] = [];
         let panel_width = f32::from(panel_size(window, self.sidebar_open()).width);
         let last_column = self.panes.last_column;
         let preferred_and_min = if last_column.has_sheet() {

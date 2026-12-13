@@ -9,7 +9,6 @@ crates/kratos-app/src/sheet.rs::Contents: independent UI sheet projections for c
 crates/kratos-app/src/sheet.rs::View::Diff: diff viewer pairs optional selected line range with independent undoability flag
 crates/kratos-app/src/sheet.rs::View::File: file viewer tracks independent search-match line and user line-range selection
 crates/kratos-app/src/sheet/open_in.rs::OpenIn: editor dropdown visibility toggles independently of the currently aimed file and line
-crates/kratos-app/src/team.rs::Team: optional team picture and optional orchestrator seat are configured independently
 crates/kratos-app/src/terminal.rs::Places: independent PATH, SystemRoot, and SHELL environment variable lookups
 crates/kratos-app/src/terminal_panel.rs::TerminalPanel: shell menu, startup error, IME composition, hovered link, and search state toggle independently
 crates/kratos-app/src/updates.rs::UpdateBanner: startup version-check task and user-triggered install queue task run independently

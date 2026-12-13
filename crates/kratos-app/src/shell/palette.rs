@@ -21,9 +21,6 @@ impl Shell {
     }
 
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.overlay, Overlay::Team(_)) {
-            return;
-        }
         if matches!(self.overlay, Overlay::Palette(_)) {
             self.close_palette(window, cx);
             return;
@@ -147,7 +144,6 @@ impl Shell {
             }
             (Overlay::Renaming(..), "escape") => self.finish_rename(false, window, cx),
             (Overlay::ThreadMenu(_), "escape") => self.overlay = Overlay::None,
-            (Overlay::Team(_), "escape") => self.escape_team_dialog(window, cx),
             _ => return,
         }
         cx.stop_propagation();

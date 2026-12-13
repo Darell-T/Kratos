@@ -119,7 +119,6 @@ pub(crate) enum PaneCommand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AppCommand {
     NewThread,
-    NewTeam,
     OpenPalette,
     Settings,
     Fullscreen,
@@ -135,7 +134,7 @@ pub(crate) struct PaletteEntry {
     pub(crate) command: AppCommand,
 }
 
-pub(crate) fn palette_entries() -> [PaletteEntry; 9] {
+pub(crate) fn palette_entries() -> [PaletteEntry; 8] {
     [
         PaletteEntry {
             icon: Icon::PEN,
@@ -148,12 +147,6 @@ pub(crate) fn palette_entries() -> [PaletteEntry; 9] {
             label: "New tab",
             run: palette::Run::NewTab,
             command: AppCommand::Tab(TabCommand::New),
-        },
-        PaletteEntry {
-            icon: Icon::USERS,
-            label: "New team",
-            run: palette::Run::NewTeam,
-            command: AppCommand::NewTeam,
         },
         PaletteEntry {
             icon: Icon::TERMINAL,
