@@ -5,7 +5,7 @@ use kratos_claude_client::{
 use kratos_protocol::{Provider, ThreadId, Timestamp};
 use uuid::Uuid;
 
-use super::actor::{Actor, Done, Reply};
+use super::actor::{Actor, Reply, UsageDone};
 use super::threads::Rejection;
 use super::{ClaudeSettings, ProviderError, limits, permissions, wire};
 use crate::usage::timestamp_of_unix;
@@ -51,11 +51,12 @@ impl Actor {
                 Ok((plan, read)) => (plan, Ok(read)),
                 Err(error) => (None, Err(error)),
             };
-            Done::UsageProbed {
+            UsageDone::Probed {
                 generation,
                 plan,
                 result,
             }
+            .into()
         });
     }
 
@@ -104,12 +105,13 @@ impl Actor {
         let (claude, plan) = (open.claude.clone(), open.plan.clone());
         let generation = self.usage.generation(Provider::Claude);
         self.spawn(async move {
-            Done::UsageRead {
+            UsageDone::Read {
                 generation,
                 plan,
                 result: claude.usage().await,
                 reply,
             }
+            .into()
         });
     }
 
@@ -173,10 +175,15 @@ impl Actor {
             return;
         };
         if let Some(turn) = thread.running_turn_mut() {
-            turn.rejection = (info.status == RateLimitStatus::Rejected).then(|| Rejection {
-                resets_at: info.resets_at.and_then(timestamp_of_unix),
-                is_using_overage: info.is_using_overage == Some(true),
-            });
+            turn.rejection = if info.status != RateLimitStatus::Rejected {
+                Rejection::None
+            } else if info.is_using_overage == Some(true) {
+                Rejection::UsingOverage
+            } else {
+                Rejection::HardLimit {
+                    resets_at: info.resets_at.and_then(timestamp_of_unix),
+                }
+            };
         }
         let plan = thread.open().and_then(|open| open.plan.clone());
         if !self.is_signed_in(plan.as_deref()) {

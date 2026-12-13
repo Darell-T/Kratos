@@ -5,13 +5,15 @@ use kratos_protocol::{
     AccessLimit, Approval, ApprovalDecision, ApprovalId, ApprovalOutcome, ApprovalRequest,
     QuestionId, QuestionOutcome, ThreadId, TurnId,
 };
-use kratos_store::{Settle, StoreError, ThreadWrite};
+use kratos_store::Settle;
 use uuid::Uuid;
 
 use super::actor::Actor;
-use super::policy::{self, CommandRequest, Verdict};
+use super::policy::{self, CommandRequest, SandboxWidening, Verdict};
 use super::servers::ServerKey;
 use super::{ProviderError, wire};
+use crate::providers::recovery::{Closed, settle_closed};
+use crate::providers::requests::{check_question_limit, stored_approval, stored_question};
 
 pub(super) struct WaitingApproval {
     request: IncomingRequest,
@@ -44,12 +46,6 @@ impl ApprovalAnswer {
 pub(super) struct WaitingRequests {
     approvals: HashMap<ApprovalId, WaitingApproval>,
     questions: HashMap<QuestionId, IncomingRequest>,
-}
-
-#[derive(Default)]
-pub(super) struct Closed {
-    pub approvals: Vec<ApprovalId>,
-    pub questions: Vec<QuestionId>,
 }
 
 impl WaitingRequests {
@@ -121,9 +117,7 @@ impl Actor {
                     let thread = &self.threads[&thread_id];
                     let ask = CommandRequest {
                         command: params.command.as_deref(),
-                        reason: params.reason.as_deref(),
-                        wants_more_permissions: !access.paths.is_empty(),
-                        wants_network: access.network.is_some(),
+                        widening: SandboxWidening::from_access(params.reason.is_some(), &access),
                     };
                     policy::decide_command(thread.turn_settings(), &ask, self.settings.platform)
                 };
@@ -283,7 +277,7 @@ impl Actor {
         let Some((thread_id, waiting)) =
             self.take_waiting(|requests| requests.approvals.remove(&approval_id))
         else {
-            return self.recorded_approval(&approval_id).await;
+            return stored_approval(&self.store, &approval_id).await;
         };
         let outcome = {
             let approval_id = approval_id.clone();
@@ -301,47 +295,26 @@ impl Actor {
         outcome
     }
 
-    async fn recorded_approval(
-        &self,
-        approval_id: &ApprovalId,
-    ) -> Result<ApprovalOutcome, ProviderError> {
-        let lookup = approval_id.clone();
-        self.store
-            .call(move |store| store.approval(&lookup))
-            .await?
-            .map(|stored| stored.outcome)
-            .ok_or_else(|| ProviderError::UnknownApproval(approval_id.clone()))
-    }
-
     pub(super) async fn answer(
         &mut self,
         question_id: QuestionId,
         answers: BTreeMap<String, Vec<String>>,
         limit: Option<AccessLimit>,
     ) -> Result<QuestionOutcome, ProviderError> {
-        let asking_thread = self.threads.values().find(|thread| {
-            thread
-                .waiting_requests()
-                .any(|requests| requests.questions.contains_key(&question_id))
-        });
-        if let (Some(limit), Some(thread)) = (limit, asking_thread)
-            && !limit.covers(thread.turn_settings().access())
-        {
-            return Err(ProviderError::Forbidden(
-                "A thread cannot answer a question running with more permission than its own."
-                    .to_owned(),
-            ));
-        }
+        let asking_access = self
+            .threads
+            .values()
+            .find(|thread| {
+                thread
+                    .waiting_requests()
+                    .any(|requests| requests.questions.contains_key(&question_id))
+            })
+            .map(|thread| thread.turn_settings().access());
+        check_question_limit(limit, asking_access)?;
         let Some((thread_id, request)) =
             self.take_waiting(|requests| requests.questions.remove(&question_id))
         else {
-            let lookup = question_id.clone();
-            return self
-                .store
-                .call(move |store| store.question(&lookup))
-                .await?
-                .map(|stored| stored.outcome)
-                .ok_or(ProviderError::UnknownQuestion(question_id));
+            return stored_question(&self.store, &question_id).await;
         };
         let outcome = self
             .write(&thread_id, move |write| {
@@ -368,18 +341,4 @@ impl Actor {
 fn refuse(request: IncomingRequest) {
     let refusal = wire::refusal(&request.request);
     request.answer(refusal);
-}
-
-pub(super) fn settle_closed(
-    write: &mut ThreadWrite<'_>,
-    closed: &Closed,
-    reason: &str,
-) -> Result<(), StoreError> {
-    for approval in &closed.approvals {
-        write.settle_approval(approval, Settle::Close(reason.to_owned()))?;
-    }
-    for question in &closed.questions {
-        write.settle_question(question, Settle::Close(reason.to_owned()))?;
-    }
-    Ok(())
 }

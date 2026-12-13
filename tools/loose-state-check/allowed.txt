@@ -3,16 +3,8 @@
 
 crates/kratos-claude-client/src/connection.rs::Exit: the OS exit code and the reason Kratos ended the session are separate facts, and every pair happens
 crates/kratos-claude-client/src/launch.rs::Launch: the model and the effort are separate CLI flags, and a launch may pass either, both, or neither
-crates/kratos-engine/src/providers/claude/ends.rs::TurnEnd: the context usage and the parsed report come from separate parts of the result, and either may be missing
-crates/kratos-engine/src/providers/claude/recovery.rs::Settling: the turn the log shows running and whether the process began a turn are separate observations
-crates/kratos-engine/src/providers/claude/recovery.rs::Unfinished: the running turn and the stored session id are separate store facts
-crates/kratos-engine/src/providers/claude/threads.rs::EndedWork: a stop can be under way with or without a running turn
 crates/kratos-engine/src/providers/claude/threads.rs::OpenSession: the account's plan and a due report are unrelated
-crates/kratos-engine/src/providers/claude/threads.rs::Rejection: the reset time and the overage flag are separate fields of one rate limit event
-crates/kratos-engine/src/providers/claude/threads.rs::RunningTurn: the latest refusal and the answering model come from separate events
 crates/kratos-engine/src/providers/claude/threads.rs::SessionConfig: the model and the report format are separate launch options
-crates/kratos-engine/src/providers/claude/threads.rs::ThreadState: whether the store holds the session and the last context window are unrelated
-crates/kratos-engine/src/providers/codex/policy.rs::CommandRequest: the command, the reason, and the two asks are separate parts of Codex's request, in any combination
 crates/kratos-engine/src/providers/codex/recovery.rs::EndingTurn: whether the user stopped the turn and its last context report are unrelated
 crates/kratos-engine/src/providers/codex/threads.rs::TurnWork: the context report and the last reply arrive separately, and either may be missing
 crates/kratos-store/src/threads.rs::ActiveThreadState: a turn may run while the queue is paused, and the queue may pause with no turn

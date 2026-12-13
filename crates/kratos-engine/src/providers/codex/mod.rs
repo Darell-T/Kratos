@@ -28,16 +28,16 @@ use kratos_protocol::{
     ThreadSettings,
 };
 use kratos_store::StoreError;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use crate::hub::Hub;
 use crate::mcp::McpServer;
-use crate::providers::{Continued, MAX_PENDING_MESSAGES, ProviderError, Sent};
+use crate::providers::commands::CommandClient;
+use crate::providers::{Continued, ProviderError, Sent};
 use crate::store_thread::StoreThread;
 use crate::usage::{LimitStop, UsageTracker};
 
-pub use profiles::ProtectedFolders;
-pub(crate) use profiles::{resolve_destination, sandbox_may_write};
+pub use crate::providers::ProtectedFolders;
 
 #[derive(Clone, Debug)]
 pub struct CodexSettings {
@@ -54,7 +54,7 @@ pub struct CodexSettings {
 
 #[derive(Clone)]
 pub struct CodexProvider {
-    commands: mpsc::Sender<actor::Command>,
+    commands: CommandClient<actor::Command>,
 }
 
 const QUEUED_COMMANDS: usize = 64;
@@ -70,22 +70,12 @@ pub async fn start(
     let (actor, uncertain) =
         actor::Actor::recover(settings, hub, store, usage, limit_stops).await?;
     tokio::spawn(actor.run(inbox, uncertain));
-    Ok(CodexProvider { commands })
+    Ok(CodexProvider {
+        commands: CommandClient::new(commands),
+    })
 }
 
 impl CodexProvider {
-    async fn ask<T>(
-        &self,
-        command: impl FnOnce(oneshot::Sender<Result<T, ProviderError>>) -> actor::Command,
-    ) -> Result<T, ProviderError> {
-        let (reply, result) = oneshot::channel();
-        self.commands
-            .send(command(reply))
-            .await
-            .map_err(|_| ProviderError::Stopped)?;
-        result.await.map_err(|_| ProviderError::Stopped)?
-    }
-
     pub async fn send(
         &self,
         thread_id: ThreadId,
@@ -93,14 +83,9 @@ impl CodexProvider {
         input: Vec<MessageInput>,
         origin: MessageOrigin,
     ) -> Result<Sent, ProviderError> {
-        self.ask(|reply| actor::Command::Send {
-            thread_id,
-            message_id,
-            input,
-            origin,
-            reply,
-        })
-        .await
+        self.commands
+            .send(thread_id, message_id, input, origin)
+            .await
     }
 
     pub async fn steer(
@@ -108,12 +93,7 @@ impl CodexProvider {
         thread_id: ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
-        self.ask(|reply| actor::Command::Steer {
-            thread_id,
-            message_id,
-            reply,
-        })
-        .await
+        self.commands.steer(thread_id, message_id).await
     }
 
     pub async fn remove(
@@ -121,12 +101,7 @@ impl CodexProvider {
         thread_id: ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
-        self.ask(|reply| actor::Command::Remove {
-            thread_id,
-            message_id,
-            reply,
-        })
-        .await
+        self.commands.remove(thread_id, message_id).await
     }
 
     pub async fn retry(
@@ -134,12 +109,7 @@ impl CodexProvider {
         thread_id: ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
-        self.ask(|reply| actor::Command::Retry {
-            thread_id,
-            message_id,
-            reply,
-        })
-        .await
+        self.commands.retry(thread_id, message_id).await
     }
 
     pub async fn discard(
@@ -147,24 +117,23 @@ impl CodexProvider {
         thread_id: ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
-        self.ask(|reply| {
-            actor::Command::Deferrable(actor::DeferrableCommand::Discard {
-                thread_id,
-                message_id,
-                reply,
+        self.commands
+            .ask(|reply| {
+                actor::Command::Deferrable(actor::DeferrableCommand::Discard {
+                    thread_id,
+                    message_id,
+                    reply,
+                })
             })
-        })
-        .await
+            .await
     }
 
     pub async fn stop(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::Stop { thread_id, reply })
-            .await
+        self.commands.stop(thread_id).await
     }
 
     pub async fn resume(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::Resume { thread_id, reply })
-            .await
+        self.commands.resume(thread_id).await
     }
 
     pub async fn set_settings(
@@ -172,35 +141,26 @@ impl CodexProvider {
         thread_id: ThreadId,
         settings: ThreadSettings,
     ) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::SetSettings {
-            thread_id,
-            settings,
-            reply,
-        })
-        .await
+        self.commands.set_settings(thread_id, settings).await
     }
 
     pub(crate) async fn check_settings(
         &self,
         settings: ThreadSettings,
     ) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::CheckSettings { settings, reply })
-            .await
+        self.commands.check_settings(settings).await
     }
 
     pub async fn access(&self, thread_id: ThreadId) -> Result<AccessLimit, ProviderError> {
-        self.ask(|reply| actor::Command::Access { thread_id, reply })
-            .await
+        self.commands.access(thread_id).await
     }
 
     pub async fn runs_background_work(&self, thread_id: ThreadId) -> Result<bool, ProviderError> {
-        self.ask(|reply| actor::Command::RunsBackgroundWork { thread_id, reply })
-            .await
+        self.commands.runs_background_work(thread_id).await
     }
 
     pub async fn close_archived(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::Close { thread_id, reply })
-            .await
+        self.commands.close_archived(thread_id).await
     }
 
     pub async fn decide(
@@ -208,12 +168,7 @@ impl CodexProvider {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
     ) -> Result<ApprovalOutcome, ProviderError> {
-        self.ask(|reply| actor::Command::Decide {
-            approval_id,
-            decision,
-            reply,
-        })
-        .await
+        self.commands.decide(approval_id, decision).await
     }
 
     pub async fn answer(
@@ -222,20 +177,15 @@ impl CodexProvider {
         answers: BTreeMap<String, Vec<String>>,
         limit: Option<AccessLimit>,
     ) -> Result<QuestionOutcome, ProviderError> {
-        self.ask(|reply| actor::Command::Answer {
-            question_id,
-            answers,
-            limit,
-            reply,
-        })
-        .await
+        self.commands.answer(question_id, answers, limit).await
     }
 
     pub async fn skills(&self, thread_id: ThreadId) -> Result<Vec<Skill>, ProviderError> {
-        self.ask(|reply| {
-            actor::Command::Deferrable(actor::DeferrableCommand::Skills { thread_id, reply })
-        })
-        .await
+        self.commands
+            .ask(|reply| {
+                actor::Command::Deferrable(actor::DeferrableCommand::Skills { thread_id, reply })
+            })
+            .await
     }
 
     pub async fn run_command(
@@ -244,22 +194,24 @@ impl CodexProvider {
         command: Vec<String>,
         timeout: Duration,
     ) -> Result<CommandResult, ProviderError> {
-        self.ask(|reply| {
-            actor::Command::Deferrable(actor::DeferrableCommand::Run {
-                thread_id,
-                command,
-                timeout,
-                reply,
+        self.commands
+            .ask(|reply| {
+                actor::Command::Deferrable(actor::DeferrableCommand::Run {
+                    thread_id,
+                    command,
+                    timeout,
+                    reply,
+                })
             })
-        })
-        .await
+            .await
     }
 
     pub async fn refresh_usage(&self) -> Result<(), ProviderError> {
-        self.ask(|reply| {
-            actor::Command::Deferrable(actor::DeferrableCommand::RefreshUsage { reply })
-        })
-        .await
+        self.commands
+            .ask(|reply| {
+                actor::Command::Deferrable(actor::DeferrableCommand::RefreshUsage { reply })
+            })
+            .await
     }
 
     pub(crate) async fn continue_thread(
@@ -267,23 +219,14 @@ impl CodexProvider {
         thread_id: ThreadId,
         continuation_id: ContinuationId,
     ) -> Result<Continued, ProviderError> {
-        self.ask(|reply| actor::Command::Continue {
-            thread_id,
-            continuation_id,
-            reply,
-        })
-        .await
+        self.commands
+            .continue_thread(thread_id, continuation_id)
+            .await
     }
 
     pub async fn shutdown(&self) {
-        let (reply, done) = oneshot::channel();
-        if self
-            .commands
-            .send(actor::Command::Shutdown { reply })
-            .await
-            .is_ok()
-        {
-            let _ = done.await;
-        }
+        self.commands
+            .shutdown(|reply| actor::Command::Shutdown { reply })
+            .await;
     }
 }

@@ -1,77 +1,33 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;
 
 use kratos_claude_client::{
     Claude, DeliveredMessages, Incoming, Initialized, RequestError, TranscriptError, UsageRead,
 };
-use kratos_protocol::{
-    AccessLimit, ApprovalDecision, ApprovalId, ApprovalOutcome, ContinuationId, Message, MessageId,
-    MessageInput, MessageOrigin, QuestionId, QuestionOutcome, ThreadId, ThreadSettings,
-};
+use kratos_protocol::{Message, MessageId, ThreadId};
 use kratos_store::{StoreError, ThreadWrite};
 use tokio::sync::{mpsc, oneshot};
 
 use super::recovery::Settling;
 use super::session::fail_all;
 use super::threads::{SessionConfig, StopId, ThreadState, Waiter};
-use super::{ClaudeSettings, Continued, ProviderError, Sent};
+use super::{ClaudeSettings, ProviderError};
 use crate::hub::Hub;
+pub(super) use crate::providers::commands::Reply;
+use crate::providers::commands::{CommonCommand, QueueCommand, ThreadCommand};
 use crate::store_thread::StoreThread;
 use crate::usage::{LimitStop, UsageTracker};
 
 const QUEUED_FRAMES: usize = 256;
 const IDLE_CHECK_EVERY: Duration = Duration::from_secs(60);
 
-pub(super) type Reply<T> = oneshot::Sender<Result<T, ProviderError>>;
-
 pub(super) enum Command {
-    Decide {
-        approval_id: ApprovalId,
-        decision: ApprovalDecision,
-        reply: Reply<ApprovalOutcome>,
-    },
-    Answer {
-        question_id: QuestionId,
-        answers: BTreeMap<String, Vec<String>>,
-        limit: Option<AccessLimit>,
-        reply: Reply<QuestionOutcome>,
-    },
-    Send {
-        thread_id: ThreadId,
-        message_id: MessageId,
-        input: Vec<MessageInput>,
-        origin: MessageOrigin,
-        reply: Reply<Sent>,
-    },
-    Steer {
-        thread_id: ThreadId,
-        message_id: MessageId,
-        reply: Reply<Message>,
-    },
-    Remove {
-        thread_id: ThreadId,
-        message_id: MessageId,
-        reply: Reply<Message>,
-    },
-    Retry {
-        thread_id: ThreadId,
-        message_id: MessageId,
-        reply: Reply<Message>,
-    },
+    Common(CommonCommand),
     Discard {
         thread_id: ThreadId,
         message_id: MessageId,
         reply: Reply<Message>,
-    },
-    Stop {
-        thread_id: ThreadId,
-        reply: Reply<()>,
-    },
-    Continue {
-        thread_id: ThreadId,
-        continuation_id: ContinuationId,
-        reply: Reply<Continued>,
     },
     RefreshAccountUsage {
         reply: Reply<()>,
@@ -86,34 +42,21 @@ pub(super) enum Command {
         thread_id: ThreadId,
         waiter: Waiter,
     },
-    Resume {
-        thread_id: ThreadId,
-        reply: Reply<()>,
-    },
-    SetSettings {
-        thread_id: ThreadId,
-        settings: ThreadSettings,
-        reply: Reply<()>,
-    },
-    CheckSettings {
-        settings: ThreadSettings,
-        reply: Reply<()>,
-    },
-    Access {
-        thread_id: ThreadId,
-        reply: Reply<AccessLimit>,
-    },
-    RunsBackgroundWork {
-        thread_id: ThreadId,
-        reply: Reply<bool>,
-    },
-    Close {
-        thread_id: ThreadId,
-        reply: Reply<()>,
-    },
     Shutdown {
         reply: oneshot::Sender<()>,
     },
+}
+
+impl From<QueueCommand> for Command {
+    fn from(command: QueueCommand) -> Self {
+        Self::Common(CommonCommand::Queue(command))
+    }
+}
+
+impl From<ThreadCommand> for Command {
+    fn from(command: ThreadCommand) -> Self {
+        Self::Common(CommonCommand::Thread(command))
+    }
 }
 
 pub(super) struct SessionEvent {
@@ -136,14 +79,7 @@ pub(super) enum TranscriptWork {
     },
 }
 
-pub(super) enum Done {
-    Opened {
-        thread_id: ThreadId,
-        epoch: u64,
-        config: SessionConfig,
-        result: Result<Box<Connected>, String>,
-        connect_finished: oneshot::Sender<()>,
-    },
+pub(super) enum TurnDone {
     Sent {
         thread_id: ThreadId,
         epoch: u64,
@@ -159,30 +95,57 @@ pub(super) enum Done {
         thread_id: ThreadId,
         stop_id: StopId,
     },
-    RestartDue {
-        thread_id: ThreadId,
-    },
     ReportOverdue {
         thread_id: ThreadId,
         epoch: u64,
         report_id: super::threads::ReportId,
+    },
+}
+
+pub(super) enum UsageDone {
+    Read {
+        generation: u64,
+        plan: Option<String>,
+        result: Result<UsageRead, RequestError>,
+        reply: Option<Reply<()>>,
+    },
+    Probed {
+        generation: u64,
+        plan: Option<String>,
+        result: Result<UsageRead, String>,
+    },
+}
+
+pub(super) enum Done {
+    Opened {
+        thread_id: ThreadId,
+        epoch: u64,
+        config: SessionConfig,
+        result: Result<Box<Connected>, String>,
+        connect_finished: oneshot::Sender<()>,
+    },
+    Turn(TurnDone),
+    RestartDue {
+        thread_id: ThreadId,
     },
     Transcript {
         thread_id: ThreadId,
         work: TranscriptWork,
         result: Result<DeliveredMessages, TranscriptError>,
     },
-    UsageRead {
-        generation: u64,
-        plan: Option<String>,
-        result: Result<UsageRead, RequestError>,
-        reply: Option<Reply<()>>,
-    },
-    UsageProbed {
-        generation: u64,
-        plan: Option<String>,
-        result: Result<UsageRead, String>,
-    },
+    Usage(UsageDone),
+}
+
+impl From<TurnDone> for Done {
+    fn from(done: TurnDone) -> Self {
+        Self::Turn(done)
+    }
+}
+
+impl From<UsageDone> for Done {
+    fn from(done: UsageDone) -> Self {
+        Self::Usage(done)
+    }
 }
 
 pub(super) enum ProviderLifecycle {
@@ -285,7 +248,6 @@ impl Actor {
         });
     }
 
-    // #lizard forgives
     async fn on_done(&mut self, done: Done) {
         match done {
             Done::Opened {
@@ -298,36 +260,50 @@ impl Actor {
                 self.on_opened(thread_id, epoch, config, result, connect_finished)
                     .await
             }
-            Done::Sent {
-                thread_id,
-                epoch,
-                message_id,
-                result,
-            } => self.on_sent(thread_id, epoch, message_id, result).await,
-            Done::Interrupted {
-                thread_id,
-                stop_id,
-                result,
-            } => self.on_interrupted(&thread_id, stop_id, result),
-            Done::StopExpired { thread_id, stop_id } => self.on_stop_expired(&thread_id, stop_id),
+            Done::Turn(turn) => self.on_turn_done(turn).await,
             Done::RestartDue { thread_id } => self.on_restart_due(thread_id).await,
-            Done::ReportOverdue {
-                thread_id,
-                epoch,
-                report_id,
-            } => self.on_report_overdue(&thread_id, epoch, report_id).await,
             Done::Transcript {
                 thread_id,
                 work,
                 result,
             } => self.on_transcript(thread_id, work, result).await,
-            Done::UsageRead {
+            Done::Usage(usage) => self.on_usage_done(usage),
+        }
+    }
+
+    async fn on_turn_done(&mut self, done: TurnDone) {
+        match done {
+            TurnDone::Sent {
+                thread_id,
+                epoch,
+                message_id,
+                result,
+            } => self.on_sent(thread_id, epoch, message_id, result).await,
+            TurnDone::Interrupted {
+                thread_id,
+                stop_id,
+                result,
+            } => self.on_interrupted(&thread_id, stop_id, result),
+            TurnDone::StopExpired { thread_id, stop_id } => {
+                self.on_stop_expired(&thread_id, stop_id)
+            }
+            TurnDone::ReportOverdue {
+                thread_id,
+                epoch,
+                report_id,
+            } => self.on_report_overdue(&thread_id, epoch, report_id).await,
+        }
+    }
+
+    fn on_usage_done(&mut self, done: UsageDone) {
+        match done {
+            UsageDone::Read {
                 generation,
                 plan,
                 result,
                 reply,
             } => self.on_usage_read(generation, plan, result, reply),
-            Done::UsageProbed {
+            UsageDone::Probed {
                 generation,
                 plan,
                 result,
@@ -639,5 +615,87 @@ mod tests {
             closed.unwrap();
         }
         assert!(matches!(archived.await, Ok(Ok(()))));
+    }
+
+    #[tokio::test]
+    async fn background_turn_and_record_run_preserve_state_when_write_fails() {
+        let mut env = setup_actor(Duration::ZERO);
+        env.actor.load(&env.thread_id).await.unwrap();
+        let config = SessionConfig::of(&env.actor.threads[&env.thread_id].settings);
+        env.actor
+            .open_session(&env.thread_id, config, Vec::new())
+            .await
+            .unwrap();
+        let opened = env.actor.completions.recv().await.unwrap();
+        env.actor.on_done(opened).await;
+        if let Some(open) = env
+            .actor
+            .threads
+            .get_mut(&env.thread_id)
+            .and_then(ThreadState::open_mut)
+        {
+            open.report = Some(super::super::threads::DueReport {
+                id: super::super::threads::ReportId(uuid::Uuid::new_v4()),
+                finished_tasks: vec!["kept-task".into()],
+                holds_queue: true,
+            });
+        }
+
+        env.actor
+            .write(&env.thread_id, |write| write.archive())
+            .await
+            .unwrap();
+        env.actor.start_background_turn(&env.thread_id).await;
+        let report_preserved = env.actor.threads[&env.thread_id]
+            .open()
+            .and_then(|open| open.report.as_ref())
+            .is_some_and(|report| report.finished_tasks == ["kept-task"]);
+        assert!(
+            report_preserved,
+            "start_background_turn wiped open.report on write failure"
+        );
+
+        let turn_id = kratos_protocol::TurnId::new("t-bug3".into());
+        if let Some(open) = env
+            .actor
+            .threads
+            .get_mut(&env.thread_id)
+            .and_then(ThreadState::open_mut)
+        {
+            open.work
+                .start_background_turn(turn_id, ThreadSettings::default());
+        }
+        if let Some(turn) = env
+            .actor
+            .threads
+            .get_mut(&env.thread_id)
+            .and_then(ThreadState::running_turn_mut)
+        {
+            turn.changes.record(&kratos_protocol::AgentItem::Command {
+                id: "cmd-1".into(),
+                command: "echo hi".into(),
+                cwd: None,
+                status: kratos_protocol::ItemStatus::Completed,
+                output: kratos_protocol::CappedText::new("", 0),
+                exit_code: Some(0),
+            });
+        }
+
+        let recorded = env
+            .actor
+            .record_run(
+                &env.thread_id,
+                Vec::new(),
+                Some(super::super::ends::TurnEnd::interrupted()),
+            )
+            .await;
+        assert!(recorded.is_err());
+        let activity = env.actor.threads[&env.thread_id]
+            .running_turn()
+            .expect("turn remains active when write fails")
+            .changes
+            .snapshot()
+            .activity;
+        assert_eq!(activity, kratos_protocol::EditActivity::RanCommand);
     }
 }

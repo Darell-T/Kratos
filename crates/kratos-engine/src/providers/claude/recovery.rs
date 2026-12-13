@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::Instant;
 
@@ -8,26 +8,44 @@ use kratos_claude_client::{
 use kratos_protocol::{
     MessageId, MessageStatus, PauseReason, Provider, ThreadId, TurnId, TurnOutcome,
 };
-use kratos_store::{Store, StoreError, ThreadWrite};
+use kratos_store::{StoreError, ThreadWrite};
 use tokio::sync::mpsc;
 
 use super::actor::{Actor, Done, TranscriptWork};
 use super::ends::{TurnEnd, end_turn};
 use super::session::answer_stops;
-use super::threads::{EndedWork, OpenSession, ProcessProgress};
+use super::threads::{EndedTurn, EndedWork, OpenSession, ProcessProgress};
 use super::{ClaudeSettings, wire};
 use crate::hub::Hub;
 use crate::providers::changes::ChangesRecorder;
 use crate::providers::queue::{mark_refused, mark_uncertain, pause_if_waiting};
+use crate::providers::recovery::{ThreadRecovery, settle_closed, unfinished_threads};
 use crate::store_thread::StoreThread;
 use crate::usage::{LimitStop, UsageTracker};
 
 const RESTARTED: &str = "Kratos restarted before Claude confirmed it had the message";
 
+pub(super) enum DeliveryTarget {
+    FreshProcess,
+    StartedProcess { run: Option<TurnId> },
+}
+
+impl DeliveryTarget {
+    fn running_turn(&self) -> Option<&TurnId> {
+        match self {
+            DeliveryTarget::FreshProcess => None,
+            DeliveryTarget::StartedProcess { run } => run.as_ref(),
+        }
+    }
+
+    fn began_turn(&self) -> bool {
+        matches!(self, DeliveryTarget::StartedProcess { .. })
+    }
+}
+
 pub(super) struct Settling {
     pub sent: Vec<MessageId>,
-    pub run: Option<TurnId>,
-    pub began_turn: bool,
+    pub target: DeliveryTarget,
     pub reason: String,
 }
 
@@ -59,22 +77,31 @@ pub(super) fn settle_messages(
         .map(|message| message.id)
         .collect();
     for message_id in &settling.sent {
-        if !submitting.contains(message_id) {
-            continue;
+        if submitting.contains(message_id) {
+            settle_one(write, message_id.clone(), settling, delivered)?;
         }
-        let message_id = message_id.clone();
-        let native = wire::native_id(&message_id).to_string();
-        match verdict(&native, delivered, settling.began_turn) {
-            Verdict::Delivered => {
-                let turn_id = settling
-                    .run
-                    .clone()
-                    .unwrap_or_else(|| wire::turn_of(&message_id));
-                write.set_message_status(&message_id, MessageStatus::Accepted { turn_id })?;
-            }
-            Verdict::NeverTaken => mark_refused(write, message_id, settling.reason.clone())?,
-            Verdict::Uncertain => mark_uncertain(write, message_id, settling.reason.clone())?,
+    }
+    Ok(())
+}
+
+fn settle_one(
+    write: &mut ThreadWrite<'_>,
+    message_id: MessageId,
+    settling: &Settling,
+    delivered: &DeliveredMessages,
+) -> Result<(), StoreError> {
+    let native = wire::native_id(&message_id).to_string();
+    match verdict(&native, delivered, settling.target.began_turn()) {
+        Verdict::Delivered => {
+            let turn_id = settling
+                .target
+                .running_turn()
+                .cloned()
+                .unwrap_or_else(|| wire::turn_of(&message_id));
+            write.set_message_status(&message_id, MessageStatus::Accepted { turn_id })?;
         }
+        Verdict::NeverTaken => mark_refused(write, message_id, settling.reason.clone())?,
+        Verdict::Uncertain => mark_uncertain(write, message_id, settling.reason.clone())?,
     }
     Ok(())
 }
@@ -87,38 +114,13 @@ impl Actor {
         usage: UsageTracker,
         limit_stops: mpsc::UnboundedSender<LimitStop>,
     ) -> Result<Actor, StoreError> {
-        let unfinished = store.call(unfinished_claude_work).await?;
+        let unfinished = store
+            .call(|store| unfinished_threads(store, Provider::Claude))
+            .await?;
         for (thread_id, work) in unfinished {
             let delivered = read_transcript(&settings.claude_home, &thread_id, &work).await;
-            let settling = Settling {
-                sent: work.sending,
-                run: work.running,
-                began_turn: true,
-                reason: RESTARTED.to_owned(),
-            };
             hub.write(thread_id, move |write| {
-                for id in work.approvals {
-                    write.settle_approval(
-                        &id,
-                        kratos_store::Settle::Close("Kratos restarted".into()),
-                    )?;
-                }
-                for id in work.questions {
-                    write.settle_question(
-                        &id,
-                        kratos_store::Settle::Close("Kratos restarted".into()),
-                    )?;
-                }
-                if let Some(turn_id) = settling.run.clone() {
-                    write.complete_turn(
-                        turn_id,
-                        TurnOutcome::Interrupted,
-                        ChangesRecorder::default().finish(),
-                        None,
-                    )?;
-                    pause_if_waiting(write, PauseReason::Interrupted)?;
-                }
-                settle_messages(write, &settling, &delivered)
+                settle_recovery(write, work, delivered)
             })
             .await?;
         }
@@ -137,9 +139,7 @@ impl Actor {
         let OpenSession { progress, work, .. } = *open;
         let EndedWork {
             in_flight,
-            turn_id: run,
-            changes,
-            stopped,
+            turn,
             stop_waiters,
         } = work.end();
         answer_stops(stop_waiters);
@@ -149,40 +149,70 @@ impl Actor {
                 .restarts
                 .failed(Instant::now(), self.settings.restart_wait, reason.clone());
         }
-        if in_flight.is_empty() && run.is_none() {
+        self.settle_exit(
+            thread_id,
+            in_flight,
+            turn,
+            progress,
+            closed_by_kratos,
+            reason,
+        )
+        .await;
+    }
+
+    async fn settle_exit(
+        &mut self,
+        thread_id: &ThreadId,
+        in_flight: Vec<super::threads::InFlight>,
+        turn: EndedTurn,
+        progress: ProcessProgress,
+        closed_by_kratos: bool,
+        reason: String,
+    ) {
+        if in_flight.is_empty() && matches!(turn, EndedTurn::None) {
             if closed_by_kratos {
                 self.dispatch(thread_id).await;
             }
             return;
         }
+        let sent: Vec<MessageId> = in_flight
+            .into_iter()
+            .map(|flight| flight.message_id)
+            .collect();
         let settling = Settling {
-            sent: in_flight
-                .into_iter()
-                .map(|flight| flight.message_id)
-                .collect(),
-            run: run.clone(),
-            began_turn: progress != ProcessProgress::Fresh,
+            sent,
+            target: settling_target(progress, &turn),
             reason: reason.clone(),
         };
-        let ended = self
-            .write(thread_id, move |write| match run {
-                Some(turn_id) => {
-                    let end = if stopped {
-                        TurnEnd::interrupted()
-                    } else {
-                        TurnEnd::failed(reason)
-                    };
-                    end_turn(write, turn_id, end, changes)
-                }
-                None => write
-                    .pause(PauseReason::Unavailable { error: reason })
-                    .map(|_| ()),
-            })
-            .await;
-        if ended.is_err() {
-            return;
+        if self.write_ended(thread_id, turn, reason).await.is_ok() {
+            self.settle_from_transcript(thread_id, settling);
         }
-        self.settle_from_transcript(thread_id, settling);
+    }
+
+    async fn write_ended(
+        &mut self,
+        thread_id: &ThreadId,
+        turn: EndedTurn,
+        reason: String,
+    ) -> Result<(), super::ProviderError> {
+        self.write(thread_id, move |write| match turn {
+            EndedTurn::Running {
+                id,
+                changes,
+                stopped,
+            } => {
+                let end = if stopped {
+                    TurnEnd::interrupted()
+                } else {
+                    TurnEnd::failed(reason)
+                };
+                end_turn(write, id, end, changes)
+            }
+            EndedTurn::None => write
+                .pause(PauseReason::Unavailable { error: reason })
+                .map(|_| ()),
+        })
+        .await
     }
 
     fn settle_from_transcript(&mut self, thread_id: &ThreadId, settling: Settling) {
@@ -237,67 +267,172 @@ impl Actor {
     }
 }
 
-struct Unfinished {
-    approvals: Vec<kratos_protocol::ApprovalId>,
-    questions: Vec<kratos_protocol::QuestionId>,
-    running: Option<TurnId>,
-    sending: Vec<MessageId>,
-    folder: String,
-    session: Option<String>,
-}
-
-fn unfinished_claude_work(store: &mut Store) -> Result<BTreeMap<ThreadId, Unfinished>, StoreError> {
-    let mut found: BTreeMap<ThreadId, (Option<TurnId>, Vec<MessageId>)> = BTreeMap::new();
-    for (thread_id, turn_id) in store.threads_with_running_turns()? {
-        found.entry(thread_id).or_default().0 = Some(turn_id);
-    }
-    for (thread_id, message_id) in store.submitting_messages()? {
-        found.entry(thread_id).or_default().1.push(message_id);
-    }
-    let mut unfinished = BTreeMap::new();
-    for (thread_id, (running, sending)) in found {
-        let thread = store.provider_thread(&thread_id)?;
-        if thread.thread.provider == Provider::Claude {
-            let approvals = store
-                .waiting_approvals(&thread_id)?
-                .into_iter()
-                .map(|approval| approval.id)
-                .collect();
-            let questions = store
-                .waiting_questions(&thread_id)?
-                .into_iter()
-                .map(|question| question.id)
-                .collect();
-            unfinished.insert(
-                thread_id,
-                Unfinished {
-                    approvals,
-                    questions,
-                    running,
-                    sending,
-                    folder: thread.folder,
-                    session: thread.native_id,
-                },
-            );
+fn settling_target(progress: ProcessProgress, turn: &EndedTurn) -> DeliveryTarget {
+    if progress == ProcessProgress::Fresh {
+        DeliveryTarget::FreshProcess
+    } else {
+        DeliveryTarget::StartedProcess {
+            run: turn.id().cloned(),
         }
     }
-    Ok(unfinished)
+}
+
+fn settle_recovery(
+    write: &mut ThreadWrite<'_>,
+    work: ThreadRecovery,
+    delivered: DeliveredMessages,
+) -> Result<(), StoreError> {
+    settle_closed(write, &work.requests, "Kratos restarted")?;
+    let settling = Settling {
+        sent: work.sending,
+        target: DeliveryTarget::StartedProcess {
+            run: work.running_turn.clone(),
+        },
+        reason: RESTARTED.to_owned(),
+    };
+    if let Some(turn_id) = work.running_turn {
+        write.complete_turn(
+            turn_id,
+            TurnOutcome::Interrupted,
+            ChangesRecorder::default().finish(),
+            None,
+        )?;
+        pause_if_waiting(write, PauseReason::Interrupted)?;
+    }
+    settle_messages(write, &settling, &delivered)
 }
 
 async fn read_transcript(
     claude_home: &Path,
     thread_id: &ThreadId,
-    work: &Unfinished,
+    work: &ThreadRecovery,
 ) -> DeliveredMessages {
     let cut_off = DeliveredMessages {
         ids: HashSet::new(),
         incomplete: true,
     };
-    let session = match work.session.as_deref().map(str::parse::<SessionId>) {
+    let session = match work
+        .thread
+        .native_id
+        .as_deref()
+        .map(str::parse::<SessionId>)
+    {
         Some(Ok(stored)) => stored,
         Some(Err(_)) => return cut_off,
         None => wire::first_session(thread_id),
     };
-    let path = transcript_path(claude_home, Path::new(&work.folder), session);
+    let path = transcript_path(claude_home, Path::new(&work.thread.folder), session);
     delivered_message_ids(&path).await.unwrap_or(cut_off)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kratos_protocol::{
+        Approval, ApprovalId, ApprovalOutcome, ApprovalRequest, AskReason, CreateThread,
+        CreateWorkspace, ExtraAccess, ThreadSettings, TurnOrigin,
+    };
+    use kratos_store::{NewPlace, Store};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn recover_settles_orphan_waiting_requests_without_running_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut store = Store::open(&root.path().join("kratos")).unwrap();
+        let workspace: CreateWorkspace =
+            serde_json::from_value(json!({ "name": "project", "path": folder })).unwrap();
+        let workspace = store.create_workspace(&workspace).unwrap();
+        let mut request: CreateThread = serde_json::from_value(
+            json!({ "workspaceId": workspace.id, "title": "chat", "provider": "claude" }),
+        )
+        .unwrap();
+        request.settings = Some(ThreadSettings::default());
+        let thread_id = store
+            .create_thread(
+                &request,
+                &NewPlace::ProjectFolder {
+                    folder: workspace.path,
+                },
+            )
+            .unwrap()
+            .id;
+
+        let (store_thread, jobs) = crate::store_thread::channel();
+        std::thread::spawn(move || jobs.run(store));
+        let hub = Hub::new(store_thread.clone());
+        let turn_id = TurnId::new("orphan-turn".into());
+        let approval_id = ApprovalId::new("orphan-approval".into());
+        let expected_id = approval_id.clone();
+        hub.write(thread_id.clone(), move |write| {
+            write.start_turn(turn_id.clone(), TurnOrigin::Messages)?;
+            write.request_approval(Approval {
+                id: expected_id,
+                turn_id: turn_id.clone(),
+                request: ApprovalRequest::Permissions {
+                    reason: Some("test".into()),
+                    access: ExtraAccess::default(),
+                },
+                why: AskReason::AskEveryAction,
+            })?;
+            write.complete_turn(
+                turn_id,
+                TurnOutcome::Completed,
+                ChangesRecorder::default().finish(),
+                None,
+            )
+        })
+        .await
+        .unwrap();
+
+        let unfinished = store_thread
+            .call(|store| unfinished_threads(store, Provider::Claude))
+            .await
+            .unwrap();
+        assert_eq!(
+            unfinished[&thread_id].requests.approvals,
+            vec![approval_id.clone()]
+        );
+
+        let (limit_stops, _stops) = mpsc::unbounded_channel();
+        let settings = ClaudeSettings {
+            protected: crate::providers::ProtectedFolders::new(
+                root.path().join("kratos"),
+                None,
+                None,
+            ),
+            program: fake_agents::executable("fake-claude"),
+            release_feed: "file:///unused".into(),
+            claude_home: root.path().join("home"),
+            env_set: Vec::new(),
+            stop_timeout: std::time::Duration::from_secs(5),
+            idle_close: std::time::Duration::from_secs(60),
+            report_turn_wait: std::time::Duration::from_secs(5),
+            control_timeout: std::time::Duration::from_secs(5),
+            max_line_bytes: kratos_claude_client::MAX_LINE_BYTES,
+            restart_wait: std::time::Duration::from_millis(1),
+            max_restarts: 5,
+        };
+
+        let _actor = Actor::recover(
+            settings,
+            hub,
+            store_thread.clone(),
+            UsageTracker::default(),
+            limit_stops,
+        )
+        .await
+        .unwrap();
+
+        let stored = store_thread
+            .call(move |store| store.approval(&approval_id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(stored.outcome, ApprovalOutcome::Closed { .. }),
+            "{stored:?}"
+        );
+    }
 }

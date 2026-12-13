@@ -1,6 +1,6 @@
 use kratos_protocol::{AgentItem, EditActivity, FileChangeKind, ItemStatus, TurnChanges};
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ChangesRecorder {
     files: Vec<String>,
     activity: EditActivity,
@@ -44,6 +44,10 @@ impl ChangesRecorder {
                 EditActivity::EditedAfterCommand
             }
         };
+    }
+
+    pub(super) fn snapshot(&self) -> TurnChanges {
+        self.clone().finish()
     }
 
     pub(super) fn finish(self) -> TurnChanges {

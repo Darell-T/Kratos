@@ -3,7 +3,7 @@ use std::path::Path;
 
 use kratos_protocol::{AskReason, Permission, ThreadSettings};
 
-use super::codex::{ProtectedFolders, sandbox_may_write};
+use super::paths::{ProtectedFolders, sandbox_may_write};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Destination {

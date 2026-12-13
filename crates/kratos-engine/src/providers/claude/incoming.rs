@@ -14,52 +14,46 @@ impl Actor {
             epoch,
             incoming,
         } = event;
-        let current = self
+        if self
             .threads
             .get(&thread_id)
-            .is_some_and(|thread| thread.epoch == epoch && thread.open().is_some());
-        if !current {
-            return;
-        }
-        if let Some(open) = self
-            .threads
-            .get_mut(&thread_id)
-            .and_then(ThreadState::open_mut)
+            .is_some_and(|thread| thread.epoch == epoch && thread.open().is_some())
         {
-            open.last_active = Instant::now();
+            if let Some(open) = self
+                .threads
+                .get_mut(&thread_id)
+                .and_then(ThreadState::open_mut)
+            {
+                open.last_active = Instant::now();
+            }
+            self.dispatch_incoming(&thread_id, incoming).await;
         }
+    }
+
+    async fn dispatch_incoming(&mut self, thread_id: &ThreadId, incoming: Incoming) {
         match incoming {
-            Incoming::Message(message) => self.on_message(&thread_id, message).await,
-            Incoming::Control(control) => self.on_control(&thread_id, control).await,
+            Incoming::Message(message) => self.on_message(thread_id, message).await,
+            Incoming::Control(control) => self.on_control(thread_id, control).await,
             Incoming::Cancelled { id } => {
                 let _ = self
-                    .close_requests(&thread_id, Some(&id), "Claude no longer needs an answer")
+                    .close_requests(thread_id, Some(&id), "Claude no longer needs an answer")
                     .await;
             }
             Incoming::Oversized { bytes } => {
                 let why = format!("Claude sent a line of {bytes} bytes, more than Kratos reads");
-                self.close_unread(&thread_id, why).await;
+                self.close_unread(thread_id, why).await;
             }
             Incoming::Unreadable(error) => {
                 let why = format!("Claude sent a line Kratos cannot read: {error}");
-                self.close_unread(&thread_id, why).await;
+                self.close_unread(thread_id, why).await;
             }
-            Incoming::Exited(exit) => self.on_exit(&thread_id, exit).await,
+            Incoming::Exited(exit) => self.on_exit(thread_id, exit).await,
         }
     }
 
     async fn on_message(&mut self, thread_id: &ThreadId, message: StreamMessage) {
         match message {
-            StreamMessage::Init(_) => {
-                self.note_turn_began(thread_id);
-                let nothing_in_flight = self.threads[thread_id]
-                    .open()
-                    .is_some_and(|open| !open.work.has_in_flight());
-                if nothing_in_flight {
-                    self.start_background_turn(thread_id).await;
-                }
-            }
-
+            StreamMessage::Init(_) => self.on_init(thread_id).await,
             StreamMessage::Replay { uuid } => {
                 self.note_turn_began(thread_id);
                 self.on_replay(thread_id, &uuid).await;
@@ -83,6 +77,16 @@ impl Actor {
                 self.on_background(thread_id, background).await;
             }
             StreamMessage::Unrecognized { .. } => {}
+        }
+    }
+
+    async fn on_init(&mut self, thread_id: &ThreadId) {
+        self.note_turn_began(thread_id);
+        let nothing_in_flight = self.threads[thread_id]
+            .open()
+            .is_some_and(|open| !open.work.has_in_flight());
+        if nothing_in_flight {
+            self.start_background_turn(thread_id).await;
         }
     }
 

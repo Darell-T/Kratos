@@ -26,17 +26,28 @@ pub(super) enum Decision {
 }
 
 pub(super) fn decide(settings: &ThreadSettings, action: Action) -> Decision {
-    match (action, settings.plan_mode, settings.permission) {
-        (Action::Question, _, _) => Decision::Question,
-        (Action::File(destination), _, _) => {
+    match action {
+        Action::Question => Decision::Question,
+        Action::Free => Decision::Allow,
+        Action::Invalid => Decision::Deny,
+        Action::Unchecked => Decision::Ask(AskReason::Unchecked),
+        Action::File(destination) => {
             writes::asks(settings, destination).map_or(Decision::Allow, Decision::Ask)
         }
-        (Action::Free, _, _) => Decision::Allow,
+        Action::ProtectedRead
+        | Action::ExitPlan
+        | Action::Command { .. }
+        | Action::Read
+        | Action::Fetch => decide_mode(settings, action),
+    }
+}
+
+fn decide_mode(settings: &ThreadSettings, action: Action) -> Decision {
+    match (action, settings.plan_mode, settings.permission) {
         (Action::ProtectedRead, false, Permission::FullAccess) => Decision::Allow,
-        (Action::Invalid | Action::ProtectedRead, _, _) => Decision::Deny,
+        (Action::ProtectedRead, _, _) => Decision::Deny,
         (Action::ExitPlan, true, _) => Decision::Deny,
         (Action::Command { flagged: true }, _, _) => Decision::Ask(AskReason::Dangerous),
-        (Action::Unchecked, _, _) => Decision::Ask(AskReason::Unchecked),
         (Action::Read, true, _) => Decision::Allow,
         (_, true, _) | (_, _, Permission::AskMe) => Decision::Ask(AskReason::AskEveryAction),
         _ => Decision::Allow,
@@ -51,74 +62,74 @@ mod tests {
     fn every_permission_and_plan_mode_obeys_the_complete_tool_table() {
         for permission in Permission::ALL {
             for plan_mode in [false, true] {
-                let settings = ThreadSettings {
-                    permission,
-                    plan_mode,
-                    ..ThreadSettings::default()
-                };
-                let ordinary = if permission == Permission::AskMe || plan_mode {
-                    Decision::Ask(AskReason::AskEveryAction)
-                } else {
-                    Decision::Allow
-                };
-                let read = if plan_mode || permission != Permission::AskMe {
-                    Decision::Allow
-                } else {
-                    Decision::Ask(AskReason::AskEveryAction)
-                };
-                assert_eq!(
-                    decide(&settings, Action::Read),
-                    read,
-                    "{permission:?}, plan {plan_mode}"
-                );
-                assert_eq!(decide(&settings, Action::Free), Decision::Allow);
-                for action in [
-                    Action::Fetch,
-                    Action::File(Destination::Inside),
-                    Action::Command { flagged: false },
-                ] {
-                    assert_eq!(
-                        decide(&settings, action.clone()),
-                        ordinary,
-                        "{permission:?}, plan {plan_mode}, {action:?}"
-                    );
-                }
-                assert_eq!(decide(&settings, Action::Question), Decision::Question);
-                assert_eq!(decide(&settings, Action::Invalid), Decision::Deny);
-                assert_eq!(
-                    decide(&settings, Action::ProtectedRead),
-                    if permission == Permission::FullAccess && !plan_mode {
-                        Decision::Allow
-                    } else {
-                        Decision::Deny
-                    }
-                );
-                assert_eq!(
-                    decide(&settings, Action::Unchecked),
-                    Decision::Ask(AskReason::Unchecked)
-                );
-                assert_eq!(
-                    decide(
-                        &settings,
-                        Action::File(Destination::Protected("credentials".into()))
-                    ),
-                    Decision::Ask(AskReason::ProtectedFolder {
-                        path: "credentials".into()
-                    })
-                );
-                assert_eq!(
-                    decide(&settings, Action::Command { flagged: true }),
-                    Decision::Ask(AskReason::Dangerous)
-                );
-                assert_eq!(
-                    decide(&settings, Action::ExitPlan),
-                    if plan_mode {
-                        Decision::Deny
-                    } else {
-                        ordinary.clone()
-                    }
-                );
+                assert_policy_row(permission, plan_mode);
             }
         }
+    }
+
+    fn assert_policy_row(permission: Permission, plan_mode: bool) {
+        let settings = ThreadSettings {
+            permission,
+            plan_mode,
+            ..ThreadSettings::default()
+        };
+        let (ordinary, read, protected_read, exit_plan) = expected_row(permission, plan_mode);
+        assert_eq!(decide(&settings, Action::Read), read);
+        assert_eq!(decide(&settings, Action::Free), Decision::Allow);
+        for action in [
+            Action::Fetch,
+            Action::File(Destination::Inside),
+            Action::Command { flagged: false },
+        ] {
+            assert_eq!(decide(&settings, action), ordinary);
+        }
+        assert_eq!(decide(&settings, Action::Question), Decision::Question);
+        assert_eq!(decide(&settings, Action::Invalid), Decision::Deny);
+        assert_eq!(decide(&settings, Action::ProtectedRead), protected_read);
+        assert_eq!(
+            decide(&settings, Action::Unchecked),
+            Decision::Ask(AskReason::Unchecked)
+        );
+        assert_eq!(
+            decide(
+                &settings,
+                Action::File(Destination::Protected("credentials".into()))
+            ),
+            Decision::Ask(AskReason::ProtectedFolder {
+                path: "credentials".into()
+            })
+        );
+        assert_eq!(
+            decide(&settings, Action::Command { flagged: true }),
+            Decision::Ask(AskReason::Dangerous)
+        );
+        assert_eq!(decide(&settings, Action::ExitPlan), exit_plan);
+    }
+
+    fn expected_row(
+        permission: Permission,
+        plan_mode: bool,
+    ) -> (Decision, Decision, Decision, Decision) {
+        let ordinary = if permission == Permission::AskMe || plan_mode {
+            Decision::Ask(AskReason::AskEveryAction)
+        } else {
+            Decision::Allow
+        };
+        let read = if plan_mode || permission != Permission::AskMe {
+            Decision::Allow
+        } else {
+            Decision::Ask(AskReason::AskEveryAction)
+        };
+        let protected = if permission == Permission::FullAccess && !plan_mode {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        };
+        let exit_plan = if plan_mode {
+            Decision::Deny
+        } else {
+            ordinary.clone()
+        };
+        (ordinary, read, protected, exit_plan)
     }
 }

@@ -32,21 +32,20 @@ use kratos_protocol::{
     ThreadId, ThreadSettings,
 };
 use kratos_store::StoreError;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use crate::hub::Hub;
+use crate::providers::commands::CommandClient;
 use crate::providers::{Continued, ProviderError, Sent};
 use crate::store_thread::StoreThread;
 use crate::usage::{LimitStop, UsageTracker};
 use threads::Waiter;
 
-use crate::providers::MAX_PENDING_MESSAGES;
-
 pub use wire::native_id;
 
 #[derive(Clone, Debug)]
 pub struct ClaudeSettings {
-    pub protected: super::codex::ProtectedFolders,
+    pub protected: crate::providers::ProtectedFolders,
     pub program: PathBuf,
     pub release_feed: String,
     pub claude_home: PathBuf,
@@ -64,7 +63,7 @@ const QUEUED_COMMANDS: usize = 64;
 
 #[derive(Clone)]
 pub struct ClaudeProvider {
-    commands: mpsc::Sender<actor::Command>,
+    commands: CommandClient<actor::Command>,
     release: Arc<release::Release>,
 }
 
@@ -84,7 +83,10 @@ pub async fn start(
     });
     let actor = actor::Actor::recover(settings, hub, store, usage, limit_stops).await?;
     tokio::spawn(actor.run(inbox));
-    Ok(ClaudeProvider { commands, release })
+    Ok(ClaudeProvider {
+        commands: CommandClient::new(commands),
+        release,
+    })
 }
 
 impl ClaudeProvider {
@@ -93,12 +95,7 @@ impl ClaudeProvider {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
     ) -> Result<ApprovalOutcome, ProviderError> {
-        self.ask(|reply| actor::Command::Decide {
-            approval_id,
-            decision,
-            reply,
-        })
-        .await
+        self.commands.decide(approval_id, decision).await
     }
 
     pub async fn answer(
@@ -107,24 +104,7 @@ impl ClaudeProvider {
         answers: BTreeMap<String, Vec<String>>,
         limit: Option<AccessLimit>,
     ) -> Result<QuestionOutcome, ProviderError> {
-        self.ask(|reply| actor::Command::Answer {
-            question_id,
-            answers,
-            limit,
-            reply,
-        })
-        .await
-    }
-    async fn ask<T>(
-        &self,
-        command: impl FnOnce(oneshot::Sender<Result<T, ProviderError>>) -> actor::Command,
-    ) -> Result<T, ProviderError> {
-        let (reply, result) = oneshot::channel();
-        self.commands
-            .send(command(reply))
-            .await
-            .map_err(|_| ProviderError::Stopped)?;
-        result.await.map_err(|_| ProviderError::Stopped)?
+        self.commands.answer(question_id, answers, limit).await
     }
 
     pub async fn send(
@@ -134,14 +114,9 @@ impl ClaudeProvider {
         input: Vec<MessageInput>,
         origin: MessageOrigin,
     ) -> Result<Sent, ProviderError> {
-        self.ask(|reply| actor::Command::Send {
-            thread_id,
-            message_id,
-            input,
-            origin,
-            reply,
-        })
-        .await
+        self.commands
+            .send(thread_id, message_id, input, origin)
+            .await
     }
 
     pub async fn steer(
@@ -149,12 +124,7 @@ impl ClaudeProvider {
         thread_id: ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
-        self.ask(|reply| actor::Command::Steer {
-            thread_id,
-            message_id,
-            reply,
-        })
-        .await
+        self.commands.steer(thread_id, message_id).await
     }
 
     pub async fn remove(
@@ -162,12 +132,7 @@ impl ClaudeProvider {
         thread_id: ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
-        self.ask(|reply| actor::Command::Remove {
-            thread_id,
-            message_id,
-            reply,
-        })
-        .await
+        self.commands.remove(thread_id, message_id).await
     }
 
     pub async fn retry(
@@ -175,12 +140,7 @@ impl ClaudeProvider {
         thread_id: ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
-        self.ask(|reply| actor::Command::Retry {
-            thread_id,
-            message_id,
-            reply,
-        })
-        .await
+        self.commands.retry(thread_id, message_id).await
     }
 
     pub async fn discard(
@@ -188,22 +148,21 @@ impl ClaudeProvider {
         thread_id: ThreadId,
         message_id: MessageId,
     ) -> Result<Message, ProviderError> {
-        self.ask(|reply| actor::Command::Discard {
-            thread_id,
-            message_id,
-            reply,
-        })
-        .await
+        self.commands
+            .ask(|reply| actor::Command::Discard {
+                thread_id,
+                message_id,
+                reply,
+            })
+            .await
     }
 
     pub async fn stop(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::Stop { thread_id, reply })
-            .await
+        self.commands.stop(thread_id).await
     }
 
     pub async fn resume(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::Resume { thread_id, reply })
-            .await
+        self.commands.resume(thread_id).await
     }
 
     pub async fn set_settings(
@@ -211,20 +170,14 @@ impl ClaudeProvider {
         thread_id: ThreadId,
         settings: ThreadSettings,
     ) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::SetSettings {
-            thread_id,
-            settings,
-            reply,
-        })
-        .await
+        self.commands.set_settings(thread_id, settings).await
     }
 
     pub(crate) async fn check_settings(
         &self,
         settings: ThreadSettings,
     ) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::CheckSettings { settings, reply })
-            .await
+        self.commands.check_settings(settings).await
     }
 
     pub(crate) async fn continue_thread(
@@ -232,24 +185,23 @@ impl ClaudeProvider {
         thread_id: ThreadId,
         continuation_id: ContinuationId,
     ) -> Result<Continued, ProviderError> {
-        self.ask(|reply| actor::Command::Continue {
-            thread_id,
-            continuation_id,
-            reply,
-        })
-        .await
+        self.commands
+            .continue_thread(thread_id, continuation_id)
+            .await
     }
 
     pub async fn refresh_usage(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::WhenOpen {
-            thread_id,
-            waiter: Waiter::Usage(reply),
-        })
-        .await
+        self.commands
+            .ask(|reply| actor::Command::WhenOpen {
+                thread_id,
+                waiter: Waiter::Usage(reply),
+            })
+            .await
     }
 
     pub async fn refresh_account_usage(&self) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::RefreshAccountUsage { reply })
+        self.commands
+            .ask(|reply| actor::Command::RefreshAccountUsage { reply })
             .await
     }
 
@@ -262,6 +214,7 @@ impl ClaudeProvider {
         let task = self.release.spawn_update(async move {
             provider.release.check_native().await?;
             provider
+                .commands
                 .ask(|reply| actor::Command::HoldForUpdate { reply })
                 .await?;
             let updated = if provider.release.begin_install() {
@@ -270,6 +223,7 @@ impl ClaudeProvider {
                 Err(ProviderError::Stopped)
             };
             provider
+                .commands
                 .ask(|reply| actor::Command::EndUpdateHold { reply })
                 .await?;
             updated?;
@@ -282,38 +236,30 @@ impl ClaudeProvider {
         &self,
         thread_id: ThreadId,
     ) -> Result<Vec<SlashCommand>, ProviderError> {
-        self.ask(|reply| actor::Command::WhenOpen {
-            thread_id,
-            waiter: Waiter::Commands(reply),
-        })
-        .await
+        self.commands
+            .ask(|reply| actor::Command::WhenOpen {
+                thread_id,
+                waiter: Waiter::Commands(reply),
+            })
+            .await
     }
 
     pub async fn access(&self, thread_id: ThreadId) -> Result<AccessLimit, ProviderError> {
-        self.ask(|reply| actor::Command::Access { thread_id, reply })
-            .await
+        self.commands.access(thread_id).await
     }
 
     pub async fn runs_background_work(&self, thread_id: ThreadId) -> Result<bool, ProviderError> {
-        self.ask(|reply| actor::Command::RunsBackgroundWork { thread_id, reply })
-            .await
+        self.commands.runs_background_work(thread_id).await
     }
 
     pub async fn close_archived(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        self.ask(|reply| actor::Command::Close { thread_id, reply })
-            .await
+        self.commands.close_archived(thread_id).await
     }
 
     pub async fn shutdown(&self) {
         self.release.settle_for_shutdown().await;
-        let (reply, done) = oneshot::channel();
-        if self
-            .commands
-            .send(actor::Command::Shutdown { reply })
-            .await
-            .is_ok()
-        {
-            let _ = done.await;
-        }
+        self.commands
+            .shutdown(|reply| actor::Command::Shutdown { reply })
+            .await;
     }
 }

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::actor::Actor;
 use super::permissions::edit_path;
 use super::shell::{Shell, command_text};
-use crate::providers::codex::resolve_destination;
+use crate::providers::paths::resolve_destination;
 
 const PRE: &str = "kratos-pre";
 const POST: &str = "kratos-post";

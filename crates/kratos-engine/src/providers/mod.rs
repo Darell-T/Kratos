@@ -2,12 +2,17 @@ mod agent;
 mod changes;
 pub mod claude;
 pub mod codex;
+mod commands;
 mod danger;
+mod paths;
 pub(crate) mod queue;
+mod recovery;
+mod requests;
 pub(crate) mod writes;
 
 pub(crate) use agent::Agent;
 pub use agent::Providers;
+pub use paths::ProtectedFolders;
 
 use kratos_protocol::{
     AgentItem, ApprovalId, Message, MessageId, MessageOrigin, Permission, Place, QuestionId,

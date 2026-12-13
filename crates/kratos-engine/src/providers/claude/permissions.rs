@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::super::codex::ProtectedFolders;
+use super::super::paths::ProtectedFolders;
 use super::actor::Actor;
 use super::paths;
 use super::policy::{self, Action, Decision};
@@ -29,33 +29,8 @@ pub(super) fn startup(control: IncomingControl) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Rule {
-    File,
-    Question,
-    ExitPlan,
-    LocalRead,
-    Planning,
-    Web,
-    Command(Shell),
-    Free,
-    Unchecked,
-}
-
-fn rule(tool_name: &str) -> Rule {
-    if let Some(shell) = Shell::of(tool_name) {
-        return Rule::Command(shell);
-    }
-    match tool_name {
-        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => Rule::File,
-        "AskUserQuestion" => Rule::Question,
-        "ExitPlanMode" => Rule::ExitPlan,
-        "Read" | "Glob" | "Grep" => Rule::LocalRead,
-        "TodoWrite" | "EnterPlanMode" => Rule::Planning,
-        "WebFetch" | "WebSearch" => Rule::Web,
-        "ToolSearch" | "Skill" => Rule::Free,
-        _ => Rule::Unchecked,
-    }
+fn is_clean_text(text: &str) -> bool {
+    !text.trim().is_empty() && !text.contains('\0')
 }
 
 pub(super) fn edit_path<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
@@ -64,18 +39,26 @@ pub(super) fn edit_path<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
         "NotebookEdit" => "notebook_path",
         _ => return None,
     };
-    input[key]
-        .as_str()
-        .filter(|path| !path.trim().is_empty() && !path.contains('\0'))
+    input[key].as_str().filter(|path| is_clean_text(path))
 }
 
 fn action(tool: &CanUseTool, folder: &str, protected: &ProtectedFolders) -> Action {
     if !tool.input.is_object() {
         return Action::Invalid;
     }
-    match rule(&tool.tool_name) {
-        Rule::File => file_action(tool, folder, protected),
-        Rule::Question => {
+    if let Some(shell) = Shell::of(&tool.tool_name) {
+        return shell::action(shell, &tool.input);
+    }
+    match tool.tool_name.as_str() {
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => file_action(tool, folder, protected),
+        "Read" | "Glob" | "Grep" => local_read_action(tool, folder, protected),
+        _ => simple_tool_action(tool),
+    }
+}
+
+fn simple_tool_action(tool: &CanUseTool) -> Action {
+    match tool.tool_name.as_str() {
+        "AskUserQuestion" => {
             let validation = kratos_protocol::TurnId::new("validation".into());
             if question(&tool.input, validation).is_some() {
                 Action::Question
@@ -83,13 +66,11 @@ fn action(tool: &CanUseTool, folder: &str, protected: &ProtectedFolders) -> Acti
                 Action::Invalid
             }
         }
-        Rule::ExitPlan => Action::ExitPlan,
-        Rule::LocalRead => local_read_action(tool, folder, protected),
-        Rule::Planning => planning_action(tool),
-        Rule::Web => web_action(tool),
-        Rule::Command(shell) => shell::action(shell, &tool.input),
-        Rule::Free => Action::Free,
-        Rule::Unchecked => Action::Unchecked,
+        "ExitPlanMode" => Action::ExitPlan,
+        "TodoWrite" | "EnterPlanMode" => planning_action(tool),
+        "WebFetch" | "WebSearch" => web_action(tool),
+        "ToolSearch" | "Skill" => Action::Free,
+        _ => Action::Unchecked,
     }
 }
 
@@ -123,19 +104,15 @@ fn read_scope(tool: &CanUseTool, folder: &str, home: Option<&Path>) -> Option<Pa
     let raw = if tool.tool_name == "Read" {
         tool.input["file_path"].as_str()?
     } else {
-        let pattern = tool.input["pattern"].as_str()?;
-        if pattern.trim().is_empty() || pattern.contains('\0') {
-            return None;
-        }
+        tool.input["pattern"]
+            .as_str()
+            .filter(|pattern| is_clean_text(pattern))?;
         match tool.input.get("path") {
             Some(path) => path.as_str()?,
             None => return Some(base.to_path_buf()),
         }
     };
-    if raw.trim().is_empty() || raw.contains('\0') {
-        return None;
-    }
-    paths::expand(raw, base, home)
+    paths::expand(Some(raw).filter(|text| is_clean_text(text))?, base, home)
 }
 
 fn glob_prefix(pattern: &str) -> Option<&str> {
@@ -149,23 +126,23 @@ fn glob_prefix(pattern: &str) -> Option<&str> {
     (!escapes.iter().any(|part| dynamic.contains(part))).then_some(&pattern[..end])
 }
 
+fn glob_scopes(tool: &CanUseTool, scope: &Path, home: Option<&Path>) -> Option<[PathBuf; 2]> {
+    let prefix = tool.input["pattern"].as_str().and_then(glob_prefix)?;
+    let joined = scope.join(prefix);
+    let expanded = paths::expand(prefix, scope, home)?;
+    joined.is_absolute().then_some([joined, expanded])
+}
+
 fn local_read_action(tool: &CanUseTool, folder: &str, protected: &ProtectedFolders) -> Action {
     let Some(scope) = read_scope(tool, folder, protected.home()) else {
         return Action::Invalid;
     };
     let mut searched = vec![scope.clone()];
     if tool.tool_name == "Glob" {
-        let Some(prefix) = tool.input["pattern"].as_str().and_then(glob_prefix) else {
+        let Some(extra) = glob_scopes(tool, &scope, protected.home()) else {
             return Action::Invalid;
         };
-        let joined = scope.join(prefix);
-        let Some(expanded) = paths::expand(prefix, &scope, protected.home()) else {
-            return Action::Invalid;
-        };
-        if !joined.is_absolute() {
-            return Action::Invalid;
-        }
-        searched.extend([joined, expanded]);
+        searched.extend(extra);
     }
     for path in &searched {
         match protected.overlaps(path) {

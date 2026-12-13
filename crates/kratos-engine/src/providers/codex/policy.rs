@@ -8,7 +8,8 @@ use kratos_protocol::{
     AskReason, ExtraAccess, FileChange, FileChangeKind, Permission, ThreadSettings,
 };
 
-use super::profiles::{Profile, ProtectedFolders};
+use super::profiles::Profile;
+use crate::providers::ProtectedFolders;
 use crate::providers::danger;
 use crate::providers::writes::{self, Destination};
 
@@ -22,16 +23,37 @@ pub enum Verdict {
     Decline,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SandboxWidening {
+    #[default]
+    None,
+    Paths,
+    Network,
+    PathsAndNetwork,
+}
+
+impl SandboxWidening {
+    pub(super) fn from_access(has_reason: bool, access: &ExtraAccess) -> Self {
+        match (
+            has_reason || !access.paths.is_empty(),
+            access.network.is_some(),
+        ) {
+            (false, false) => Self::None,
+            (true, false) => Self::Paths,
+            (false, true) => Self::Network,
+            (true, true) => Self::PathsAndNetwork,
+        }
+    }
+
+    fn denies(self, settings: &ThreadSettings) -> bool {
+        matches!(self, Self::Paths) && Profile::for_settings(settings) != Profile::FullAccess
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "Codex asks for more paths and for network access separately, in any combination"
-)]
 pub(super) struct CommandRequest<'a> {
     pub command: Option<&'a str>,
-    pub reason: Option<&'a str>,
-    pub wants_more_permissions: bool,
-    pub wants_network: bool,
+    pub widening: SandboxWidening,
 }
 
 pub(super) fn decide_command(
@@ -39,16 +61,20 @@ pub(super) fn decide_command(
     request: &CommandRequest<'_>,
     platform: DangerousCommandPlatform,
 ) -> Verdict {
-    if sandbox_cannot_grant(settings, request) {
+    if request.widening.denies(settings) {
         return Verdict::Decline;
     }
     if asks_every_action(settings.permission) {
         return Verdict::Ask(AskReason::AskEveryAction);
     }
-    if request.reason.is_some() || request.wants_more_permissions || request.wants_network {
+    if request.widening != SandboxWidening::None {
         return Verdict::Ask(AskReason::Escalation);
     }
-    let Some(words) = request.command.and_then(split_command_text) else {
+    command_verdict(request.command, platform)
+}
+
+fn command_verdict(command: Option<&str>, platform: DangerousCommandPlatform) -> Verdict {
+    let Some(words) = command.and_then(split_command_text) else {
         return Verdict::Ask(AskReason::Unchecked);
     };
     if danger::is_dangerous(&words, platform) {
@@ -70,18 +96,9 @@ pub fn decide_patch(
     let Some(changes) = changes else {
         return Verdict::Ask(AskReason::Unchecked);
     };
-    let mut lands = Destination::Inside;
-    for path in changes.iter().flat_map(changed_paths) {
-        match writes::destination(&folder.join(path), folder, protected) {
-            Ok(Destination::Inside) => {}
-            Ok(Destination::Outside) => lands = Destination::Outside,
-            Ok(guarded @ Destination::Protected(_)) => lands = guarded,
-            Err(_) => return Verdict::Ask(AskReason::Unchecked),
-        }
-        if matches!(lands, Destination::Protected(_)) {
-            break;
-        }
-    }
+    let Ok(lands) = patch_destination(changes, folder, protected) else {
+        return Verdict::Ask(AskReason::Unchecked);
+    };
     if let Some(reason) = writes::asks(settings, lands) {
         return Verdict::Ask(reason);
     }
@@ -91,28 +108,27 @@ pub fn decide_patch(
     Verdict::Accept
 }
 
+fn patch_destination(
+    changes: &[FileChange],
+    folder: &Path,
+    protected: &ProtectedFolders,
+) -> std::io::Result<Destination> {
+    let mut lands = Destination::Inside;
+    for path in changes.iter().flat_map(changed_paths) {
+        match writes::destination(&folder.join(path), folder, protected)? {
+            Destination::Inside => {}
+            Destination::Outside => lands = Destination::Outside,
+            guarded @ Destination::Protected(_) => return Ok(guarded),
+        }
+    }
+    Ok(lands)
+}
+
 pub(super) fn decide_permissions(settings: &ThreadSettings, access: &ExtraAccess) -> Verdict {
-    if denies_sandbox_widening(settings, !access.paths.is_empty(), access.network.is_some()) {
+    if SandboxWidening::from_access(false, access).denies(settings) {
         return Verdict::Decline;
     }
     Verdict::Ask(AskReason::Escalation)
-}
-
-fn sandbox_cannot_grant(settings: &ThreadSettings, request: &CommandRequest<'_>) -> bool {
-    let wants_out = request.reason.is_some() || request.wants_more_permissions;
-    denies_sandbox_widening(settings, wants_out, request.wants_network)
-}
-
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "leaving the sandbox and reaching the network are separate asks, in any combination"
-)]
-fn denies_sandbox_widening(
-    settings: &ThreadSettings,
-    wants_out: bool,
-    wants_network: bool,
-) -> bool {
-    wants_out && !wants_network && Profile::for_settings(settings) != Profile::FullAccess
 }
 
 fn asks_every_action(permission: Permission) -> bool {
@@ -153,9 +169,7 @@ mod tests {
     fn command(text: &str) -> CommandRequest<'_> {
         CommandRequest {
             command: Some(text),
-            reason: None,
-            wants_more_permissions: false,
-            wants_network: false,
+            widening: SandboxWidening::None,
         }
     }
 
@@ -252,15 +266,11 @@ mod tests {
     fn a_request_to_leave_the_sandbox_asks_under_full_access() {
         let escalations = [
             CommandRequest {
-                reason: Some("needs ~/.ssh"),
+                widening: SandboxWidening::Paths,
                 ..command("/bin/bash -lc ls")
             },
             CommandRequest {
-                wants_more_permissions: true,
-                ..command("/bin/bash -lc ls")
-            },
-            CommandRequest {
-                wants_network: true,
+                widening: SandboxWidening::Network,
                 ..command("/bin/bash -lc 'curl example.com'")
             },
         ];
@@ -272,19 +282,12 @@ mod tests {
 
     #[test]
     fn a_sandboxed_thread_declines_a_request_to_leave_the_sandbox_without_asking() {
-        let leaving = [
-            CommandRequest {
-                reason: Some("needs ~/Desktop"),
-                ..command("/bin/bash -lc 'touch ~/Desktop/a'")
-            },
-            CommandRequest {
-                wants_more_permissions: true,
-                ..command("/bin/bash -lc 'touch ~/Desktop/a'")
-            },
-        ];
+        let leaving = CommandRequest {
+            widening: SandboxWidening::Paths,
+            ..command("/bin/bash -lc 'touch ~/Desktop/a'")
+        };
         let network = CommandRequest {
-            reason: Some("needs the registry"),
-            wants_network: true,
+            widening: SandboxWidening::PathsAndNetwork,
             ..command("/bin/bash -lc 'curl example.com'")
         };
         let sandboxed = [
@@ -294,10 +297,8 @@ mod tests {
             settings(Permission::FullAccess, true),
         ];
         for settings in &sandboxed {
-            for request in &leaving {
-                let verdict = decide_command(settings, request, POSIX);
-                assert_eq!(verdict, Verdict::Decline, "{settings:?} {request:?}");
-            }
+            let verdict = decide_command(settings, &leaving, POSIX);
+            assert_eq!(verdict, Verdict::Decline, "{settings:?} {leaving:?}");
             let verdict = decide_command(settings, &network, POSIX);
             assert!(
                 matches!(verdict, Verdict::Ask(_)),
