@@ -1,13 +1,13 @@
 use std::path::Path;
 
 use kratos_claude_client::{DeliveredMessages, transcript_path};
-use kratos_protocol::{Message, MessageId, MessageStatus, ThreadId};
+use kratos_protocol::{Message, MessageId, ThreadId};
 
 use super::ProviderError;
 use super::actor::{Actor, Done, TranscriptWork};
 use super::wire;
 use crate::providers::commands::Reply;
-use crate::providers::queue::{self, QueueHost};
+use crate::providers::queue;
 
 impl Actor {
     pub(super) async fn discard(
@@ -41,18 +41,10 @@ impl Actor {
         thread_id: &ThreadId,
         message_id: &MessageId,
     ) -> Result<Option<std::path::PathBuf>, ProviderError> {
-        self.prepare_thread(thread_id).await?;
-        let message = self.message(thread_id, message_id).await?;
-        if !matches!(message.status, MessageStatus::Unknown { .. }) {
-            return Err(ProviderError::Conflict(
-                "Only a message whose delivery is uncertain can be discarded".into(),
-            ));
-        }
-        if self.threads[thread_id].is_busy() {
-            return Err(ProviderError::Conflict(
-                "Stop the turn before discarding a message".into(),
-            ));
-        }
+        queue::check_discardable(self, thread_id, message_id, |actor| {
+            actor.threads[thread_id].is_busy()
+        })
+        .await?;
         Ok(self.transcript_of(thread_id))
     }
 

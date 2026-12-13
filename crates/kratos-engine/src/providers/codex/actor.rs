@@ -2,9 +2,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use kratos_codex_client::{Codex, Incoming, RequestError, types};
-use kratos_protocol::{
-    CommandResult, ContextLimit, Message, MessageId, MessageStatus, Skill, ThreadId,
-};
+use kratos_protocol::{CommandResult, ContextLimit, Message, MessageId, Skill, ThreadId};
 use kratos_store::{StoreError, ThreadWrite};
 use tokio::sync::{mpsc, oneshot};
 
@@ -111,7 +109,7 @@ pub(super) enum TurnDone {
     },
     StopExpired {
         thread_id: ThreadId,
-        stop_id: uuid::Uuid,
+        stop_id: crate::providers::stops::StopId,
     },
 }
 
@@ -344,19 +342,6 @@ impl Actor {
                 self.on_stop_expired(&thread_id, stop_id)
             }
         }
-    }
-
-    pub(super) async fn set_message_status(
-        &mut self,
-        thread_id: &ThreadId,
-        message_id: &MessageId,
-        status: MessageStatus,
-    ) -> Result<Message, ProviderError> {
-        let message_id = message_id.clone();
-        self.write(thread_id, move |write| {
-            write.set_message_status(&message_id, status)
-        })
-        .await
     }
 
     pub(super) async fn write<T, F>(

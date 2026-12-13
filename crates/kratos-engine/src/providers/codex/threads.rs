@@ -10,6 +10,7 @@ use super::approvals::WaitingRequests;
 use super::profiles::NpmCache;
 use super::recovery::{EndingTurn, RecordedTurnEnd, SettlingTurn};
 use crate::providers::changes::ChangesRecorder;
+use crate::providers::stops::{StopRequest, answer_stops};
 
 pub(super) struct ThreadState {
     pub folder: String,
@@ -176,7 +177,7 @@ impl AttachedThread {
                 ..
             } => {
                 sending.push(message_id);
-                answer_stopped(work.stop.take_waiters());
+                answer_stops(work.stop.take_waiters());
                 (None, work.requests)
             }
             TurnState::Running { turn_id, work } => {
@@ -189,52 +190,6 @@ impl AttachedThread {
             ),
         };
         (sending, running_turn, requests)
-    }
-}
-
-pub(super) fn answer_stopped(stop_waiters: Vec<Reply<()>>) {
-    for waiter in stop_waiters {
-        let _ = waiter.send(Ok(()));
-    }
-}
-
-#[derive(Default)]
-pub(super) enum StopRequest {
-    #[default]
-    NotRequested,
-    Requested {
-        stop_id: uuid::Uuid,
-        waiters: Vec<Reply<()>>,
-    },
-}
-
-impl StopRequest {
-    pub(super) fn request(&mut self, waiter: Option<Reply<()>>) -> Option<uuid::Uuid> {
-        match self {
-            StopRequest::Requested { waiters, .. } => {
-                waiters.extend(waiter);
-                None
-            }
-            StopRequest::NotRequested => {
-                let stop_id = uuid::Uuid::new_v4();
-                *self = StopRequest::Requested {
-                    stop_id,
-                    waiters: waiter.into_iter().collect(),
-                };
-                Some(stop_id)
-            }
-        }
-    }
-
-    pub(super) fn take_waiters(&mut self) -> Vec<Reply<()>> {
-        match self {
-            StopRequest::Requested { waiters, .. } => std::mem::take(waiters),
-            StopRequest::NotRequested => Vec::new(),
-        }
-    }
-
-    pub(super) fn is_requested(&self) -> bool {
-        matches!(self, StopRequest::Requested { .. })
     }
 }
 
@@ -253,7 +208,7 @@ impl TurnWork {
     }
 
     pub(super) fn into_ending(mut self, turn_id: TurnId) -> (EndingTurn, WaitingRequests) {
-        answer_stopped(self.stop.take_waiters());
+        answer_stops(self.stop.take_waiters());
         let ending = EndingTurn {
             stopped: self.stop.is_requested(),
             id: turn_id,

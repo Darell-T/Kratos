@@ -8,6 +8,8 @@ mod paths;
 pub(crate) mod queue;
 mod recovery;
 mod requests;
+mod restarts;
+mod stops;
 pub(crate) mod writes;
 
 pub(crate) use agent::Agent;
@@ -15,11 +17,12 @@ pub use agent::Providers;
 pub use paths::ProtectedFolders;
 
 use kratos_protocol::{
-    AgentItem, ApprovalId, Message, MessageId, MessageOrigin, Permission, Place, QuestionId,
-    ThreadId, TurnId,
+    AgentItem, ApprovalId, ContextUsage, LiveUpdate, Message, MessageId, MessageOrigin, Permission,
+    Place, Provider, QuestionId, ThreadId, TurnId,
 };
-use kratos_store::StoreError;
+use kratos_store::{ProviderThread, StoreError};
 
+use crate::hub::Hub;
 use crate::store_thread::StoreThread;
 use crate::worktrees::check_still_there;
 
@@ -30,6 +33,37 @@ pub(crate) async fn worktree_gone(store: &StoreThread, place: &Place) -> Option<
         .await
         .err()
         .map(|error| error.to_string())
+}
+
+pub(crate) async fn load_stored_thread(
+    store: &StoreThread,
+    thread_id: &ThreadId,
+    expected: Provider,
+    expected_name: &str,
+) -> Result<ProviderThread, ProviderError> {
+    let lookup = thread_id.clone();
+    let stored = store
+        .call(move |store| store.provider_thread(&lookup))
+        .await
+        .map_err(|error| match error {
+            StoreError::UnknownThread(id) => ProviderError::UnknownThread(id),
+            other => ProviderError::Store(other),
+        })?;
+    if stored.thread.provider != expected {
+        return Err(ProviderError::Conflict(format!(
+            "Thread {thread_id} is not a {expected_name} thread"
+        )));
+    }
+    Ok(stored)
+}
+
+pub(crate) fn publish_context(
+    hub: &Hub,
+    thread_id: &ThreadId,
+    turn_id: TurnId,
+    usage: ContextUsage,
+) {
+    hub.publish(thread_id, LiveUpdate::Context { turn_id, usage });
 }
 
 pub(crate) fn report_item(turn_id: &TurnId, report: serde_json::Value) -> AgentItem {

@@ -203,15 +203,9 @@ impl Actor {
             eprintln!("claude: {message}");
             return;
         };
-        let _ = self
-            .write(thread_id, move |write| {
-                write.append(ThreadEventBody::ProviderError {
-                    turn_id,
-                    message,
-                    will_retry,
-                })?;
-                Ok(())
-            })
-            .await;
+        crate::providers::requests::append_provider_error(
+            self, thread_id, turn_id, message, will_retry,
+        )
+        .await;
     }
 }

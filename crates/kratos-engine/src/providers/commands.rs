@@ -89,6 +89,137 @@ pub(crate) enum CommonCommand {
     Thread(ThreadCommand),
 }
 
+pub(crate) async fn forward_frames<I, E>(
+    mut incoming: mpsc::Receiver<I>,
+    frames: mpsc::Sender<E>,
+    mut build: impl FnMut(I) -> E,
+) {
+    while let Some(item) = incoming.recv().await {
+        if frames.send(build(item)).await.is_err() {
+            return;
+        }
+    }
+}
+
+macro_rules! forward_common_methods {
+    () => {
+        pub async fn decide(
+            &self,
+            approval_id: kratos_protocol::ApprovalId,
+            decision: kratos_protocol::ApprovalDecision,
+        ) -> Result<kratos_protocol::ApprovalOutcome, ProviderError> {
+            self.commands.decide(approval_id, decision).await
+        }
+
+        pub async fn answer(
+            &self,
+            question_id: kratos_protocol::QuestionId,
+            answers: std::collections::BTreeMap<String, Vec<String>>,
+            limit: Option<kratos_protocol::AccessLimit>,
+        ) -> Result<kratos_protocol::QuestionOutcome, ProviderError> {
+            self.commands.answer(question_id, answers, limit).await
+        }
+
+        pub async fn send(
+            &self,
+            thread_id: kratos_protocol::ThreadId,
+            message_id: kratos_protocol::MessageId,
+            input: Vec<kratos_protocol::MessageInput>,
+            origin: kratos_protocol::MessageOrigin,
+        ) -> Result<crate::providers::Sent, ProviderError> {
+            self.commands
+                .send(thread_id, message_id, input, origin)
+                .await
+        }
+
+        pub async fn steer(
+            &self,
+            thread_id: kratos_protocol::ThreadId,
+            message_id: kratos_protocol::MessageId,
+        ) -> Result<kratos_protocol::Message, ProviderError> {
+            self.commands.steer(thread_id, message_id).await
+        }
+
+        pub async fn remove(
+            &self,
+            thread_id: kratos_protocol::ThreadId,
+            message_id: kratos_protocol::MessageId,
+        ) -> Result<kratos_protocol::Message, ProviderError> {
+            self.commands.remove(thread_id, message_id).await
+        }
+
+        pub async fn retry(
+            &self,
+            thread_id: kratos_protocol::ThreadId,
+            message_id: kratos_protocol::MessageId,
+        ) -> Result<kratos_protocol::Message, ProviderError> {
+            self.commands.retry(thread_id, message_id).await
+        }
+
+        pub async fn stop(
+            &self,
+            thread_id: kratos_protocol::ThreadId,
+        ) -> Result<(), ProviderError> {
+            self.commands.stop(thread_id).await
+        }
+
+        pub async fn resume(
+            &self,
+            thread_id: kratos_protocol::ThreadId,
+        ) -> Result<(), ProviderError> {
+            self.commands.resume(thread_id).await
+        }
+
+        pub async fn set_settings(
+            &self,
+            thread_id: kratos_protocol::ThreadId,
+            settings: kratos_protocol::ThreadSettings,
+        ) -> Result<(), ProviderError> {
+            self.commands.set_settings(thread_id, settings).await
+        }
+
+        pub(crate) async fn check_settings(
+            &self,
+            settings: kratos_protocol::ThreadSettings,
+        ) -> Result<(), ProviderError> {
+            self.commands.check_settings(settings).await
+        }
+
+        pub async fn access(
+            &self,
+            thread_id: kratos_protocol::ThreadId,
+        ) -> Result<kratos_protocol::AccessLimit, ProviderError> {
+            self.commands.access(thread_id).await
+        }
+
+        pub async fn runs_background_work(
+            &self,
+            thread_id: kratos_protocol::ThreadId,
+        ) -> Result<bool, ProviderError> {
+            self.commands.runs_background_work(thread_id).await
+        }
+
+        pub async fn close_archived(
+            &self,
+            thread_id: kratos_protocol::ThreadId,
+        ) -> Result<(), ProviderError> {
+            self.commands.close_archived(thread_id).await
+        }
+
+        pub(crate) async fn continue_thread(
+            &self,
+            thread_id: kratos_protocol::ThreadId,
+            continuation_id: kratos_protocol::ContinuationId,
+        ) -> Result<crate::providers::Continued, ProviderError> {
+            self.commands
+                .continue_thread(thread_id, continuation_id)
+                .await
+        }
+    };
+}
+
+pub(crate) use forward_common_methods;
+
 pub(crate) async fn ask<C, T>(
     commands: &mpsc::Sender<C>,
     build: impl FnOnce(Reply<T>) -> C,

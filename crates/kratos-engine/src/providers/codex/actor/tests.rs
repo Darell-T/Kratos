@@ -292,7 +292,7 @@ async fn resume_and_continuation_name_the_action_for_the_blocking_message() {
         };
         assert_eq!(error, format!("{expected} before resuming"));
         assert!(
-            matches!(continued, super::super::Continued::NeedsUser(ref why) if why == expected),
+            matches!(continued, crate::providers::Continued::NeedsUser(ref why) if why == expected),
             "{continued:?}"
         );
     }
@@ -997,24 +997,20 @@ async fn a_stop_timeout_kill_starts_no_restart_backoff() {
         .await;
     let (stop_tx, _stop_rx) = oneshot::channel();
     harness.actor.stop(&harness.thread_id, stop_tx).await;
-    let stop_id =
-        harness.actor.threads[&harness.thread_id]
-            .attached()
-            .and_then(|attached| match &attached.turn {
-                crate::providers::codex::threads::TurnState::Running {
-                    work:
-                        crate::providers::codex::threads::TurnWork {
-                            stop:
-                                crate::providers::codex::threads::StopRequest::Requested {
-                                    stop_id, ..
-                                },
-                            ..
-                        },
-                    ..
-                } => Some(*stop_id),
-                _ => None,
-            })
-            .expect("stop armed a stop_id");
+    let stop_id = harness.actor.threads[&harness.thread_id]
+        .attached()
+        .and_then(|attached| match &attached.turn {
+            crate::providers::codex::threads::TurnState::Running {
+                work:
+                    crate::providers::codex::threads::TurnWork {
+                        stop: crate::providers::stops::StopRequest::Requested { stop_id, .. },
+                        ..
+                    },
+                ..
+            } => Some(*stop_id),
+            _ => None,
+        })
+        .expect("stop armed a stop_id");
 
     let key = harness.key();
     harness

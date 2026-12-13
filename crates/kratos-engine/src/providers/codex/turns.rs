@@ -2,40 +2,25 @@ use std::time::Duration;
 
 use kratos_codex_client::{Codex, RequestError, methods, rejected_before_execution, types};
 use kratos_protocol::{
-    Message, MessageId, MessageStatus, PauseReason, Place, ThreadId, ThreadSettings, TurnId,
-    TurnOutcome,
+    Message, MessageId, MessageStatus, PauseReason, ThreadId, ThreadSettings, TurnId, TurnOutcome,
 };
-use kratos_store::{StoreError, ThreadWrite};
 use serde_json::json;
 
 use super::actor::{Actor, Reply, TurnDone};
 use super::profiles::Profile;
 use super::recovery::{RecordedTurnEnd, settle_recorded_turn};
 use super::servers::{CloseReason, ServerKey};
-use super::threads::{StopRequest, ThreadState, TurnState, TurnWork, answer_stopped};
+use super::threads::{ThreadState, TurnState, TurnWork};
 use super::{ProviderError, policy, wire};
-use crate::providers::queue::{self, QueueHost};
-use crate::providers::recovery::settle_closed;
+use crate::providers::queue::{
+    self, QueueHost, begin_submission, check_steerable, lowered_settings, next_ready_message,
+    report_format_pause_message,
+};
+use crate::providers::recovery::{TurnPause, settle_closed};
+use crate::providers::stops::{StopId, answer_stops, draft_queued, fail_stops};
 use crate::providers::worktree_gone;
 
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Clone)]
-pub(super) enum After {
-    Continue,
-    PauseIfWaiting(PauseReason),
-    Pause(PauseReason),
-}
-
-impl After {
-    pub(super) fn record(self, write: &mut ThreadWrite<'_>) -> Result<(), StoreError> {
-        match self {
-            After::Continue => Ok(()),
-            After::PauseIfWaiting(reason) => queue::pause_if_waiting(write, reason),
-            After::Pause(reason) => write.pause(reason).map(drop),
-        }
-    }
-}
 
 pub(super) enum Delivery {
     Start,
@@ -60,7 +45,7 @@ impl Actor {
         if self.threads.get(thread_id).is_none_or(ThreadState::is_busy) {
             return;
         }
-        let Some((next, place)) = self.next_to_start(thread_id).await else {
+        let Some((next, place)) = next_ready_message(&self.store, thread_id).await else {
             return;
         };
         if let Some(error) = worktree_gone(&self.store, &place).await {
@@ -68,11 +53,8 @@ impl Actor {
             return;
         }
         if let Err(error) = self.threads[thread_id].settings.validate_report_format() {
-            self.pause_unavailable_if_waiting(
-                thread_id,
-                format!("{error}. Replace or clear the report format, then resume the thread."),
-            )
-            .await;
+            let reason = report_format_pause_message(&error);
+            self.pause_unavailable_if_waiting(thread_id, reason).await;
             return;
         }
         let native_id = match self.attached(thread_id, next.origin.limit()).await {
@@ -90,25 +72,6 @@ impl Actor {
         self.start_turn(thread_id, native_id, next).await;
     }
 
-    async fn next_to_start(&self, thread_id: &ThreadId) -> Option<(Message, Place)> {
-        let thread_id = thread_id.clone();
-        let next = self
-            .store
-            .call(move |store| {
-                let thread = store.provider_thread(&thread_id)?;
-                let first = store.pending_messages(&thread_id)?.into_iter().next();
-                let pause_reason = thread.lifecycle.pause_reason().cloned();
-                Ok::<_, kratos_store::StoreError>((pause_reason, thread.place, first))
-            })
-            .await;
-        match next {
-            Ok((None, place, Some(next))) if next.status == MessageStatus::Queued => {
-                Some((next, place))
-            }
-            _ => None,
-        }
-    }
-
     async fn start_turn(&mut self, thread_id: &ThreadId, native_id: String, message: Message) {
         let Some((codex, _)) = self
             .connection(&ServerKey::Thread(thread_id.clone()))
@@ -118,22 +81,11 @@ impl Actor {
             return;
         };
         let message_id = message.id.clone();
-        let settings = &self.threads[thread_id].settings;
-        let lowered = message
-            .origin
-            .limit()
-            .map(|limit| settings.limited_to(limit))
-            .filter(|lowered| lowered != settings);
-        let recorded = self
-            .write(thread_id, {
-                let (message_id, lowered) = (message_id.clone(), lowered.clone());
-                move |write| {
-                    write.set_message_status(&message_id, MessageStatus::Submitting)?;
-                    lowered.map_or(Ok(()), |settings| write.set_settings(settings))
-                }
-            })
-            .await;
-        if recorded.is_err() {
+        let lowered = lowered_settings(&self.threads[thread_id].settings, &message.origin);
+        if begin_submission(self, thread_id, message_id.clone(), lowered.clone())
+            .await
+            .is_err()
+        {
             return;
         }
         let Some(thread) = self.threads.get_mut(thread_id) else {
@@ -308,16 +260,7 @@ impl Actor {
         message_id: &MessageId,
     ) -> Result<(Message, Codex, Message), ProviderError> {
         let message = self.message(thread_id, message_id).await?;
-        if message.status != MessageStatus::Queued {
-            return Err(ProviderError::Conflict(format!(
-                "Only a queued message can steer the turn; message {message_id} is not queued"
-            )));
-        }
-        if message.origin.limit().is_some() {
-            return Err(ProviderError::Conflict(
-                "A message from another thread runs in a turn of its own, with no more than that thread's permission".into(),
-            ));
-        }
+        check_steerable(&message)?;
         let (codex, _) = self
             .connection(&ServerKey::Thread(thread_id.clone()))?
             .ok_or_else(|| ProviderError::Unavailable("Codex is starting".into()))?;
@@ -510,7 +453,7 @@ impl Actor {
         };
         if let Some(attached) = thread.attached_mut() {
             let (stop_waiters, requests) = attached.turn.end_start();
-            answer_stopped(stop_waiters);
+            answer_stops(stop_waiters);
             thread.requests_outside_turn.append(requests);
         }
     }
@@ -559,7 +502,7 @@ impl Actor {
         turn_id: TurnId,
         outcome: TurnOutcome,
         mut work: TurnWork,
-        after: After,
+        after: TurnPause,
     ) -> Result<(), ProviderError> {
         let report: Option<serde_json::Value> = self
             .threads
@@ -627,14 +570,11 @@ impl Actor {
             let _ = reply.send(Err(error));
             return;
         }
-        if self.turn_work_mut(thread_id).is_some() {
-            let drafted = self
-                .write(thread_id, |write| write.draft_queued_messages())
-                .await;
-            if let Err(error) = drafted {
-                let _ = reply.send(Err(error));
-                return;
-            }
+        if self.turn_work_mut(thread_id).is_some()
+            && let Err(error) = draft_queued(self, thread_id).await
+        {
+            let _ = reply.send(Err(error));
+            return;
         }
         let turn = self
             .threads
@@ -660,7 +600,7 @@ impl Actor {
         }
     }
 
-    fn start_stop_deadline(&mut self, thread_id: &ThreadId, stop_id: uuid::Uuid) {
+    fn start_stop_deadline(&mut self, thread_id: &ThreadId, stop_id: StopId) {
         let deadline = tokio::time::Instant::now() + self.settings.stop_timeout;
         let thread_id = thread_id.clone();
         self.spawn(&ServerKey::Thread(thread_id.clone()), async move {
@@ -695,11 +635,7 @@ impl Actor {
             .flatten()
         else {
             if let Some(work) = self.turn_work_mut(thread_id) {
-                for waiter in work.stop.take_waiters() {
-                    let _ = waiter.send(Err(ProviderError::Unavailable(
-                        "Codex is not running".into(),
-                    )));
-                }
+                fail_stops(work.stop.take_waiters(), "Codex is not running");
             }
             return;
         };
@@ -736,14 +672,14 @@ impl Actor {
 
     fn answer_turn_stops(&mut self, thread_id: &ThreadId) {
         if let Some(work) = self.turn_work_mut(thread_id) {
-            answer_stopped(work.stop.take_waiters());
+            answer_stops(work.stop.take_waiters());
         }
     }
 
-    pub(super) fn on_stop_expired(&mut self, thread_id: &ThreadId, stop_id: uuid::Uuid) {
-        let is_current = self.turn_work_mut(thread_id).is_some_and(|work| {
-            matches!(work.stop, StopRequest::Requested { stop_id: current, .. } if current == stop_id)
-        });
+    pub(super) fn on_stop_expired(&mut self, thread_id: &ThreadId, stop_id: StopId) {
+        let is_current = self
+            .turn_work_mut(thread_id)
+            .is_some_and(|work| work.stop.is_current(stop_id));
         if is_current {
             let key = ServerKey::Thread(thread_id.clone());
             if let Some(codex) = self.servers.begin_close(&key, CloseReason::StopTimeout) {
@@ -757,7 +693,7 @@ fn classify_turn_end(
     turn: &types::Turn,
     stopped: bool,
     turn_id: &TurnId,
-) -> (TurnOutcome, After, bool) {
+) -> (TurnOutcome, TurnPause, bool) {
     let outcome = if stopped {
         TurnOutcome::Interrupted
     } else {
@@ -773,15 +709,15 @@ fn classify_turn_end(
             Some(types::CodexErrorInfo::UsageLimitExceeded)
         );
     let after = match &outcome {
-        _ if at_limit => After::Pause(PauseReason::UsageLimit {
+        _ if at_limit => TurnPause::Pause(PauseReason::UsageLimit {
             turn_id: turn_id.clone(),
             resets_at: None,
         }),
-        TurnOutcome::Failed { error } => After::PauseIfWaiting(PauseReason::TurnFailed {
+        TurnOutcome::Failed { error } => TurnPause::PauseIfWaiting(PauseReason::TurnFailed {
             turn_id: turn_id.clone(),
             error: error.clone(),
         }),
-        TurnOutcome::Completed | TurnOutcome::Interrupted => After::Continue,
+        TurnOutcome::Completed | TurnOutcome::Interrupted => TurnPause::Continue,
     };
     (outcome, after, at_limit)
 }

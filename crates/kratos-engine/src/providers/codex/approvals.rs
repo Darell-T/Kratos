@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use kratos_codex_client::{IncomingRequest, RequestId, ServerRequest, ServerResponse, types};
 use kratos_protocol::{
@@ -13,7 +13,10 @@ use super::policy::{self, CommandRequest, SandboxWidening, Verdict};
 use super::servers::ServerKey;
 use super::{ProviderError, wire};
 use crate::providers::recovery::{Closed, settle_closed};
-use crate::providers::requests::{check_question_limit, stored_approval, stored_question};
+use crate::providers::requests::{
+    WaitingMap, check_question_limit, record_approval, settle_approval_write,
+    settle_question_write, stored_approval, stored_question,
+};
 
 pub(super) struct WaitingApproval {
     request: IncomingRequest,
@@ -42,45 +45,15 @@ impl ApprovalAnswer {
     }
 }
 
-#[derive(Default)]
-pub(super) struct WaitingRequests {
-    approvals: HashMap<ApprovalId, WaitingApproval>,
-    questions: HashMap<QuestionId, IncomingRequest>,
-}
+pub(super) type WaitingRequests = WaitingMap<WaitingApproval, IncomingRequest>;
 
-impl WaitingRequests {
-    pub(super) fn is_empty(&self) -> bool {
-        self.approvals.is_empty() && self.questions.is_empty()
-    }
-
-    pub(super) fn ids(&self) -> Closed {
-        Closed {
-            approvals: self.approvals.keys().cloned().collect(),
-            questions: self.questions.keys().cloned().collect(),
-        }
-    }
-
-    pub(super) fn append(&mut self, other: WaitingRequests) {
-        self.approvals.extend(other.approvals);
-        self.questions.extend(other.questions);
-    }
-
-    fn withdraw(&mut self, codex_id: &RequestId, closed: &mut Closed) {
-        self.approvals.retain(|id, waiting| {
-            let withdrawn = &waiting.request.id == codex_id;
-            if withdrawn {
-                closed.approvals.push(id.clone());
-            }
-            !withdrawn
-        });
-        self.questions.retain(|id, request| {
-            let withdrawn = &request.id == codex_id;
-            if withdrawn {
-                closed.questions.push(id.clone());
-            }
-            !withdrawn
-        });
-    }
+fn withdraw_from(requests: &mut WaitingRequests, codex_id: &RequestId, closed: &mut Closed) {
+    let withdrawn = requests.extract_matching(
+        |waiting| &waiting.request.id == codex_id,
+        |request| &request.id == codex_id,
+    );
+    closed.approvals.extend(withdrawn.closed.approvals);
+    closed.questions.extend(withdrawn.closed.questions);
 }
 
 impl Actor {
@@ -93,7 +66,7 @@ impl Actor {
         };
         let mut closed = Closed::default();
         for requests in thread.waiting_requests_mut() {
-            requests.withdraw(codex_id, &mut closed);
+            withdraw_from(requests, codex_id, &mut closed);
         }
         if closed.approvals.is_empty() && closed.questions.is_empty() {
             return;
@@ -223,11 +196,7 @@ impl Actor {
             why,
         };
         let id = approval.id.clone();
-        if self
-            .write(&thread_id, move |write| write.request_approval(approval))
-            .await
-            .is_err()
-        {
+        if record_approval(self, &thread_id, approval).await.is_err() {
             refuse(request);
             return;
         }
@@ -279,13 +248,8 @@ impl Actor {
         else {
             return stored_approval(&self.store, &approval_id).await;
         };
-        let outcome = {
-            let approval_id = approval_id.clone();
-            self.write(&thread_id, move |write| {
-                write.settle_approval(&approval_id, Settle::Decide(decision))
-            })
-            .await
-        };
+        let outcome =
+            settle_approval_write(self, &thread_id, approval_id, Settle::Decide(decision)).await;
         match &outcome {
             Ok(ApprovalOutcome::Decided { decision: recorded }) if *recorded == decision => {
                 waiting.request.answer(waiting.answer.response(decision));
@@ -316,11 +280,8 @@ impl Actor {
         else {
             return stored_question(&self.store, &question_id).await;
         };
-        let outcome = self
-            .write(&thread_id, move |write| {
-                write.settle_question(&question_id, Settle::Decide(()))
-            })
-            .await;
+        let outcome =
+            settle_question_write(self, &thread_id, question_id, Settle::Decide(())).await;
         if matches!(outcome, Ok(QuestionOutcome::Answered)) {
             request.answer(ServerResponse::UserInput(wire::answers(answers)));
         }

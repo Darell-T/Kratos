@@ -29,9 +29,7 @@ impl Actor {
 }
 
 pub(super) fn check_settings(settings: &ThreadSettings) -> Result<(), ProviderError> {
-    settings
-        .validate_report_format()
-        .map_err(|error| ProviderError::Unsupported(error.to_string()))?;
+    crate::providers::queue::check_report_format(settings)?;
     if settings.context_limit_tokens.is_some() {
         return Err(ProviderError::Unsupported(
             "contextLimitTokens: Kratos cannot set Claude's context window yet".into(),

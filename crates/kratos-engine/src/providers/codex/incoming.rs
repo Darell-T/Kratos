@@ -158,17 +158,14 @@ impl Actor {
         let Some(thread_id) = self.thread_of(key, &error.thread_id) else {
             return;
         };
-        let body = ThreadEventBody::ProviderError {
-            turn_id: TurnId::new(error.turn_id),
-            message: error.error.message,
-            will_retry: error.will_retry,
-        };
-        let _ = self
-            .write(&thread_id, move |write| {
-                write.append(body)?;
-                Ok(())
-            })
-            .await;
+        crate::providers::requests::append_provider_error(
+            self,
+            &thread_id,
+            TurnId::new(error.turn_id),
+            error.error.message,
+            error.will_retry,
+        )
+        .await;
     }
 
     fn on_token_usage(
@@ -184,12 +181,11 @@ impl Actor {
         if let Some(work) = self.turn_work_mut(&thread_id) {
             work.context = Some(context.clone());
         }
-        self.hub.publish(
+        crate::providers::publish_context(
+            &self.hub,
             &thread_id,
-            LiveUpdate::Context {
-                turn_id: TurnId::new(usage.turn_id),
-                usage: context,
-            },
+            TurnId::new(usage.turn_id),
+            context,
         );
     }
 }

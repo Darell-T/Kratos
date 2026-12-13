@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use kratos_claude_client::IncomingControl;
 use kratos_protocol::{
@@ -11,8 +11,11 @@ use uuid::Uuid;
 
 use super::ProviderError;
 use super::actor::Actor;
-use crate::providers::recovery::{Closed, settle_closed};
-use crate::providers::requests::{check_question_limit, stored_approval, stored_question};
+use crate::providers::recovery::settle_closed;
+use crate::providers::requests::{
+    WaitingMap, check_question_limit, record_approval, settle_approval_write,
+    settle_question_write, stored_approval, stored_question,
+};
 
 const NO_LONGER_NEEDED: &str = "Claude no longer needs an answer";
 
@@ -51,11 +54,7 @@ impl PendingQuestion {
     }
 }
 
-#[derive(Default)]
-pub(super) struct WaitingRequests {
-    approvals: HashMap<ApprovalId, PendingApproval>,
-    questions: HashMap<QuestionId, PendingQuestion>,
-}
+pub(super) type WaitingRequests = WaitingMap<PendingApproval, PendingQuestion>;
 
 impl Actor {
     pub(super) async fn request_approval(
@@ -77,9 +76,7 @@ impl Actor {
             why,
         };
         let id = approval.id.clone();
-        let requested = self
-            .write(thread_id, move |write| write.request_approval(approval))
-            .await;
+        let requested = record_approval(self, thread_id, approval).await;
         match (requested, self.waiting_requests(thread_id)) {
             (Ok(_), Some(requests)) => {
                 requests.approvals.insert(id, pending);
@@ -174,11 +171,7 @@ impl Actor {
         } else {
             Settle::Close(NO_LONGER_NEEDED.into())
         };
-        let outcome = self
-            .write(&thread_id, move |write| {
-                write.settle_approval(&id, settlement)
-            })
-            .await;
+        let outcome = settle_approval_write(self, &thread_id, id, settlement).await;
         self.finish_approval(&thread_id, pending, decision, &outcome);
         outcome
     }
@@ -226,11 +219,7 @@ impl Actor {
         } else {
             Settle::Close(NO_LONGER_NEEDED.into())
         };
-        let outcome = self
-            .write(&thread_id, move |write| {
-                write.settle_question(&id, settlement)
-            })
-            .await;
+        let outcome = settle_question_write(self, &thread_id, id, settlement).await;
         if matches!(outcome, Ok(QuestionOutcome::Answered)) {
             let body = question_response(pending.asker, answers);
             let _ = pending.control.answer(body);
@@ -262,31 +251,26 @@ impl Actor {
             return Ok(());
         };
         let selected = |control: &IncomingControl| control_id.is_none_or(|id| control.id == id);
-        let approvals: Vec<_> = requests
-            .approvals
-            .extract_if(|_, pending| selected(&pending.control))
-            .collect();
-        let questions: Vec<_> = requests
-            .questions
-            .extract_if(|_, pending| selected(&pending.control))
-            .collect();
-        let closed = Closed {
-            approvals: approvals.iter().map(|(id, _)| id.clone()).collect(),
-            questions: questions.iter().map(|(id, _)| id.clone()).collect(),
-        };
-        if closed.is_empty() {
+        let extracted = requests.extract_matching(
+            |pending| selected(&pending.control),
+            |pending| selected(&pending.control),
+        );
+        if extracted.closed.is_empty() {
             return Ok(());
         }
+        let closed = extracted.closed;
         let reason = reason.to_owned();
         let result = self
             .write(thread_id, move |write| {
                 settle_closed(write, &closed, &reason)
             })
             .await;
-        approvals
+        extracted
+            .approvals
             .into_iter()
             .for_each(|(_, pending)| pending.deny());
-        questions
+        extracted
+            .questions
             .into_iter()
             .for_each(|(_, pending)| pending.deny());
         result

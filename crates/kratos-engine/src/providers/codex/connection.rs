@@ -17,8 +17,11 @@ use super::servers::{CloseReason, RunningServer, ServerKey, ServerState, Slot};
 use super::threads::{AttachedThread, ThreadLink, ThreadState};
 use super::{CodexSettings, ProviderError, policy, wire};
 use crate::mcp::{self, McpServer};
+use crate::providers::commands::forward_frames;
+use crate::providers::load_stored_thread;
 use crate::providers::paths::temp_folder;
 use crate::providers::queue::{self, QueueHost};
+use crate::providers::restarts::Backoff;
 
 const FIRST_RETRY_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_RETRY_WAIT: Duration = Duration::from_secs(60);
@@ -37,10 +40,7 @@ pub(super) enum StartError {
 }
 
 #[derive(Default)]
-pub(super) struct Restarts {
-    failures_in_a_row: u32,
-    not_before: Option<Instant>,
-}
+pub(super) struct Restarts(Backoff);
 
 impl Restarts {
     pub(super) fn in_backoff(&self) -> bool {
@@ -48,28 +48,20 @@ impl Restarts {
     }
 
     pub(super) fn may_start(&self) -> Result<(), Duration> {
-        match self.not_before {
-            Some(not_before) if Instant::now() < not_before => Err(not_before - Instant::now()),
-            _ => Ok(()),
-        }
+        self.0.may_start()
     }
 
     pub(super) fn reset(&mut self) {
-        *self = Self::default();
+        self.0.reset();
     }
 
     fn failed(&mut self) {
-        let wait = FIRST_RETRY_WAIT
-            .saturating_mul(1 << self.failures_in_a_row.min(6))
-            .min(LONGEST_RETRY_WAIT);
-        self.failures_in_a_row += 1;
-        self.not_before = Some(Instant::now() + wait);
+        self.0.record_failure(FIRST_RETRY_WAIT, LONGEST_RETRY_WAIT);
     }
 
     fn exited(&mut self, started_at: Instant) {
         if started_at.elapsed() >= SETTLED_AFTER {
-            self.failures_in_a_row = 0;
-            self.not_before = None;
+            self.reset();
         } else {
             self.failed();
         }
@@ -161,12 +153,14 @@ impl Actor {
         match result {
             Ok((codex, incoming)) => {
                 slot.server = ServerState::Up(RunningServer::new(codex.clone()));
-                tokio::spawn(forward(
-                    key.clone(),
-                    generation,
-                    incoming,
-                    self.frame_sender.clone(),
-                ));
+                tokio::spawn(forward_frames(incoming, self.frame_sender.clone(), {
+                    let key = key.clone();
+                    move |incoming| Frame {
+                        key: key.clone(),
+                        generation,
+                        incoming,
+                    }
+                }));
                 self.read_account(&key);
                 for command in deferred {
                     self.on_deferrable(command).await;
@@ -599,22 +593,7 @@ impl Actor {
         if self.threads.contains_key(thread_id) {
             return Ok(());
         }
-        let stored = self
-            .store
-            .call({
-                let thread_id = thread_id.clone();
-                move |store| store.provider_thread(&thread_id)
-            })
-            .await
-            .map_err(|error| match error {
-                kratos_store::StoreError::UnknownThread(id) => ProviderError::UnknownThread(id),
-                other => ProviderError::Store(other),
-            })?;
-        if stored.thread.provider != Provider::Codex {
-            return Err(ProviderError::Conflict(format!(
-                "Thread {thread_id} is not a Codex thread"
-            )));
-        }
+        let stored = load_stored_thread(&self.store, thread_id, Provider::Codex, "Codex").await?;
         self.threads.insert(
             thread_id.clone(),
             ThreadState::new(stored.folder, stored.settings),
@@ -822,24 +801,6 @@ async fn open_thread(
                 turns: started.thread.turns,
                 is_new: true,
             })
-        }
-    }
-}
-
-async fn forward(
-    key: ServerKey,
-    generation: u64,
-    mut incoming: mpsc::Receiver<Incoming>,
-    frames: mpsc::Sender<Frame>,
-) {
-    while let Some(incoming) = incoming.recv().await {
-        let frame = Frame {
-            key: key.clone(),
-            generation,
-            incoming,
-        };
-        if frames.send(frame).await.is_err() {
-            return;
         }
     }
 }

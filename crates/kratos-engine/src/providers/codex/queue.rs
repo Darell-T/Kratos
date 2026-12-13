@@ -1,12 +1,12 @@
 use kratos_codex_client::{RequestError, types};
-use kratos_protocol::{Message, MessageId, MessageStatus, ThreadId};
+use kratos_protocol::{Message, MessageId, ThreadId};
 
 use super::actor::{Actor, DeferrableCommand, Done, Reply};
 use super::servers::ServerKey;
 use super::threads::ThreadLink;
 use super::turns::read_history;
 use super::{ProviderError, wire};
-use crate::providers::queue::{self, QueueHost};
+use crate::providers::queue;
 
 impl Actor {
     pub(super) async fn discard(
@@ -65,18 +65,10 @@ impl Actor {
         thread_id: &ThreadId,
         message_id: &MessageId,
     ) -> Result<Option<String>, ProviderError> {
-        self.prepare_thread(thread_id).await?;
-        let message = self.message(thread_id, message_id).await?;
-        if !matches!(message.status, MessageStatus::Unknown { .. }) {
-            return Err(ProviderError::Conflict(
-                "Only a message whose delivery is uncertain can be discarded".into(),
-            ));
-        }
-        if self.threads[thread_id].is_busy() {
-            return Err(ProviderError::Conflict(
-                "Stop the turn before discarding a message".into(),
-            ));
-        }
+        queue::check_discardable(self, thread_id, message_id, |actor| {
+            actor.threads[thread_id].is_busy()
+        })
+        .await?;
         self.attached(thread_id, None).await
     }
 

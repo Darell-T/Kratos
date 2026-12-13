@@ -1,19 +1,21 @@
 use kratos_claude_client::{Control, TurnResult};
 use kratos_protocol::{
-    LiveUpdate, Message, MessageId, MessageStatus, Place, Provider, ThreadId, ThreadSettings,
-    TurnId, TurnOrigin,
+    Message, MessageId, MessageStatus, Provider, ThreadId, ThreadSettings, TurnId, TurnOrigin,
 };
 use kratos_store::{StoreError, ThreadWrite};
 
 use super::actor::{Actor, Reply, TurnDone};
 use super::ends::{Stop, TurnEnd, end_turn};
-use super::session::answer_stops;
 use super::threads::{
     InFlight, JoinedTurn, ProcessProgress, SessionConfig, StopAtTurnEnd, StopId, ThreadState,
 };
 use super::{ProviderError, wire};
-use crate::providers::queue::{QueueHost, mark_refused};
-use crate::providers::worktree_gone;
+use crate::providers::queue::{
+    QueueHost, begin_submission, check_steerable, lowered_settings, mark_refused,
+    next_ready_message, report_format_pause_message,
+};
+use crate::providers::stops::{answer_stops, draft_queued, fail_stops};
+use crate::providers::{publish_context, worktree_gone};
 use crate::usage::LimitStop;
 
 const STOP_FAILED: &str = "Claude did not stop the turn; its process was closed";
@@ -29,7 +31,7 @@ impl Actor {
         if thread.is_busy() || thread.is_closing() {
             return;
         }
-        let Some((next, place)) = self.next_to_start(thread_id).await else {
+        let Some((next, place)) = next_ready_message(&self.store, thread_id).await else {
             self.threads
                 .get_mut(thread_id)
                 .expect("found above")
@@ -47,11 +49,8 @@ impl Actor {
     async fn dispatch_message(&mut self, thread_id: &ThreadId, next: Message) {
         let thread = &self.threads[thread_id];
         if let Err(error) = thread.settings.validate_report_format() {
-            self.pause_unavailable_if_waiting(
-                thread_id,
-                format!("{error}. Replace or clear the report format, then resume the thread."),
-            )
-            .await;
+            let reason = report_format_pause_message(&error);
+            self.pause_unavailable_if_waiting(thread_id, reason).await;
             return;
         }
         let wanted = SessionConfig::of(&thread.settings.limited_by(next.origin.limit()));
@@ -59,7 +58,7 @@ impl Actor {
             if let Some(reason) = open.message_wait_reason(&wanted) {
                 self.hub.publish(
                     thread_id,
-                    LiveUpdate::Waiting {
+                    kratos_protocol::LiveUpdate::Waiting {
                         reason: reason.to_owned(),
                     },
                 );
@@ -74,42 +73,13 @@ impl Actor {
         let _ = self.open_session(thread_id, wanted, Vec::new()).await;
     }
 
-    async fn next_to_start(&self, thread_id: &ThreadId) -> Option<(Message, Place)> {
-        let thread_id = thread_id.clone();
-        let next = self
-            .store
-            .call(move |store| {
-                let thread = store.provider_thread(&thread_id)?;
-                let first = store.pending_messages(&thread_id)?.into_iter().next();
-                let pause_reason = thread.lifecycle.pause_reason().cloned();
-                Ok::<_, kratos_store::StoreError>((pause_reason, thread.place, first))
-            })
-            .await;
-        match next {
-            Ok((None, place, Some(next))) if next.status == MessageStatus::Queued => {
-                Some((next, place))
-            }
-            _ => None,
-        }
-    }
-
     async fn start_turn(&mut self, thread_id: &ThreadId, message: Message) {
         let settings = &self.threads[thread_id].settings;
-        let lowered = message
-            .origin
-            .limit()
-            .map(|limit| settings.limited_to(limit))
-            .filter(|lowered| lowered != settings);
-        let recorded = self
-            .write(thread_id, {
-                let (message_id, lowered) = (message.id.clone(), lowered.clone());
-                move |write| {
-                    write.set_message_status(&message_id, MessageStatus::Submitting)?;
-                    lowered.map_or(Ok(()), |settings| write.set_settings(settings))
-                }
-            })
-            .await;
-        if recorded.is_err() {
+        let lowered = lowered_settings(settings, &message.origin);
+        if begin_submission(self, thread_id, message.id.clone(), lowered.clone())
+            .await
+            .is_err()
+        {
             return;
         }
         let thread = self.threads.get_mut(thread_id).expect("dispatch loaded it");
@@ -211,19 +181,6 @@ impl Actor {
         Ok(submitting)
     }
 
-    pub(super) async fn set_message_status(
-        &mut self,
-        thread_id: &ThreadId,
-        message_id: &MessageId,
-        status: MessageStatus,
-    ) -> Result<Message, ProviderError> {
-        let message_id = message_id.clone();
-        self.write(thread_id, move |write| {
-            write.set_message_status(&message_id, status)
-        })
-        .await
-    }
-
     pub(super) async fn on_replay(&mut self, thread_id: &ThreadId, uuid: &str) {
         let taken = self
             .threads
@@ -308,13 +265,7 @@ impl Actor {
         {
             thread.context_window = Some(window);
         }
-        self.hub.publish(
-            thread_id,
-            LiveUpdate::Context {
-                turn_id: turn_id.clone(),
-                usage,
-            },
-        );
+        publish_context(&self.hub, thread_id, turn_id.clone(), usage);
     }
 
     pub(super) async fn start_background_turn(&mut self, thread_id: &ThreadId) {
@@ -416,10 +367,7 @@ impl Actor {
             let _ = reply.send(Ok(()));
             return;
         }
-        let drafted = self
-            .write(thread_id, |write| write.draft_queued_messages())
-            .await;
-        if let Err(error) = drafted {
+        if let Err(error) = draft_queued(self, thread_id).await {
             let _ = reply.send(Err(error));
             return;
         }
@@ -435,11 +383,7 @@ impl Actor {
             .get_mut(thread_id)
             .and_then(ThreadState::open_mut)
         else {
-            for waiter in waiters {
-                let _ = waiter.send(Err(ProviderError::Unavailable(
-                    "Claude is not running".into(),
-                )));
-            }
+            fail_stops(waiters, "Claude is not running");
             return;
         };
         let stop_id = StopId(uuid::Uuid::new_v4());
@@ -512,21 +456,6 @@ impl Actor {
             self.close_session(thread_id, STOP_FAILED);
         }
     }
-}
-
-fn check_steerable(message: &Message) -> Result<(), ProviderError> {
-    if message.status != MessageStatus::Queued {
-        return Err(ProviderError::Conflict(format!(
-            "Only a queued message can steer the turn; message {} is not queued",
-            message.id
-        )));
-    }
-    if message.origin.limit().is_some() {
-        return Err(ProviderError::Conflict(
-            "A message from another thread runs in a turn of its own, with no more than that thread's permission".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn write_run(
