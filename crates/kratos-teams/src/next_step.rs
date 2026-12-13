@@ -8,20 +8,41 @@ use crate::security_triggers::Trigger;
 use crate::task_plan::ProbeConstraints;
 use crate::view::{
     Activity, AfterCommit, Finding, Hold, PassKind, Phase, ReviewJob, Run, Stop, TaskView, Turn,
+    WaitPolicy,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Step {
     Prepare,
-    Run { run: Box<Run> },
-    Commit { commit: CommitStep },
-    Check { check: Box<CheckStep> },
-    ApplyRoles { from: Bindings, to: Bindings },
-    HandOffAccount { step: StepId, member: MemberId },
-    HandToScheduler { step: StepId, stop: Stop },
-    Cleanup { outcome: Outcome },
-    Wait { on: Wait },
+    Run {
+        run: Box<Run>,
+    },
+    Commit {
+        commit: CommitStep,
+    },
+    Check {
+        check: Box<CheckStep>,
+    },
+    ApplyRoles {
+        from: Bindings,
+        to: Bindings,
+    },
+    HandOffAccount {
+        step: StepId,
+        member: MemberId,
+    },
+    HandToScheduler {
+        step: StepId,
+        stop: Stop,
+        wait_policy: WaitPolicy,
+    },
+    Cleanup {
+        outcome: Outcome,
+    },
+    Wait {
+        on: Wait,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -97,9 +118,10 @@ fn turn_step(view: &TaskView, turn: &Turn, hold: Option<&Hold>) -> Step {
             step: turn.step,
             member: turn.member.clone(),
         },
-        Some(Hold::ToScheduler { stop }) => Step::HandToScheduler {
+        Some(Hold::ToScheduler { stop, wait_policy }) => Step::HandToScheduler {
             step: turn.step,
             stop: stop.clone(),
+            wait_policy: *wait_policy,
         },
         Some(Hold::Scheduled { .. }) => Step::Wait {
             on: Wait::Engine { step: turn.step },

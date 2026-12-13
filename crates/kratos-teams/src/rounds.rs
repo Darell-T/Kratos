@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::evidence::{EvidenceCheck, Rerun, RerunVerdict};
-use crate::facts::{ChangeSize, Depth, EvidenceChecked, FactSeq, ProbeRun, Sha};
+use crate::facts::{ChangeSize, Depth, EvidenceChecked, FactSeq, ProbeRun, SecurityPass, Sha};
 use crate::fold::Rejection;
 use crate::reports::{
     FindingId, FindingReport, ImplementerDone, Kind, Response, ResponseOutcome, ReviewDone,
@@ -408,40 +408,41 @@ impl TaskView {
 
     fn next_pass(&self, job: &ReviewJob) -> Option<Pass> {
         let thorough = job.depth == Depth::Thorough;
-        let security = || {
-            if !self.scans_for_security() {
-                return None;
-            }
-            let mut hits = Vec::new();
-            for hit in self
-                .rounds
-                .iter()
-                .flat_map(|round| &round.reviews)
-                .filter(|review| review.pass == PassKind::Standard)
-                .flat_map(|review| review.hits.iter().flatten())
-            {
-                if !hits.contains(hit) {
-                    hits.push(hit.clone());
-                    if hits.len() == MAX_HITS {
-                        break;
-                    }
-                }
-            }
-            (thorough || !hits.is_empty()).then_some(Pass::Security { hits })
-        };
         let regressions = || {
             (thorough && !self.passes_done.contains(&PassKind::Regressions))
                 .then_some(Pass::Regressions)
         };
         match job.pass.kind() {
-            PassKind::Standard => security().or_else(regressions),
+            PassKind::Standard => self.security_pass(thorough).or_else(regressions),
             PassKind::Security => regressions(),
             PassKind::Regressions => None,
         }
     }
 
+    fn security_pass(&self, thorough: bool) -> Option<Pass> {
+        if !self.scans_for_security() {
+            return None;
+        }
+        let mut hits = Vec::new();
+        for hit in self
+            .rounds
+            .iter()
+            .flat_map(|round| &round.reviews)
+            .filter(|review| review.pass == PassKind::Standard)
+            .flat_map(|review| review.hits.iter().flatten())
+        {
+            if !hits.contains(hit) {
+                hits.push(hit.clone());
+                if hits.len() == MAX_HITS {
+                    break;
+                }
+            }
+        }
+        (thorough || !hits.is_empty()).then_some(Pass::Security { hits })
+    }
+
     pub(crate) fn scans_for_security(&self) -> bool {
-        self.policy.security_pass
+        self.policy.security_pass == SecurityPass::On
             && !self.passes_done.contains(&PassKind::Security)
             && !self.triggers.is_empty()
     }

@@ -1,11 +1,12 @@
-use crate::evidence::{EVIDENCE_TIMEOUT, MIN_QUOTE_LEN};
+use crate::evidence::{EVIDENCE_TIMEOUT, MIN_QUOTE_LEN, tail_chars};
 use crate::facts::ProbePolicy;
 use crate::members::Role;
 use crate::reports::{FindingId, Kind, ResponseOutcome, Verdict};
 use crate::security_triggers::TriggerHit;
+use crate::task_plan::ScopePattern;
 use crate::view::{
-    Answerer, Brief, ClosedHow, Direction, Finding, FindingStatus, ListedWhy, Note, Pass,
-    PlanState, Probe, ProbeStatus, Question, Resolution, ReviewJob, Run, TaskView, Work,
+    Answerer, Brief, Direction, Finding, FindingStatus, Note, Pass, PlanState, Probe, ProbeStatus,
+    Question, Resolution, ReviewJob, Run, TaskView, Work,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +60,22 @@ fn sections<I: IntoIterator<Item = Option<String>>>(parts: I) -> String {
         .join("\n\n")
 }
 
+fn bullets<I: IntoIterator<Item = D>, D: std::fmt::Display>(items: I) -> String {
+    items
+        .into_iter()
+        .map(|item| format!("- {item}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn csv<I: IntoIterator<Item = D>, D: std::fmt::Display>(items: I) -> String {
+    items
+        .into_iter()
+        .map(|item| format!("{item}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub const STEP_BACK_TEXT: &str = "The work has not converged, so the approach may be wrong. Before you change more code, step back. Reread the task and the findings, write down what your earlier fixes had in common and why they did not hold, then choose a different approach.";
 
 fn correction(note: &Note) -> String {
@@ -75,12 +92,12 @@ fn correction(note: &Note) -> String {
 }
 
 fn verdict_correction(verdict: Verdict, findings: &[Finding]) -> String {
-    let shown = findings
-        .iter()
-        .filter(|f| verdict == Verdict::ChangesRequested || f.is_open())
-        .map(|f| format!("- {}: {}", finding_line(f), outcome(&f.status)))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let shown = bullets(
+        findings
+            .iter()
+            .filter(|f| verdict == Verdict::ChangesRequested || f.is_open())
+            .map(|f| format!("{}: {}", finding_line(f), outcome(&f.status))),
+    );
     match verdict {
         Verdict::Approve => format!(
             "Your verdict is approve, but Kratos confirmed findings that block:\n\n{shown}\n\nEnd your turn with a corrected report: use changes_requested, or change a finding that should not block."
@@ -96,18 +113,19 @@ fn task_section(view: &TaskView) -> String {
 }
 
 fn user_words(view: &TaskView) -> Option<String> {
-    let constraints = view
-        .constraints
-        .iter()
-        .map(|constraint| format!("- {constraint}"));
-    let requirements = view.requirements.iter().map(|text| format!("- {text}"));
-    let directions = view
-        .directions
-        .iter()
-        .map(|d| format!("- To the {}: {}", d.role, d.text.trim()));
-    let lines: Vec<String> = constraints.chain(requirements).chain(directions).collect();
+    let lines = bullets(
+        view.constraints
+            .iter()
+            .cloned()
+            .chain(view.requirements.iter().cloned())
+            .chain(
+                view.directions
+                    .iter()
+                    .map(|d| format!("To the {}: {}", d.role, d.text.trim())),
+            ),
+    );
     let text = sections([
-        (!lines.is_empty()).then(|| format!("# What the user said\n\n{}", lines.join("\n"))),
+        (!lines.is_empty()).then(|| format!("# What the user said\n\n{lines}")),
         amendments_text(view),
     ]);
     (!text.is_empty()).then_some(text)
@@ -126,26 +144,18 @@ fn instructions(view: &TaskView) -> Option<String> {
 }
 
 fn plan_section(view: &TaskView) -> Option<String> {
-    let PlanState::Approved {
-        plan, conditions, ..
-    } = &view.plan
-    else {
+    let PlanState::Approved { record, conditions } = &view.plan else {
         return None;
     };
-    let done: Vec<String> = plan.done_means.iter().map(|d| format!("- {d}")).collect();
-    let scope: Vec<String> = view
-        .scope()
-        .patterns
-        .iter()
-        .map(|p| format!("- {}", p.as_str()))
-        .collect();
+    let done = bullets(&record.plan.done_means);
+    let scope = bullets(view.scope().patterns.iter().map(ScopePattern::as_str));
     Some(sections([
         Some(format!(
             "# The approved plan\n\nBuild: {}",
-            plan.build.trim()
+            record.plan.build.trim()
         )),
-        Some(format!("Done means:\n{}", done.join("\n"))),
-        Some(format!("Files in scope:\n{}", scope.join("\n"))),
+        Some(format!("Done means:\n{done}")),
+        Some(format!("Files in scope:\n{scope}")),
         conditions
             .as_ref()
             .map(|text| format!("The user's conditions for the plan:\n{}", text.trim())),
@@ -153,23 +163,21 @@ fn plan_section(view: &TaskView) -> Option<String> {
 }
 
 fn amendments_text(view: &TaskView) -> Option<String> {
-    let lines: Vec<String> = view
-        .amendments
-        .iter()
-        .map(|a| {
-            let files: Vec<&str> = a.extra_scope.iter().map(|p| p.as_str()).collect();
-            let extra = if files.is_empty() {
-                String::new()
-            } else {
-                format!(" Added to the scope: {}.", files.join(", "))
-            };
-            let instructions = a.instructions.as_ref().map_or_else(String::new, |text| {
-                format!("\n  The user's conditions: {}", text.trim())
-            });
-            format!("- {}{extra}{instructions}", a.reason.trim())
-        })
-        .collect();
-    (!lines.is_empty()).then(|| format!("Changes the user allowed:\n{}", lines.join("\n")))
+    let lines = bullets(view.amendments.iter().map(|a| {
+        let extra = if a.extra_scope.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Added to the scope: {}.",
+                csv(a.extra_scope.iter().map(ScopePattern::as_str))
+            )
+        };
+        let instructions = a.instructions.as_ref().map_or_else(String::new, |text| {
+            format!("\n  The user's conditions: {}", text.trim())
+        });
+        format!("{}{extra}{instructions}", a.reason.trim())
+    }));
+    (!lines.is_empty()).then(|| format!("Changes the user allowed:\n{lines}"))
 }
 
 fn finding_line(finding: &Finding) -> String {
@@ -182,12 +190,6 @@ fn finding_line(finding: &Finding) -> String {
 
 fn finding_text(finding: &Finding) -> String {
     let report = &finding.report;
-    let kind = match report.kind {
-        Kind::Bug => "bug",
-        Kind::Constraint => "constraint",
-        Kind::Requirement => "requirement",
-        Kind::Design => "design",
-    };
     let evidence = if report.kind == Kind::Bug {
         format!(
             "Evidence, a command that exits non-zero on the reviewed commit: {}",
@@ -197,7 +199,12 @@ fn finding_text(finding: &Finding) -> String {
         format!("Evidence, the rule it breaks: \"{}\"", report.evidence)
     };
     [
-        format!("## {}: {} ({})", finding.id, report.class, kind),
+        format!(
+            "## {}: {} ({})",
+            finding.id,
+            report.class,
+            report.kind.as_str()
+        ),
         format!(
             "Location: {}:{}",
             report.location.path, report.location.line
@@ -212,10 +219,7 @@ fn finding_text(finding: &Finding) -> String {
 fn outcome(status: &FindingStatus) -> String {
     match status {
         FindingStatus::Open { .. } => "confirmed, and it blocks".to_owned(),
-        FindingStatus::Closed { how } => match how {
-            ClosedHow::Fixed => "fixed".to_owned(),
-            ClosedHow::RuledNotBug => "ruled not a bug".to_owned(),
-        },
+        FindingStatus::Closed { how } => how.explanation().to_owned(),
         FindingStatus::Dropped { reason } => {
             let why = reason.why.explanation();
             let detail = reason.detail.trim();
@@ -225,25 +229,17 @@ fn outcome(status: &FindingStatus) -> String {
                 format!("dropped, because {why}: {}", tail(detail, 300))
             }
         }
-        FindingStatus::Listed { why } => match why {
-            ListedWhy::Nit => "listed for the user as a nit",
-            ListedWhy::PreExisting => "listed for the user as a pre-existing problem",
-            ListedWhy::Design => "listed for the user as a design opinion",
-            ListedWhy::OutsideDiff => {
-                "listed for the user, because it is outside the lines changed since the last review"
-            }
-        }
-        .to_owned(),
+        FindingStatus::Listed { why } => why.explanation().to_owned(),
     }
 }
 
 fn tail(text: &str, limit: usize) -> String {
-    let count = text.chars().count();
-    if count <= limit {
-        return text.to_owned();
+    let kept = tail_chars(text, limit);
+    if kept.len() < text.len() {
+        format!("...{kept}")
+    } else {
+        kept
     }
-    let kept: String = text.chars().skip(count - limit).collect();
-    format!("...{kept}")
 }
 
 fn resolutions_text(resolutions: &[Resolution]) -> Option<String> {
@@ -312,16 +308,12 @@ fn plan_message(view: &TaskView, author: Role, feedback: Option<&str>) -> String
         "You are the implementer on a Kratos Team. A separate reviewer checks your work, and Kratos carries every message between you. Before you build, write the plan. Do not change any file."
     };
     let revising = match (&view.plan, feedback) {
-        (PlanState::Drafted { plan, .. } | PlanState::Approved { plan, .. }, Some(feedback)) => {
+        (PlanState::Drafted(record) | PlanState::Approved { record, .. }, Some(feedback)) => {
             Some(format!(
                 "# The plan so far\n\nBuild: {}\nDone means: {}\nFiles in scope: {}\n\n# What the user wants changed\n\n{}",
-                plan.build.trim(),
-                plan.done_means.join("; "),
-                plan.scope
-                    .iter()
-                    .map(|p| p.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                record.plan.build.trim(),
+                record.plan.done_means.join("; "),
+                csv(record.plan.scope.iter().map(ScopePattern::as_str)),
                 feedback.trim()
             ))
         }
@@ -350,12 +342,18 @@ const RESPONSES_RULE: &str = "In your report, answer each finding in responses w
 
 const IMPLEMENTER_REPORT: &str = "# Your report\n\nEnd your turn with your report:\n- status: done when the task is complete, blocked when something outside your control stops you, question when you need an answer before you can go on, or plan_change when the plan must change. Needing a file outside the plan's scope is a plan change. Do not widen the scope yourself.\n- summary: what changed and why, in a few sentences.\n- checks: each command you ran to verify the work, with its exit code.\n- responses: one entry for each finding Kratos sends you. Leave it empty until then.\n- added_probes: probe tests you were told to add. Leave it empty otherwise.\n- ask: fill in only when status is question or plan_change.";
 
+const TAKEOVER_INTRO: &str = "You are the implementer on a Kratos Team, taking over this task from an earlier session that was cut off. Inspect this folder with git status, git diff, and git log before you change anything.";
+
 fn implement_message(view: &TaskView, brief: &Brief, ctx: &PromptContext<'_>) -> String {
     let fresh = ctx.session == Session::Fresh;
     match brief {
-        Brief::Start => new_session_text(view, None),
+        Brief::Start => fresh_implementer(view, IMPLEMENTER_INTRO, None),
         Brief::Planned if fresh => sections([
-            Some(new_session_text(view, plan_section(view))),
+            Some(fresh_implementer(
+                view,
+                IMPLEMENTER_INTRO,
+                plan_section(view),
+            )),
             Some("The user approved the plan. Carry it out.".to_owned()),
         ]),
         Brief::Planned => sections([
@@ -365,7 +363,7 @@ fn implement_message(view: &TaskView, brief: &Brief, ctx: &PromptContext<'_>) ->
             Some(REPORT_REMINDER.to_owned()),
         ]),
         other => sections([
-            fresh.then(|| takeover(view)),
+            fresh.then(|| fresh_implementer(view, TAKEOVER_INTRO, plan_section(view))),
             (!fresh).then(|| user_words(view)).flatten(),
             Some(brief_text(view, other)),
         ]),
@@ -384,9 +382,9 @@ fn work_rules(view: &TaskView) -> String {
     )
 }
 
-fn new_session_text(view: &TaskView, plan: Option<String>) -> String {
+fn fresh_implementer(view: &TaskView, intro: &str, plan: Option<String>) -> String {
     sections([
-        Some(IMPLEMENTER_INTRO.to_owned()),
+        Some(intro.to_owned()),
         Some(task_section(view)),
         user_words(view),
         Some(work_rules(view)),
@@ -396,55 +394,40 @@ fn new_session_text(view: &TaskView, plan: Option<String>) -> String {
     ])
 }
 
-fn takeover(view: &TaskView) -> String {
-    sections([
-        Some("You are the implementer on a Kratos Team, taking over this task from an earlier session that was cut off. Inspect this folder with git status, git diff, and git log before you change anything.".to_owned()),
-        Some(task_section(view)),
-        user_words(view),
-        Some(work_rules(view)),
-        instructions(view),
-        plan_section(view),
-        Some(IMPLEMENTER_REPORT.to_owned()),
-    ])
-}
-
 fn brief_text(view: &TaskView, brief: &Brief) -> String {
     match brief {
         Brief::Start | Brief::Planned => String::new(),
-        Brief::Findings => sections([
-            Some("The reviewer found these problems, and Kratos confirmed each one. Fix every instance of each class, not only the line named.".to_owned()),
-            Some(finding_list(view)),
-            probe_offer(view),
-            Some(RESPONSES_RULE.to_owned()),
-            Some(REPORT_REMINDER.to_owned()),
-        ]),
-        Brief::Direction { text } => sections([
-            Some(format!("Direction from the user:\n\n{}", text.trim())),
-            still_open(view),
-            Some(REPORT_REMINDER.to_owned()),
-        ]),
-        Brief::StepBack => sections([
-            Some(STEP_BACK_TEXT.to_owned()),
-            still_open(view),
-            Some(REPORT_REMINDER.to_owned()),
-        ]),
-        Brief::Rulings { bugs } => {
-            let ids: Vec<String> = bugs.iter().map(ToString::to_string).collect();
-            sections([
-                Some(format!(
+        Brief::Findings | Brief::Rulings { .. } => {
+            let lead = match brief {
+                Brief::Rulings { bugs } => format!(
                     "The disputed findings were ruled on. These are real, so fix them: {}.",
-                    ids.join(", ")
-                )),
+                    csv(bugs)
+                ),
+                _ => "The reviewer found these problems, and Kratos confirmed each one. Fix every instance of each class, not only the line named.".to_owned(),
+            };
+            sections([
+                Some(lead),
                 Some(finding_list(view)),
                 probe_offer(view),
                 Some(RESPONSES_RULE.to_owned()),
                 Some(REPORT_REMINDER.to_owned()),
             ])
         }
+        Brief::Direction { .. } | Brief::StepBack => {
+            let lead = match brief {
+                Brief::Direction { text } => format!("Direction from the user:\n\n{}", text.trim()),
+                _ => STEP_BACK_TEXT.to_owned(),
+            };
+            sections([
+                Some(lead),
+                still_open(view),
+                Some(REPORT_REMINDER.to_owned()),
+            ])
+        }
         Brief::KeepProbes { paths } => sections([
             Some(format!(
                 "The user chose these probe tests to keep as permanent tests: {}. Add each to the project's tests, in the project's own style, and list each in added_probes with the place you put it. Change nothing else.",
-                paths.join(", ")
+                csv(paths)
             )),
             Some(REPORT_REMINDER.to_owned()),
         ]),
@@ -510,16 +493,16 @@ fn probe_offer(view: &TaskView) -> Option<String> {
         .filter(|probe| probe.status == ProbeStatus::Offered)
         .filter(|probe| {
             probe
-                .finding
-                .is_some_and(|id| view.open_findings().any(|f| f.id == id))
+                .origin
+                .as_ref()
+                .is_some_and(|origin| view.open_findings().any(|f| f.id == origin.finding))
         })
         .map(probe_text)
         .collect();
-    let folders: Vec<&str> = constraints.test_paths.iter().map(|p| p.as_str()).collect();
     Some(sections([
         Some(format!(
             "# Probe tests\n\nThe user lets you decide which of the reviewer's probe tests become permanent tests. You may add a probe only under these paths: {}. The user adds: {}\n\nKeep a probe only if it fails before your fix and passes after it. List each one you add in added_probes. Kratos checks every one.",
-            folders.join(", "),
+            csv(constraints.test_paths.iter().map(ScopePattern::as_str)),
             constraints.note.trim()
         )),
         (!offered.is_empty()).then(|| offered.join("\n\n")),
@@ -530,14 +513,20 @@ const PROBE_SHOWN_CHARS: usize = 4000;
 
 fn probe_text(probe: &Probe) -> String {
     let showed = probe
-        .showed
-        .as_deref()
-        .map(|output| format!("\nIt showed the bug with:\n{}", tail(output.trim(), 600)))
+        .origin
+        .as_ref()
+        .filter(|origin| !origin.showed.is_empty())
+        .map(|origin| {
+            format!(
+                "\nIt showed the bug with:\n{}",
+                tail(origin.showed.trim(), 600)
+            )
+        })
         .unwrap_or_default();
     let content = match &probe.content {
-        Some(text) => {
-            let shown: String = text.chars().take(PROBE_SHOWN_CHARS).collect();
-            let is_cut = probe.truncated || shown.len() < text.len();
+        Some(captured) => {
+            let shown: String = captured.text.chars().take(PROBE_SHOWN_CHARS).collect();
+            let is_cut = captured.truncated || shown.len() < captured.text.len();
             let note = if is_cut { "\n(cut short)" } else { "" };
             format!("\n```text\n{shown}\n```{note}")
         }
@@ -572,17 +561,13 @@ fn answer_message(view: &TaskView, question: &Question) -> String {
 }
 
 fn implementer_record(view: &TaskView) -> Option<String> {
-    let lines: Vec<String> = view
-        .rounds
-        .iter()
-        .filter_map(|round| {
-            round
-                .report
-                .as_ref()
-                .map(|report| format!("- Round {}: {}", round.n, report.summary.trim()))
-        })
-        .collect();
-    (!lines.is_empty()).then(|| format!("# What the implementer reported\n\n{}", lines.join("\n")))
+    let lines = bullets(view.rounds.iter().filter_map(|round| {
+        round
+            .report
+            .as_ref()
+            .map(|report| format!("Round {}: {}", round.n, report.summary.trim()))
+    }));
+    (!lines.is_empty()).then(|| format!("# What the implementer reported\n\n{lines}"))
 }
 
 fn ruling_message(view: &TaskView, disputed: &[FindingId]) -> String {
@@ -668,21 +653,19 @@ fn what_to_review(view: &TaskView, job: &ReviewJob, diff_stat: &str) -> String {
 
 fn outside_scope_text(view: &TaskView) -> Option<String> {
     let outside = view.outside_scope();
-    if outside.is_empty() {
-        return None;
-    }
-    let lines: Vec<String> = outside.iter().map(|path| format!("- {path}")).collect();
-    Some(format!(
-        "# Changed files outside the agreed scope\n\nThe implementer changed these files, and the scope does not cover them. Judge each: a lockfile or a generated file is expected, and anything else is a finding.\n\n{}",
-        lines.join("\n")
-    ))
+    (!outside.is_empty()).then(|| {
+        format!(
+            "# Changed files outside the agreed scope\n\nThe implementer changed these files, and the scope does not cover them. Judge each: a lockfile or a generated file is expected, and anything else is a finding.\n\n{}",
+            bullets(&outside)
+        )
+    })
 }
 
 fn security_focus(hits: &[TriggerHit]) -> String {
     let why = if hits.is_empty() {
         "The change is large.".to_owned()
     } else {
-        hits.iter().map(hit_text).collect::<Vec<_>>().join("\n")
+        bullets(hits.iter().map(hit_text))
     };
     format!(
         "# Why this pass runs\n\n{why}\n\n# What to look for\n\n- Command execution: argument injection, shell interpolation, untrusted paths.\n- Files: path traversal, writes outside the intended folders, links.\n- Network: unvalidated hosts, missing TLS, listeners beyond localhost.\n- Secrets: credentials in code, logs, errors, or URLs.\n- Permissions and approvals: checks that can be skipped, and defaults that widen access.\n- Untrusted input that crosses a boundary without validation."
@@ -691,12 +674,12 @@ fn security_focus(hits: &[TriggerHit]) -> String {
 
 fn hit_text(hit: &TriggerHit) -> String {
     match hit {
-        TriggerHit::Path { glob, path } => format!("- {path} matches the path trigger {glob}"),
+        TriggerHit::Path { glob, path } => format!("{path} matches the path trigger {glob}"),
         TriggerHit::Code {
             pattern,
             path,
             line,
-        } => format!("- {path} adds a line that matches /{pattern}/: {line}"),
+        } => format!("{path} adds a line that matches /{pattern}/: {line}"),
     }
 }
 
@@ -731,18 +714,16 @@ fn response_text(finding: &Finding) -> String {
 }
 
 fn already_reported(view: &TaskView) -> Option<String> {
-    if view.findings.is_empty() {
-        return None;
-    }
-    let lines: Vec<String> = view
-        .findings
-        .iter()
-        .map(|f| format!("- {}: {}", finding_line(f), outcome(&f.status)))
-        .collect();
-    Some(format!(
-        "# Already reported\n\nDo not report these again.\n\n{}",
-        lines.join("\n")
-    ))
+    (!view.findings.is_empty()).then(|| {
+        format!(
+            "# Already reported\n\nDo not report these again.\n\n{}",
+            bullets(view.findings.iter().map(|f| format!(
+                "{}: {}",
+                finding_line(f),
+                outcome(&f.status)
+            )),)
+        )
+    })
 }
 
 fn evidence_rules(platform: Platform) -> String {

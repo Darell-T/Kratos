@@ -80,7 +80,7 @@ pub fn judge_command(result: &CommandResult) -> CommandJudgment {
                 .into_iter()
                 .filter(|text| !text.is_empty())
                 .collect();
-            let output = tail(&both.join("\n"));
+            let output = tail_chars(&both.join("\n"), OUTPUT_TAIL_CHARS);
             if *exit_code == 0 {
                 CommandJudgment::Passes { output }
             } else {
@@ -89,17 +89,17 @@ pub fn judge_command(result: &CommandResult) -> CommandJudgment {
         }
         CommandResult::TimedOut { output } => CommandJudgment::Inconclusive {
             why: DropWhy::CommandTimedOut,
-            output: tail(output),
+            output: tail_chars(output, OUTPUT_TAIL_CHARS),
         },
         CommandResult::Refused { error } => CommandJudgment::Inconclusive {
             why: DropWhy::CommandRefused,
-            output: tail(error),
+            output: tail_chars(error, OUTPUT_TAIL_CHARS),
         },
     }
 }
 
-fn tail(text: &str) -> String {
-    let skipped = text.chars().count().saturating_sub(OUTPUT_TAIL_CHARS);
+pub(crate) fn tail_chars(text: &str, limit: usize) -> String {
+    let skipped = text.chars().count().saturating_sub(limit);
     text.chars().skip(skipped).collect()
 }
 
@@ -167,10 +167,49 @@ pub fn rerun(result: &CommandResult) -> Rerun {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapturedText {
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "ProbeCaptureWire", into = "ProbeCaptureWire")]
 pub struct ProbeCapture {
     pub path: String,
-    pub content: Option<String>,
-    pub truncated: bool,
+    pub content: Option<CapturedText>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ProbeCaptureWire {
+    path: String,
+    content: Option<String>,
+    truncated: bool,
+}
+
+impl From<ProbeCaptureWire> for ProbeCapture {
+    fn from(wire: ProbeCaptureWire) -> Self {
+        Self {
+            path: wire.path,
+            content: wire.content.map(|text| CapturedText {
+                text,
+                truncated: wire.truncated,
+            }),
+        }
+    }
+}
+
+impl From<ProbeCapture> for ProbeCaptureWire {
+    fn from(capture: ProbeCapture) -> Self {
+        let (content, truncated) = match capture.content {
+            Some(captured) => (Some(captured.text), captured.truncated),
+            None => (None, false),
+        };
+        Self {
+            path: capture.path,
+            content,
+            truncated,
+        }
+    }
 }
 
 pub struct Seen<'a> {

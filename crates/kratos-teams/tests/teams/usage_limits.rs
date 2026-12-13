@@ -1,9 +1,9 @@
-use kratos_teams::decisions::{Decision, DecisionKind};
-use kratos_teams::facts::{Declined, Ended, Fact, HandoffOutcome, MessageId};
+use kratos_teams::decisions::{Decision, DecisionKind, HoldDecision};
+use kratos_teams::facts::{Declined, Ended, Fact, HandoffOutcome, MessageId, QuotaFact, StepFact};
 use kratos_teams::fold::Rejection;
 use kratos_teams::members::Role;
 use kratos_teams::next_step::{Step, Wait};
-use kratos_teams::view::{ApprovedBy, Hold, UsageLimitAsk, Waiting};
+use kratos_teams::view::{ApprovedBy, Hold, UsageLimitAsk, WaitPolicy, Waiting};
 
 use crate::replay::*;
 use crate::support::*;
@@ -112,14 +112,18 @@ fn a_limit_hands_the_same_step_to_the_scheduler_and_one_continuation_finishes_it
         .steps
         .iter()
         .find_map(|step| match step {
-            Step::HandToScheduler { step, stop } => Some((*step, stop.clone())),
+            Step::HandToScheduler {
+                step,
+                stop,
+                wait_policy,
+            } => Some((*step, stop.clone(), *wait_policy)),
             _ => None,
         })
         .expect("the step went to the scheduler");
     assert_eq!(handed.0, runs(&task, Role::Implementer)[0].step);
     assert_eq!(handed.1.message, stopped);
     assert!(handed.1.delivered);
-    assert!(!handed.1.user_accepted_wait);
+    assert_eq!(handed.2, WaitPolicy::EnforceCap);
     assert_replayable(&task);
 }
 
@@ -178,10 +182,10 @@ fn a_late_result_from_the_stopped_turn_is_stale_and_so_is_a_duplicate_of_the_con
         "the continuation has a message id of its own"
     );
 
-    let late = view.accepts(&Fact::TurnEnded {
+    let late = view.accepts(&Fact::Step(StepFact::TurnEnded {
         message: stopped.clone(),
         ended: Box::new(implements()),
-    });
+    }));
     assert_eq!(
         late,
         Err(Rejection::Stale {
@@ -191,10 +195,10 @@ fn a_late_result_from_the_stopped_turn_is_stale_and_so_is_a_duplicate_of_the_con
     );
 
     task.step();
-    let twice = task.view().accepts(&Fact::TurnEnded {
+    let twice = task.view().accepts(&Fact::Step(StepFact::TurnEnded {
         message: continuation.clone(),
         ended: Box::new(implements()),
-    });
+    }));
     assert!(matches!(twice, Err(Rejection::Stale { .. })));
 }
 
@@ -241,20 +245,20 @@ fn a_wait_the_scheduler_will_not_resume_asks_the_user_who_can_keep_waiting_or_ca
         [DecisionKind::KeepWaiting, DecisionKind::Cancel]
     );
 
-    task.decide(Decision::KeepWaiting);
+    task.decide(Decision::Hold(HoldDecision::KeepWaiting));
 
     assert_eq!(task.view().phase, approved(1, ApprovedBy::Reviewer));
     let second = task
         .steps
         .iter()
         .filter_map(|step| match step {
-            Step::HandToScheduler { stop, .. } => Some(stop.user_accepted_wait),
+            Step::HandToScheduler { wait_policy, .. } => Some(*wait_policy),
             _ => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(
         second,
-        [false, true],
+        [WaitPolicy::EnforceCap, WaitPolicy::UserAcceptedWait],
         "the scheduler is told the user chose to wait"
     );
     assert_replayable(&task);
@@ -305,7 +309,7 @@ fn with_handoff_allowed_a_limit_asks_the_user_and_an_approval_tries_another_acco
         "nothing moves until the user decides"
     );
 
-    task.decide(Decision::ApproveHandoff);
+    task.decide(Decision::Hold(HoldDecision::ApproveHandoff));
 
     assert!(
         task.steps
@@ -337,7 +341,7 @@ fn declining_the_handoff_waits_for_the_reset_instead() {
         .script(limited_implementer(vec![implements()]));
     task.run();
 
-    task.decide(Decision::DeclineHandoff);
+    task.decide(Decision::Hold(HoldDecision::DeclineHandoff));
 
     assert!(
         task.steps
@@ -362,7 +366,7 @@ fn a_handoff_nobody_could_take_goes_on_to_the_scheduler() {
     let mut task = Task::two().account_handoff().script(script);
     task.run();
 
-    task.decide(Decision::ApproveHandoff);
+    task.decide(Decision::Hold(HoldDecision::ApproveHandoff));
 
     assert!(
         task.steps
@@ -378,7 +382,7 @@ fn each_handoff_needs_the_users_approval_so_a_second_limit_asks_again() {
     script.handoffs = vec![HandoffOutcome::HandedOff, HandoffOutcome::HandedOff].into();
     let mut task = Task::two().account_handoff().script(script);
     task.run();
-    task.decide(Decision::ApproveHandoff);
+    task.decide(Decision::Hold(HoldDecision::ApproveHandoff));
 
     assert!(matches!(
         waiting(&task.view()),
@@ -387,7 +391,7 @@ fn each_handoff_needs_the_users_approval_so_a_second_limit_asks_again() {
             ..
         })
     ));
-    task.decide(Decision::ApproveHandoff);
+    task.decide(Decision::Hold(HoldDecision::ApproveHandoff));
     assert_eq!(task.view().phase, approved(1, ApprovedBy::Reviewer));
 }
 
@@ -413,16 +417,18 @@ fn the_stopped_turn_is_held_with_the_scheduler_until_it_answers() {
 fn a_continuation_that_reuses_the_stopped_message_id_is_refused() {
     let mut task = Task::two().script(limited_implementer(vec![implements()]));
     task.step_until(|task| matches!(task.next(), Step::HandToScheduler { .. }));
-    let Step::HandToScheduler { step, stop } = task.next() else {
+    let Step::HandToScheduler { step, stop, .. } = task.next() else {
         panic!("the step goes to the scheduler");
     };
 
-    let refused = task.view().accepts(&Fact::ContinuationScheduled {
-        step,
-        continuation: kratos_teams::facts::ContinuationId::new("c1"),
-        message: stop.message,
-        resumes_at: None,
-    });
+    let refused = task
+        .view()
+        .accepts(&Fact::Quota(QuotaFact::ContinuationScheduled {
+            step,
+            continuation: kratos_teams::facts::ContinuationId::new("c1"),
+            message: stop.message,
+            resumes_at: None,
+        }));
 
     assert!(matches!(refused, Err(Rejection::InvalidFact(_))));
 }
@@ -434,10 +440,10 @@ fn a_decline_is_refused_for_a_step_the_scheduler_has_not_been_handed() {
     let Step::Run { run } = task.next() else {
         panic!("the implementer is about to run");
     };
-    let decline = Fact::ContinuationDeclined {
+    let decline = Fact::Quota(QuotaFact::ContinuationDeclined {
         step: run.step,
         why: Declined::TooLong,
-    };
+    });
 
     let while_running = task.view().accepts(&decline);
     task.step_until(|task| {

@@ -203,24 +203,76 @@ impl LargeChange {
     }
 }
 
-fn is_true() -> bool {
-    true
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum PlanFirst {
+    #[default]
+    Off,
+    On,
+}
+
+impl From<bool> for PlanFirst {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
+}
+
+impl From<PlanFirst> for bool {
+    fn from(value: PlanFirst) -> Self {
+        value == PlanFirst::On
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum SecurityPass {
+    Off,
+    #[default]
+    On,
+}
+
+impl From<bool> for SecurityPass {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
+}
+
+impl From<SecurityPass> for bool {
+    fn from(value: SecurityPass) -> Self {
+        value == SecurityPass::On
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum AccountHandoff {
+    #[default]
+    Off,
+    On,
+}
+
+impl From<bool> for AccountHandoff {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
+}
+
+impl From<AccountHandoff> for bool {
+    fn from(value: AccountHandoff) -> Self {
+        value == AccountHandoff::On
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each bool is a separate Team setting the user turns on or off"
-)]
 pub struct TaskPolicy {
     #[serde(default)]
-    pub plan_first: bool,
-    #[serde(default = "is_true")]
-    pub security_pass: bool,
+    pub plan_first: PlanFirst,
+    #[serde(default)]
+    pub security_pass: SecurityPass,
     #[serde(default)]
     pub probes: ProbePolicy,
     #[serde(default)]
-    pub account_handoff: bool,
+    pub account_handoff: AccountHandoff,
     #[serde(default)]
     pub round_cap: RoundCap,
     #[serde(default)]
@@ -248,12 +300,27 @@ pub struct StoredFact {
     pub fact: Fact,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Fact {
+    Task(TaskFact),
+    Step(StepFact),
+    Quota(QuotaFact),
+    Message(MessageFact),
+    Roles(RolesFact),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Fact {
-    TaskStarted {
-        started: Box<TaskStarted>,
-    },
+pub enum TaskFact {
+    TaskStarted { started: Box<TaskStarted> },
+    UserDecided { decision: Decision },
+    Cleaned { leftover: Vec<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StepFact {
     Prepared,
     TurnEnded {
         message: MessageId,
@@ -272,15 +339,11 @@ pub enum Fact {
         step: FailedStep,
         error: String,
     },
-    UserMessage {
-        delivery: DeliveryId,
-        member: MemberId,
-        text: String,
-    },
-    MessageDisposed {
-        delivery: DeliveryId,
-        how: Disposition,
-    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QuotaFact {
     ContinuationScheduled {
         step: StepId,
         continuation: ContinuationId,
@@ -295,16 +358,83 @@ pub enum Fact {
         step: StepId,
         outcome: HandoffOutcome,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MessageFact {
+    UserMessage {
+        delivery: DeliveryId,
+        member: MemberId,
+        text: String,
+    },
+    MessageDisposed {
+        delivery: DeliveryId,
+        how: Disposition,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RolesFact {
     RolesReassigned,
-    RoleChangeRejected {
-        reason: String,
-    },
-    UserDecided {
-        decision: Decision,
-    },
-    Cleaned {
-        leftover: Vec<String>,
-    },
+    RoleChangeRejected { reason: String },
+}
+
+impl From<TaskFact> for Fact {
+    fn from(fact: TaskFact) -> Self {
+        Fact::Task(fact)
+    }
+}
+
+impl From<StepFact> for Fact {
+    fn from(fact: StepFact) -> Self {
+        Fact::Step(fact)
+    }
+}
+
+impl From<QuotaFact> for Fact {
+    fn from(fact: QuotaFact) -> Self {
+        Fact::Quota(fact)
+    }
+}
+
+impl From<MessageFact> for Fact {
+    fn from(fact: MessageFact) -> Self {
+        Fact::Message(fact)
+    }
+}
+
+impl From<RolesFact> for Fact {
+    fn from(fact: RolesFact) -> Self {
+        Fact::Roles(fact)
+    }
+}
+
+impl<'de> Deserialize<'de> for Fact {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let Some(kind) = value.get("kind").and_then(serde_json::Value::as_str) else {
+            return Err(serde::de::Error::missing_field("kind"));
+        };
+        match kind {
+            "task_started" | "user_decided" | "cleaned" => {
+                serde_json::from_value(value).map(Fact::Task)
+            }
+            "prepared" | "turn_ended" | "committed" | "evidence_checked" | "step_failed" => {
+                serde_json::from_value(value).map(Fact::Step)
+            }
+            "continuation_scheduled" | "continuation_declined" | "account_handoff" => {
+                serde_json::from_value(value).map(Fact::Quota)
+            }
+            "user_message" | "message_disposed" => serde_json::from_value(value).map(Fact::Message),
+            "roles_reassigned" | "role_change_rejected" => {
+                serde_json::from_value(value).map(Fact::Roles)
+            }
+            other => return Err(serde::de::Error::unknown_variant(other, &[])),
+        }
+        .map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -324,15 +454,62 @@ pub struct EvidenceChecked {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the runs before and after the fix are separate results, and every pair can happen"
-)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProbeRunOutcome {
+    PassedBeforeFix,
+    FailedAfterFix,
+    Verified { evidence: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "ProbeRunWire", into = "ProbeRunWire")]
 pub struct ProbeRun {
     pub from: String,
-    pub failed_before_fix: bool,
-    pub passed_after_fix: bool,
-    pub evidence: String,
+    pub outcome: ProbeRunOutcome,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+struct WireFlag(bool);
+
+#[derive(Serialize, Deserialize)]
+struct ProbeRunWire {
+    from: String,
+    failed_before_fix: WireFlag,
+    passed_after_fix: WireFlag,
+    evidence: String,
+}
+
+impl From<ProbeRunWire> for ProbeRun {
+    fn from(wire: ProbeRunWire) -> Self {
+        let outcome = match (wire.failed_before_fix.0, wire.passed_after_fix.0) {
+            (false, _) => ProbeRunOutcome::PassedBeforeFix,
+            (true, false) => ProbeRunOutcome::FailedAfterFix,
+            (true, true) => ProbeRunOutcome::Verified {
+                evidence: wire.evidence,
+            },
+        };
+        Self {
+            from: wire.from,
+            outcome,
+        }
+    }
+}
+
+impl From<ProbeRun> for ProbeRunWire {
+    fn from(run: ProbeRun) -> Self {
+        let (failed_before_fix, passed_after_fix, evidence) = match run.outcome {
+            ProbeRunOutcome::PassedBeforeFix => (WireFlag(false), WireFlag(false), String::new()),
+            ProbeRunOutcome::FailedAfterFix => (WireFlag(true), WireFlag(false), String::new()),
+            ProbeRunOutcome::Verified { evidence } => (WireFlag(true), WireFlag(true), evidence),
+        };
+        Self {
+            from: run.from,
+            failed_before_fix,
+            passed_after_fix,
+            evidence,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

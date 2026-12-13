@@ -1,5 +1,5 @@
-use kratos_teams::decisions::{Decision, DecisionKind, PlanChangeResponse};
-use kratos_teams::facts::{Ended, Fact, StoredFact};
+use kratos_teams::decisions::{Decision, DecisionKind, PlanChangeResponse, PlanDecision};
+use kratos_teams::facts::{Ended, Fact, StoredFact, TaskFact};
 use kratos_teams::fold::fold;
 use kratos_teams::members::Role;
 use kratos_teams::next_step::{Step, next_step};
@@ -21,7 +21,9 @@ fn planned_task(implementer: Vec<Ended>, reviewer: Vec<Ended>) -> ScriptedTask {
     turns.extend(implementer);
     let mut task = Task::two().plan_first().script(script(turns, reviewer));
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     task
 }
 
@@ -38,7 +40,9 @@ fn a_plan_change_request_pauses_for_the_user_even_when_a_planner_exists() {
     });
     task.run();
 
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
 
     let view = task.view();
     assert_eq!(waiting(&view), Some(&Waiting::PlanChange));
@@ -67,10 +71,10 @@ fn allowing_a_plan_change_widens_the_scope_and_the_step_goes_on_carrying_the_use
     );
     assert_eq!(waiting(&task.view()), Some(&Waiting::PlanChange));
 
-    task.decide(Decision::PlanChange {
+    task.decide(Decision::Plan(PlanDecision::PlanChange {
         response: PlanChangeResponse::Allow,
         instructions: Some("Touch only session.rs.".to_owned()),
-    });
+    }));
 
     let view = task.view();
     assert_eq!(view.amendments.len(), 1);
@@ -109,11 +113,13 @@ fn an_allowed_change_makes_the_new_files_part_of_the_scope() {
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
-    task.decide(Decision::PlanChange {
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
+    task.decide(Decision::Plan(PlanDecision::PlanChange {
         response: PlanChangeResponse::Allow,
         instructions: None,
-    });
+    }));
 
     assert_eq!(task.view().outside_scope(), Vec::<String>::new());
 }
@@ -129,12 +135,12 @@ fn the_recorded_plan_change_conditions_reach_every_later_prompt() {
         .position(|stored| {
             matches!(
                 stored.fact,
-                Fact::UserDecided {
-                    decision: Decision::PlanChange {
+                Fact::Task(TaskFact::UserDecided {
+                    decision: Decision::Plan(PlanDecision::PlanChange {
                         response: PlanChangeResponse::Allow,
                         ..
-                    }
-                }
+                    })
+                })
             )
         })
         .expect("an amendment was approved");
@@ -177,15 +183,17 @@ fn amendment_conditions_survive_replanning_and_reach_the_new_plan_author() {
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
-    task.decide(Decision::PlanChange {
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
+    task.decide(Decision::Plan(PlanDecision::PlanChange {
         response: PlanChangeResponse::Allow,
         instructions: Some("Touch only session.rs.".to_owned()),
-    });
-    task.decide(Decision::PlanChange {
+    }));
+    task.decide(Decision::Plan(PlanDecision::PlanChange {
         response: PlanChangeResponse::Replan,
         instructions: None,
-    });
+    }));
 
     let planning = runs(&task, Role::Planner)[1];
     assert!(text_of(&task, planning, Session::Fresh).contains("Touch only session.rs."));
@@ -194,7 +202,9 @@ fn amendment_conditions_survive_replanning_and_reach_the_new_plan_author() {
             .quote_sources()
             .contains(&"Touch only session.rs.")
     );
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     let reviewing = runs(&task, Role::Reviewer)[0];
     assert!(text_of(&task, reviewing, Session::Fresh).contains("Touch only session.rs."));
     assert_replayable(&task);
@@ -210,10 +220,10 @@ fn declining_a_plan_change_keeps_the_plan_and_tells_the_implementer_to_keep_to_i
         vec![approves()],
     );
 
-    task.decide(Decision::PlanChange {
+    task.decide(Decision::Plan(PlanDecision::PlanChange {
         response: PlanChangeResponse::Decline,
         instructions: None,
-    });
+    }));
 
     let view = task.view();
     assert!(view.amendments.is_empty());
@@ -239,10 +249,10 @@ fn asking_for_a_new_plan_drops_the_step_and_the_author_writes_a_plan_the_user_mu
         vec![approves()],
     );
 
-    task.decide(Decision::PlanChange {
+    task.decide(Decision::Plan(PlanDecision::PlanChange {
         response: PlanChangeResponse::Replan,
         instructions: Some("Start from the session helper.".to_owned()),
-    });
+    }));
 
     let view = task.view();
     assert_eq!(waiting(&view), Some(&Waiting::PlanApproval));
@@ -250,7 +260,10 @@ fn asking_for_a_new_plan_drops_the_step_and_the_author_writes_a_plan_the_user_mu
         view.suspended.is_empty(),
         "the dropped step does not come back"
     );
-    assert!(matches!(view.plan, PlanState::Drafted { revision: 2, .. }));
+    assert!(matches!(
+        &view.plan,
+        PlanState::Drafted(record) if record.revision == 2
+    ));
     let planning: Vec<_> = runs(&task, Role::Implementer)
         .into_iter()
         .filter(|run| matches!(run.work, Work::Plan { .. }))
@@ -266,7 +279,9 @@ fn asking_for_a_new_plan_drops_the_step_and_the_author_writes_a_plan_the_user_mu
     );
     assert!(planning[1].plan_mode);
 
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
 
     let asked = building(&task);
     assert_eq!(
@@ -295,7 +310,9 @@ fn a_planners_answer_that_would_contradict_the_plan_asks_the_user_to_change_it()
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
 
     let view = task.view();
 
@@ -325,10 +342,10 @@ fn with_no_plan_an_allowed_change_widens_the_scope_the_user_gave() {
     });
     task.run();
 
-    task.decide(Decision::PlanChange {
+    task.decide(Decision::Plan(PlanDecision::PlanChange {
         response: PlanChangeResponse::Allow,
         instructions: Some("Touch only session.rs.".to_owned()),
-    });
+    }));
 
     assert_eq!(task.view().outside_scope(), Vec::<String>::new());
     let reviewing = runs(&task, Role::Reviewer)[0];

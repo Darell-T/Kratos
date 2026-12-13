@@ -1,6 +1,7 @@
-use kratos_teams::decisions::{Decision, DecisionKind};
-use kratos_teams::facts::Outcome;
-use kratos_teams::facts::{Ended, Fact, FailedStep, StoredFact};
+use kratos_teams::decisions::{Decision, DecisionKind, HoldDecision, ReviewDecision, TaskDecision};
+use kratos_teams::facts::{
+    Ended, Fact, FailedStep, Outcome, RolesFact, StepFact, StoredFact, TaskFact,
+};
 use kratos_teams::fold::Rejection;
 use kratos_teams::members::Role;
 use kratos_teams::next_step::Step;
@@ -31,7 +32,7 @@ fn an_unchecked_edit_is_returned_once_pauses_on_the_second_and_a_resume_asks_wit
         runs(&task, Role::Implementer)[1].note,
         Some(Note::UncheckedEdits)
     );
-    task.decide(Decision::Resume);
+    task.decide(Decision::Hold(HoldDecision::Resume));
     assert_eq!(
         runs(&task, Role::Implementer)[2].note,
         Some(Note::UncheckedEdits)
@@ -81,7 +82,7 @@ fn a_blocked_report_pauses_at_once_with_no_correction() {
         Some((Trouble::Blocked, Role::Implementer, "The database is down."))
     );
     assert_eq!(runs(&task, Role::Implementer).len(), 1);
-    task.decide(Decision::Resume);
+    task.decide(Decision::Hold(HoldDecision::Resume));
     assert_eq!(task.view().phase, approved(1, ApprovedBy::Reviewer));
 }
 
@@ -185,9 +186,9 @@ fn a_response_to_a_closed_finding_returns_the_implementer_report() {
     script_commands(&mut script, "cmd1", vec![fails(), passes()]);
     let mut task = Task::two().script(script);
     task.run();
-    task.decide(Decision::Direct {
+    task.decide(Decision::Review(ReviewDecision::Direct {
         text: "Continue the work.".to_owned(),
-    });
+    }));
 
     let implementer = runs(&task, Role::Implementer);
     assert_eq!(
@@ -314,7 +315,7 @@ fn a_lost_implementer_turn_is_retried_once_then_pauses_and_a_resume_goes_on() {
         trouble(&task.view()).map(|(why, role, _)| (why, role)),
         Some((Trouble::Lost, Role::Implementer))
     );
-    task.decide(Decision::Resume);
+    task.decide(Decision::Hold(HoldDecision::Resume));
     assert_eq!(task.view().phase, approved(1, ApprovedBy::Reviewer));
     let asked = runs(&task, Role::Implementer);
     assert_eq!(asked.len(), 3);
@@ -420,10 +421,10 @@ fn a_new_reviewer_session_opens_after_a_lost_turn_in_the_middle_of_a_round() {
 fn a_failed_evidence_check_resumes_without_asking_the_reviewer_again() {
     let mut task = Task::two().script(script(vec![implements()], vec![approves()]));
     task.step_until(|task| matches!(task.next(), Step::Check { .. }));
-    task.record(Fact::StepFailed {
+    task.record(Fact::Step(StepFact::StepFailed {
         step: FailedStep::Check,
         error: "The sandbox crashed.".to_owned(),
-    });
+    }));
 
     assert_eq!(
         trouble(&task.view()).map(|(why, role, detail)| (why, role, detail.to_owned())),
@@ -433,7 +434,7 @@ fn a_failed_evidence_check_resumes_without_asking_the_reviewer_again() {
             "check: The sandbox crashed.".to_owned()
         ))
     );
-    task.decide(Decision::Resume);
+    task.decide(Decision::Hold(HoldDecision::Resume));
 
     assert_eq!(task.view().phase, approved(1, ApprovedBy::Reviewer));
     assert_eq!(runs(&task, Role::Reviewer).len(), 1);
@@ -443,10 +444,10 @@ fn a_failed_evidence_check_resumes_without_asking_the_reviewer_again() {
 #[test]
 fn a_failed_preparation_offers_only_resume_and_cancel_because_no_work_exists_to_direct() {
     let mut task = Task::two().script(script(vec![implements()], vec![approves()]));
-    task.record(Fact::StepFailed {
+    task.record(Fact::Step(StepFact::StepFailed {
         step: FailedStep::Prepare,
         error: "git worktree add failed".to_owned(),
-    });
+    }));
 
     let view = task.view();
     assert_eq!(
@@ -461,7 +462,10 @@ fn a_failed_preparation_offers_only_resume_and_cancel_because_no_work_exists_to_
         decisions(&view),
         [DecisionKind::Resume, DecisionKind::Cancel]
     );
-    assert_eq!(task.decide(Decision::Resume)[0], "prepare");
+    assert_eq!(
+        task.decide(Decision::Hold(HoldDecision::Resume))[0],
+        "prepare"
+    );
     assert_eq!(task.view().phase, approved(1, ApprovedBy::Reviewer));
     assert_replayable(&task);
 }
@@ -470,10 +474,10 @@ fn a_failed_preparation_offers_only_resume_and_cancel_because_no_work_exists_to_
 fn a_fact_for_a_step_the_task_is_not_in_is_refused() {
     let task = Task::two().script(script(vec![], vec![]));
 
-    let refused = task.view().accepts(&Fact::StepFailed {
+    let refused = task.view().accepts(&Fact::Step(StepFact::StepFailed {
         step: FailedStep::Commit,
         error: "nope".to_owned(),
-    });
+    }));
 
     assert!(refused.is_err());
 }
@@ -482,9 +486,9 @@ fn a_fact_for_a_step_the_task_is_not_in_is_refused() {
 fn rejected_engine_facts_name_the_original_phase() {
     let mut task = Task::two().script(script(vec![implements()], vec![approves()]));
     task.run();
-    task.append(Fact::UserDecided {
-        decision: Decision::Cancel,
-    })
+    task.append(Fact::Task(TaskFact::UserDecided {
+        decision: Decision::Task(TaskDecision::Cancel),
+    }))
     .expect("cancel applies");
     task.step();
     let views = prefix_views(task.log());
@@ -503,17 +507,17 @@ fn rejected_engine_facts_name_the_original_phase() {
     for (view, (phase, step)) in views.iter().zip(phases) {
         for (fact, name) in [
             (
-                Fact::StepFailed {
+                Fact::Step(StepFact::StepFailed {
                     step,
                     error: "the operation failed".to_owned(),
-                },
+                }),
                 "step_failed",
             ),
-            (Fact::RolesReassigned, "roles_reassigned"),
+            (Fact::Roles(RolesFact::RolesReassigned), "roles_reassigned"),
             (
-                Fact::RoleChangeRejected {
+                Fact::Roles(RolesFact::RoleChangeRejected {
                     reason: "the reviewer is not signed in".to_owned(),
-                },
+                }),
                 "role_change_rejected",
             ),
         ] {
@@ -547,10 +551,10 @@ fn a_system_step_failure_and_resume_preserve_the_activity_and_task_data() {
             .clone()
             .apply(StoredFact {
                 seq: expected.seq.next(),
-                fact: Fact::StepFailed {
+                fact: Fact::Step(StepFact::StepFailed {
                     step,
                     error: "the operation failed".to_owned(),
-                },
+                }),
             })
             .expect("the running system step can fail");
         let Phase::Waiting {
@@ -565,9 +569,9 @@ fn a_system_step_failure_and_resume_preserve_the_activity_and_task_data() {
         let resumed = failed
             .apply(StoredFact {
                 seq,
-                fact: Fact::UserDecided {
-                    decision: Decision::Resume,
-                },
+                fact: Fact::Task(TaskFact::UserDecided {
+                    decision: Decision::Hold(HoldDecision::Resume),
+                }),
             })
             .expect("the failed system step resumes");
 
@@ -590,21 +594,24 @@ fn accepting_commits_the_work_first_so_the_approval_covers_that_commit_and_later
     ));
     task.run();
 
-    assert_eq!(task.decide(Decision::Accept), ["commit"]);
+    assert_eq!(
+        task.decide(Decision::Review(ReviewDecision::Accept)),
+        ["commit"]
+    );
 
     let view = task.view();
     assert_eq!(view.phase, approved(1, ApprovedBy::User));
     assert_eq!(view.rounds.len(), 1);
     assert_eq!(view.rounds[0].report, None);
     assert!(view.rounds[0].reviews.is_empty());
-    task.decide(Decision::Direct {
+    task.decide(Decision::Review(ReviewDecision::Direct {
         text: "Rename the route.".to_owned(),
-    });
+    }));
     assert_eq!(task.view().phase, approved(2, ApprovedBy::Reviewer));
     assert_eq!(
-        task.decide(Decision::Finish {
+        task.decide(Decision::Task(TaskDecision::Finish {
             outcome: kratos_teams::decisions::Finish::Rejected
-        }),
+        })),
         ["cleanup"]
     );
     assert_eq!(task.view().phase, closed(Outcome::Rejected));
@@ -624,9 +631,9 @@ fn an_approved_task_finishes_with_the_users_outcome_cleans_up_and_then_accepts_n
         ]
     );
 
-    let ran = task.decide(Decision::Finish {
+    let ran = task.decide(Decision::Task(TaskDecision::Finish {
         outcome: kratos_teams::decisions::Finish::Merged,
-    });
+    }));
 
     assert_eq!(ran, ["cleanup"]);
     let view = task.view();
@@ -659,7 +666,10 @@ fn the_user_can_cancel_at_every_point_where_an_agent_or_kratos_is_working() {
             [DecisionKind::Cancel],
             "after fact {n}"
         );
-        assert_eq!(earlier.decide(Decision::Cancel), ["cleanup"]);
+        assert_eq!(
+            earlier.decide(Decision::Task(TaskDecision::Cancel)),
+            ["cleanup"]
+        );
         assert_eq!(earlier.view().phase, closed(Outcome::Cancelled));
         cancelled += 1;
     }

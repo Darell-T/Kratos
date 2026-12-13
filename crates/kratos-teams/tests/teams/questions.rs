@@ -1,5 +1,5 @@
-use kratos_teams::decisions::{Decision, DecisionKind};
-use kratos_teams::facts::Fact;
+use kratos_teams::decisions::{Decision, DecisionKind, HoldDecision};
+use kratos_teams::facts::{Fact, StepFact, TaskFact};
 use kratos_teams::fold::Rejection;
 use kratos_teams::members::Role;
 use kratos_teams::view::{Answerer, ApprovedBy, Resolution, Trouble, Waiting, Work};
@@ -30,9 +30,9 @@ fn without_a_planner_an_implementer_question_goes_to_the_user_and_the_answer_res
         [DecisionKind::Answer, DecisionKind::Cancel]
     );
 
-    task.decide(Decision::Answer {
+    task.decide(Decision::Hold(HoldDecision::Answer {
         text: "Postgres.".to_owned(),
-    });
+    }));
 
     let asked = runs(&task, Role::Implementer);
     assert_eq!(asked.len(), 2);
@@ -117,9 +117,9 @@ fn a_reviewer_question_goes_to_the_user_when_there_is_no_planner() {
         view.pending_question().map(|q| q.role),
         Some(Role::Reviewer)
     );
-    task.decide(Decision::Answer {
+    task.decide(Decision::Hold(HoldDecision::Answer {
         text: "Because the task says so.".to_owned(),
-    });
+    }));
     assert_eq!(task.view().phase, approved(1, ApprovedBy::Reviewer));
 }
 
@@ -143,9 +143,9 @@ fn a_planners_own_question_goes_to_the_user_and_the_answer_resumes_the_planners_
     assert_eq!(question.role, Role::Planner);
     assert_eq!(question.text, "Is the legacy API still supported?");
 
-    task.decide(Decision::Answer {
+    task.decide(Decision::Hold(HoldDecision::Answer {
         text: "It is not.".to_owned(),
-    });
+    }));
 
     let planner = runs(&task, Role::Planner);
     let (asked, resumed) = (planner[1], planner[2]);
@@ -180,9 +180,9 @@ fn the_plan_author_who_asks_gets_its_answer_from_the_user_and_the_plan_step_goes
 
     task.run();
     assert_eq!(waiting(&task.view()), Some(&Waiting::Answer));
-    task.decide(Decision::Answer {
+    task.decide(Decision::Hold(HoldDecision::Answer {
         text: "Only src/login.".to_owned(),
-    });
+    }));
 
     let view = task.view();
     assert_eq!(waiting(&view), Some(&Waiting::PlanApproval));
@@ -204,9 +204,9 @@ fn a_question_is_not_a_failure_and_does_not_use_up_the_one_correction() {
     });
     task.run();
 
-    task.decide(Decision::Answer {
+    task.decide(Decision::Hold(HoldDecision::Answer {
         text: "Postgres.".to_owned(),
-    });
+    }));
 
     assert_eq!(
         notes(&runs(&task, Role::Implementer)),
@@ -275,9 +275,9 @@ fn a_planner_that_cannot_answer_lets_the_user_answer_the_asker_directly() {
         ]
     );
 
-    task.decide(Decision::Answer {
+    task.decide(Decision::Hold(HoldDecision::Answer {
         text: "Postgres.".to_owned(),
-    });
+    }));
 
     let implementer = runs(&task, Role::Implementer);
     assert_eq!(
@@ -313,9 +313,9 @@ fn a_question_asked_with_an_unchecked_edit_is_not_a_handoff_so_nothing_is_return
     });
 
     task.run();
-    task.decide(Decision::Answer {
+    task.decide(Decision::Hold(HoldDecision::Answer {
         text: "Postgres.".to_owned(),
-    });
+    }));
 
     assert_eq!(notes(&runs(&task, Role::Implementer)), [None, None]);
     assert_eq!(task.view().phase, approved(1, ApprovedBy::Reviewer));
@@ -330,10 +330,10 @@ fn a_late_result_for_a_step_that_a_question_suspended_is_stale() {
     task.run();
     let first = runs(&task, Role::Implementer)[0].message.clone();
 
-    let refused = task.view().accepts(&Fact::TurnEnded {
+    let refused = task.view().accepts(&Fact::Step(StepFact::TurnEnded {
         message: first.clone(),
         ended: Box::new(implements()),
-    });
+    }));
 
     assert_eq!(
         refused,
@@ -352,11 +352,11 @@ fn an_answer_cannot_be_blank() {
     });
     task.run();
 
-    let refused = task.view().accepts(&Fact::UserDecided {
-        decision: Decision::Answer {
+    let refused = task.view().accepts(&Fact::Task(TaskFact::UserDecided {
+        decision: Decision::Hold(HoldDecision::Answer {
             text: "  ".to_owned(),
-        },
-    });
+        }),
+    }));
 
     assert!(matches!(refused, Err(Rejection::InvalidDecision { .. })));
 }
@@ -370,11 +370,11 @@ fn an_answer_is_refused_when_no_question_waits() {
     });
     task.run();
 
-    let refused = task.view().accepts(&Fact::UserDecided {
-        decision: Decision::Answer {
+    let refused = task.view().accepts(&Fact::Task(TaskFact::UserDecided {
+        decision: Decision::Hold(HoldDecision::Answer {
             text: "Postgres.".to_owned(),
-        },
-    });
+        }),
+    }));
 
     assert!(matches!(refused, Err(Rejection::NotAllowed { .. })));
 }

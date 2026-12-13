@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use kratos_protocol::{CommandResult, EditActivity, Permission, Provider, TurnChanges};
-use kratos_teams::decisions::{Decision, allowed_decisions};
+use kratos_teams::decisions::{Decision, PlanDecision, allowed_decisions};
 use kratos_teams::diff::Diff;
 use kratos_teams::evidence::{Seen, Start, finish_check, rerun, start_check};
 use kratos_teams::facts::{
-    ChangeSize, ContinuationId, Declined, DeliveryId, Ended, EvidenceChecked, Fact, FactSeq,
-    HandoffOutcome, LargeChange, MessageId, ProbePolicy, ProbeRun, RoundCap, RulesSnapshot, Sha,
-    StepId, StoredFact, TaskPolicy, TaskStarted,
+    AccountHandoff, ChangeSize, ContinuationId, Declined, DeliveryId, Ended, EvidenceChecked, Fact,
+    FactSeq, HandoffOutcome, LargeChange, MessageId, PlanFirst, ProbePolicy, ProbeRun,
+    ProbeRunOutcome, QuotaFact, RolesFact, RoundCap, RulesSnapshot, SecurityPass, Sha, StepFact,
+    StepId, StoredFact, TaskFact, TaskPolicy, TaskStarted,
 };
 use kratos_teams::fold::{Rejection, fold};
 use kratos_teams::members::{Bindings, Member, MemberId, Role};
@@ -141,9 +142,9 @@ impl ScriptedTask {
     pub fn start(started: TaskStarted, script: Script) -> ScriptedTask {
         let first = StoredFact {
             seq: FactSeq(1),
-            fact: Fact::TaskStarted {
+            fact: Fact::Task(TaskFact::TaskStarted {
                 started: Box::new(started),
-            },
+            }),
         };
         ScriptedTask {
             log: vec![first],
@@ -238,10 +239,10 @@ impl ScriptedTask {
             } => turn.work.role(),
             _ => panic!("a continuation waits in a turn"),
         };
-        Fact::TurnEnded {
+        Fact::Step(StepFact::TurnEnded {
             message,
             ended: Box::new(self.script.next_ended(role)),
-        }
+        })
     }
 
     pub fn decide(&mut self, decision: Decision) -> Vec<String> {
@@ -252,13 +253,13 @@ impl ScriptedTask {
             decision.kind(),
             view.phase.name()
         );
-        self.append(Fact::UserDecided { decision })
+        self.append(Fact::Task(TaskFact::UserDecided { decision }))
             .expect("the decision applies");
         self.run()
     }
 
     pub fn decide_while_working(&mut self, decision: Decision) {
-        self.append(Fact::UserDecided { decision })
+        self.append(Fact::Task(TaskFact::UserDecided { decision }))
             .expect("the decision applies");
     }
 
@@ -268,22 +269,24 @@ impl ScriptedTask {
 
     fn execute(&mut self, step: &Step) -> Fact {
         match step {
-            Step::Prepare => Fact::Prepared,
-            Step::Run { run } => Fact::TurnEnded {
+            Step::Prepare => Fact::Step(StepFact::Prepared),
+            Step::Run { run } => Fact::Step(StepFact::TurnEnded {
                 message: run.message.clone(),
                 ended: Box::new(self.script.next_ended(run.role)),
-            },
+            }),
             Step::Commit { commit } => self.committed(commit.round, &commit.added_probes),
-            Step::Check { check } => Fact::EvidenceChecked {
+            Step::Check { check } => Fact::Step(StepFact::EvidenceChecked {
                 checked: Box::new(self.script.evidence_for(check, &mut self.commands_ran)),
-            },
-            Step::ApplyRoles { .. } if self.script.role_change_fails => Fact::RoleChangeRejected {
-                reason: "the reviewer is not signed in".to_owned(),
-            },
-            Step::ApplyRoles { .. } => Fact::RolesReassigned,
+            }),
+            Step::ApplyRoles { .. } if self.script.role_change_fails => {
+                Fact::Roles(RolesFact::RoleChangeRejected {
+                    reason: "the reviewer is not signed in".to_owned(),
+                })
+            }
+            Step::ApplyRoles { .. } => Fact::Roles(RolesFact::RolesReassigned),
             Step::HandOffAccount { step, .. } => self.hand_off(*step),
             Step::HandToScheduler { step, .. } => self.schedule(*step),
-            Step::Cleanup { .. } => Fact::Cleaned { leftover: vec![] },
+            Step::Cleanup { .. } => Fact::Task(TaskFact::Cleaned { leftover: vec![] }),
             Step::Wait { .. } => unreachable!("run() returns before executing a wait"),
         }
     }
@@ -294,21 +297,21 @@ impl ScriptedTask {
             .handoffs
             .pop_front()
             .unwrap_or(HandoffOutcome::HandedOff);
-        Fact::AccountHandoff { step, outcome }
+        Fact::Quota(QuotaFact::AccountHandoff { step, outcome })
     }
 
     fn schedule(&mut self, step: StepId) -> Fact {
         if let Some(Scheduler::Declines(why)) = self.script.scheduler.pop_front() {
-            return Fact::ContinuationDeclined { step, why };
+            return Fact::Quota(QuotaFact::ContinuationDeclined { step, why });
         }
         self.continuations += 1;
         let n = self.continuations;
-        Fact::ContinuationScheduled {
+        Fact::Quota(QuotaFact::ContinuationScheduled {
             step,
             continuation: ContinuationId::new(format!("c{n}")),
             message: MessageId::new(format!("c{n}-message")),
             resumes_at: None,
-        }
+        })
     }
 
     fn committed(&mut self, round: u32, added: &[AddedProbe]) -> Fact {
@@ -319,7 +322,14 @@ impl ScriptedTask {
                     .probe_runs
                     .get(&probe.from)
                     .cloned()
-                    .unwrap_or_else(|| probe_run(&probe.from, true, true))
+                    .unwrap_or_else(|| {
+                        probe_run(
+                            &probe.from,
+                            ProbeRunOutcome::Verified {
+                                evidence: "assertion failed".to_owned(),
+                            },
+                        )
+                    })
             })
             .collect();
         let files = if self.script.files.is_empty() {
@@ -327,12 +337,12 @@ impl ScriptedTask {
         } else {
             self.script.files.clone()
         };
-        Fact::Committed {
+        Fact::Step(StepFact::Committed {
             commit: sha(u64::from(round)),
             files,
             size: self.script.sizes.get(&round).copied().unwrap_or_default(),
             probe_runs,
-        }
+        })
     }
 }
 
@@ -368,16 +378,10 @@ pub fn refused() -> CommandResult {
     }
 }
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "the two bools are ProbeRun's independent results, and the tests try every pair"
-)]
-pub fn probe_run(from: &str, failed_before_fix: bool, passed_after_fix: bool) -> ProbeRun {
+pub fn probe_run(from: &str, outcome: ProbeRunOutcome) -> ProbeRun {
     ProbeRun {
         from: from.to_owned(),
-        failed_before_fix,
-        passed_after_fix,
-        evidence: "assertion failed".to_owned(),
+        outcome,
     }
 }
 
@@ -467,10 +471,10 @@ impl Task {
             },
             triggers: vec![Trigger::code("spawn").expect("a valid regex")],
             policy: TaskPolicy {
-                plan_first: false,
-                security_pass: false,
+                plan_first: PlanFirst::Off,
+                security_pass: SecurityPass::Off,
                 probes: ProbePolicy::UserDecides,
-                account_handoff: false,
+                account_handoff: AccountHandoff::Off,
                 round_cap: RoundCap::default(),
                 large_change: LargeChange::default(),
                 permission: Permission::AskMe,
@@ -480,12 +484,12 @@ impl Task {
     }
 
     pub fn plan_first(mut self) -> Task {
-        self.0.policy.plan_first = true;
+        self.0.policy.plan_first = PlanFirst::On;
         self
     }
 
     pub fn security_pass(mut self) -> Task {
-        self.0.policy.security_pass = true;
+        self.0.policy.security_pass = SecurityPass::On;
         self
     }
 
@@ -495,7 +499,7 @@ impl Task {
     }
 
     pub fn account_handoff(mut self) -> Task {
-        self.0.policy.account_handoff = true;
+        self.0.policy.account_handoff = AccountHandoff::On;
         self
     }
 
@@ -882,6 +886,8 @@ pub fn approved_team(
         ..Script::default()
     });
     task.run();
-    task.decide(Decision::ApprovePlan { conditions: None });
+    task.decide(Decision::Plan(PlanDecision::ApprovePlan {
+        conditions: None,
+    }));
     task
 }

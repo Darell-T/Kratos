@@ -1,5 +1,5 @@
-use kratos_teams::decisions::Decision;
-use kratos_teams::facts::{Disposition, Ended, Fact};
+use kratos_teams::decisions::{Decision, TaskDecision};
+use kratos_teams::facts::{Disposition, Ended, Fact, MessageFact, StepFact};
 use kratos_teams::fold::Rejection;
 use kratos_teams::members::Role;
 use kratos_teams::next_step::Step;
@@ -11,18 +11,18 @@ use crate::replay::*;
 use crate::support::*;
 
 fn message(id: &str, member: kratos_teams::members::MemberId, text: &str) -> Fact {
-    Fact::UserMessage {
+    Fact::Message(MessageFact::UserMessage {
         delivery: delivery(id),
         member,
         text: text.to_owned(),
-    }
+    })
 }
 
 fn disposed(id: &str, how: Disposition) -> Fact {
-    Fact::MessageDisposed {
+    Fact::Message(MessageFact::MessageDisposed {
         delivery: delivery(id),
         how,
-    }
+    })
 }
 
 fn before_the_first_turn(implementer: Vec<Ended>, reviewer: Vec<Ended>) -> ScriptedTask {
@@ -67,18 +67,18 @@ fn a_step_cannot_complete_while_a_message_to_its_member_has_no_recorded_fate() {
     };
     task.record(message("d1", coder(), "Also add a logout link."));
 
-    let refused = task.view().accepts(&Fact::TurnEnded {
+    let refused = task.view().accepts(&Fact::Step(StepFact::TurnEnded {
         message: run.message.clone(),
         ended: Box::new(implements()),
-    });
+    }));
 
     assert!(matches!(refused, Err(Rejection::UndisposedMessages { .. })));
     task.record(disposed("d1", Disposition::Steered));
     assert_eq!(
-        task.view().accepts(&Fact::TurnEnded {
+        task.view().accepts(&Fact::Step(StepFact::TurnEnded {
             message: run.message,
             ended: Box::new(implements())
-        }),
+        })),
         Ok(())
     );
 }
@@ -189,7 +189,7 @@ fn a_cancel_drops_the_messages_nobody_received() {
     task.record(disposed("d1", Disposition::Queued));
     task.record(message("d2", checker(), "Be strict."));
 
-    task.decide(Decision::Cancel);
+    task.decide(Decision::Task(TaskDecision::Cancel));
 
     assert_eq!(
         statuses(&task),

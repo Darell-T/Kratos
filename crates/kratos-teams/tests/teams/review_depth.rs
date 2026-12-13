@@ -1,4 +1,4 @@
-use kratos_teams::decisions::{Decision, approval_report};
+use kratos_teams::decisions::{Decision, ReviewDecision, approval_report};
 use kratos_teams::facts::{ChangeSize, Depth};
 use kratos_teams::members::Role;
 use kratos_teams::security_triggers::TriggerHit;
@@ -145,9 +145,9 @@ fn a_direction_and_restart_keep_unfinished_large_task_passes() {
     resumed.sizes.insert(2, size(1, 2));
     script_commands(&mut resumed, "cmd1", vec![passes()]);
     let mut restarted = ScriptedTask::restart_from(task.log(), resumed);
-    restarted.decide(Decision::Direct {
+    restarted.decide(Decision::Review(ReviewDecision::Direct {
         text: "Fix the null check in the existing helper.".to_owned(),
-    });
+    }));
 
     assert_eq!(
         passes_run(&restarted),

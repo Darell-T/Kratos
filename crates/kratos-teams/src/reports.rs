@@ -10,7 +10,11 @@ use serde_json::Value;
 
 use crate::task_plan::{PlanChangeRequest, ScopePattern, TaskPlan};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[schemars(with = "String")]
+#[serde(try_from = "String", into = "String")]
 pub struct FindingId(NonZeroU32);
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -46,22 +50,23 @@ impl FromStr for FindingId {
     }
 }
 
+impl TryFrom<String> for FindingId {
+    type Error = FindingIdError;
+
+    fn try_from(text: String) -> Result<FindingId, FindingIdError> {
+        text.parse()
+    }
+}
+
+impl From<FindingId> for String {
+    fn from(id: FindingId) -> String {
+        id.to_string()
+    }
+}
+
 impl fmt::Display for FindingId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "F{}", self.0)
-    }
-}
-
-impl Serialize for FindingId {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for FindingId {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<FindingId, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        text.parse().map_err(serde::de::Error::custom)
     }
 }
 
@@ -84,6 +89,17 @@ pub enum Kind {
     Constraint,
     Requirement,
     Design,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Bug => "bug",
+            Kind::Constraint => "constraint",
+            Kind::Requirement => "requirement",
+            Kind::Design => "design",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -162,6 +178,37 @@ pub struct Response {
     pub outcome: ResponseOutcome,
 }
 
+impl JsonSchema for Response {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Response".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let finding_id = generator.subschema_for::<FindingId>();
+        schemars::json_schema!({
+            "type": "object",
+            "properties": {
+                "finding_id": finding_id,
+                "response": {
+                    "type": "string",
+                    "enum": ["fixed", "disputed"],
+                    "description": "/// fixed or disputed."
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "/// Why you dispute the finding. \"\" for a fix."
+                }
+            },
+            "required": ["finding_id", "response", "reason"],
+            "additionalProperties": false
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImplementerDone {
     pub summary: String,
@@ -186,9 +233,15 @@ impl Verdict {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct StillOpen {
+    #[serde(alias = "finding_id")]
+    #[schemars(rename = "finding_id")]
     pub finding: FindingId,
+    #[schemars(
+        description = "/// What is still wrong, the evidence, and why the earlier fix did not work."
+    )]
     pub diagnosis: String,
 }
 
@@ -212,9 +265,17 @@ pub enum RulingVerdict {
     NotBug,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Ruling {
+    #[serde(alias = "finding_id")]
+    #[schemars(rename = "finding_id")]
     pub finding: FindingId,
+    #[serde(alias = "ruling")]
+    #[schemars(
+        rename = "ruling",
+        description = "/// bug: the finding is real, and the implementer must fix it. not_bug: the finding is not a /// bug."
+    )]
     pub verdict: RulingVerdict,
     pub reason: String,
 }
@@ -314,20 +375,20 @@ pub fn parse_report(kind: ReportKind, reply: &FinalReply, changes: &TurnChanges)
     let raw = reply.raw();
     match kind {
         ReportKind::Plan => Reported::Plan {
-            report: read_or_invalid(json, raw, PlanWire::read),
+            report: read_or_invalid(json, raw, read_wire::<PlanWire>),
         },
         ReportKind::Implementer => Reported::Implementer {
-            report: read_or_invalid(json, raw, ImplementerWire::read),
+            report: read_or_invalid(json, raw, read_wire::<ImplementerWire>),
             changes: changes.clone(),
         },
         ReportKind::Review => Reported::Review {
-            report: read_or_invalid(json, raw, ReviewWire::read),
+            report: read_or_invalid(json, raw, read_wire::<ReviewWire>),
         },
         ReportKind::Answer => Reported::Answer {
-            report: read_or_invalid(json, raw, AnswerWire::read),
+            report: read_or_invalid(json, raw, read_wire::<AnswerWire>),
         },
         ReportKind::Rulings => Reported::Rulings {
-            report: read_or_invalid(json, raw, RulingsWire::read),
+            report: read_or_invalid(json, raw, read_wire::<RulingsWire>),
         },
     }
 }
@@ -380,38 +441,44 @@ struct AskWire {
     plan_change_scope: Vec<String>,
 }
 
-struct Ending {
+#[derive(Clone, Copy)]
+enum PlanChangeAccess {
+    Allowed,
+    NotAvailable,
+}
+
+struct Header {
     status: Status,
     summary: String,
     ask: AskWire,
-    can_change_plan: bool,
 }
 
-impl Ending {
-    fn report<T>(self, finished: impl FnOnce() -> Result<T, String>) -> Result<Report<T>, String> {
-        require_text("summary", &self.summary)?;
-        let Ending {
-            status,
-            summary,
-            ask,
-            can_change_plan,
-        } = self;
-        match status {
-            Status::Done => finished().map(|done| Report::Finished { done }),
-            Status::Blocked => Ok(Report::Blocked { summary }),
-            Status::Question => {
-                require_text("ask.question", &ask.question)?;
-                Ok(Report::Question {
-                    summary,
-                    question: ask.question,
-                })
-            }
-            Status::PlanChange if !can_change_plan => Err(
-                "status: plan_change is not available for this report. Use question or blocked."
-                    .to_owned(),
-            ),
-            Status::PlanChange => plan_change(summary, ask),
+trait WireReport: serde::de::DeserializeOwned + JsonSchema {
+    type Done;
+    const PLAN_CHANGE: PlanChangeAccess;
+    fn split(self) -> (Header, impl FnOnce() -> Result<Self::Done, String>);
+}
+
+fn read_wire<W: WireReport>(value: Value) -> Result<Report<W::Done>, String> {
+    let wire: W = from_value(value)?;
+    let (header, finish) = wire.split();
+    require_text("summary", &header.summary)?;
+    match (header.status, W::PLAN_CHANGE) {
+        (Status::Done, _) => finish().map(|done| Report::Finished { done }),
+        (Status::Blocked, _) => Ok(Report::Blocked {
+            summary: header.summary,
+        }),
+        (Status::Question, _) => {
+            require_text("ask.question", &header.ask.question).map(|()| Report::Question {
+                summary: header.summary,
+                question: header.ask.question,
+            })
         }
+        (Status::PlanChange, PlanChangeAccess::NotAvailable) => Err(
+            "status: plan_change is not available for this report. Use question or blocked."
+                .to_owned(),
+        ),
+        (Status::PlanChange, PlanChangeAccess::Allowed) => plan_change(header.summary, header.ask),
     }
 }
 
@@ -467,45 +534,57 @@ struct PlanWire {
     ask: AskWire,
 }
 
-impl PlanWire {
-    fn read(value: Value) -> Result<Report<TaskPlan>, String> {
-        let wire: PlanWire = from_value(value)?;
-        let PlanWire {
-            status,
-            summary,
-            build,
-            done_means,
-            files_in_scope,
-            ask,
-        } = wire;
-        let ending = Ending {
-            status,
-            summary,
-            ask,
-            can_change_plan: false,
+impl WireReport for PlanWire {
+    type Done = TaskPlan;
+    const PLAN_CHANGE: PlanChangeAccess = PlanChangeAccess::NotAvailable;
+
+    fn split(self) -> (Header, impl FnOnce() -> Result<TaskPlan, String>) {
+        let header = Header {
+            status: self.status,
+            summary: self.summary,
+            ask: self.ask,
         };
-        ending.report(|| {
-            let scope = scope_patterns("files_in_scope", &files_in_scope)?;
-            TaskPlan::new(build, done_means, scope).map_err(|problem| problem.to_string())
+        (header, move || {
+            let scope = scope_patterns("files_in_scope", &self.files_in_scope)?;
+            TaskPlan::new(self.build, self.done_means, scope).map_err(|problem| problem.to_string())
         })
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ResponseWire {
-    finding_id: String,
-    #[schemars(description = "/// fixed or disputed.")]
-    response: ResponseKind,
-    #[schemars(description = "/// Why you dispute the finding. \"\" for a fix.")]
-    reason: String,
+fn deserialize_responses<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Response>, D::Error> {
+    Vec::<serde_json::Map<String, Value>>::deserialize(deserializer)?
+        .into_iter()
+        .map(wire_response)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(serde::de::Error::custom)
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum ResponseKind {
-    Fixed,
-    Disputed,
+fn take_str(map: &mut serde_json::Map<String, Value>, key: &str) -> Result<String, String> {
+    let value = map
+        .remove(key)
+        .ok_or_else(|| format!("missing field `{key}`"))?;
+    from_value(value)
+}
+
+fn wire_response(mut map: serde_json::Map<String, Value>) -> Result<Response, String> {
+    let finding = take_str(&mut map, "finding_id")?;
+    let response = take_str(&mut map, "response")?;
+    let reason = take_str(&mut map, "reason")?;
+    if let Some(extra) = map.keys().next() {
+        return Err(format!("unknown field `{extra}`"));
+    }
+    let outcome = match response.as_str() {
+        "fixed" => ResponseOutcome::Fixed,
+        "disputed" => ResponseOutcome::Disputed { reason },
+        other => {
+            return Err(format!(
+                "unknown variant `{other}`, expected `fixed` or `disputed`"
+            ));
+        }
+    };
+    finding_id("responses.finding_id", &finding).map(|finding| Response { finding, outcome })
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -524,7 +603,8 @@ struct ImplementerWire {
     #[schemars(
         description = "/// One entry per open finding Kratos sent you. Empty before the first review."
     )]
-    responses: Vec<ResponseWire>,
+    #[serde(deserialize_with = "deserialize_responses")]
+    responses: Vec<Response>,
     #[schemars(
         description = "/// Probe tests you added to the project. Empty unless you were told you may."
     )]
@@ -532,61 +612,25 @@ struct ImplementerWire {
     ask: AskWire,
 }
 
-impl ImplementerWire {
-    fn read(value: Value) -> Result<Report<ImplementerDone>, String> {
-        let wire: ImplementerWire = from_value(value)?;
-        let ImplementerWire {
-            status,
-            summary,
-            checks,
-            responses,
-            added_probes,
-            ask,
-        } = wire;
-        let ending = Ending {
-            status,
-            summary: summary.clone(),
-            ask,
-            can_change_plan: true,
+impl WireReport for ImplementerWire {
+    type Done = ImplementerDone;
+    const PLAN_CHANGE: PlanChangeAccess = PlanChangeAccess::Allowed;
+
+    fn split(self) -> (Header, impl FnOnce() -> Result<ImplementerDone, String>) {
+        let header = Header {
+            status: self.status,
+            summary: self.summary.clone(),
+            ask: self.ask,
         };
-        ending.report(|| {
-            let responses = responses
-                .into_iter()
-                .map(ResponseWire::into_response)
-                .collect::<Result<_, _>>()?;
+        (header, move || {
             Ok(ImplementerDone {
-                summary,
-                checks,
-                responses,
-                added_probes,
+                summary: self.summary,
+                checks: self.checks,
+                responses: self.responses,
+                added_probes: self.added_probes,
             })
         })
     }
-}
-
-impl ResponseWire {
-    fn into_response(self) -> Result<Response, String> {
-        let outcome = match self.response {
-            ResponseKind::Fixed => ResponseOutcome::Fixed,
-            ResponseKind::Disputed => ResponseOutcome::Disputed {
-                reason: self.reason,
-            },
-        };
-        Ok(Response {
-            finding: finding_id("responses.finding_id", &self.finding_id)?,
-            outcome,
-        })
-    }
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct StillOpenWire {
-    finding_id: String,
-    #[schemars(
-        description = "/// What is still wrong, the evidence, and why the earlier fix did not work."
-    )]
-    diagnosis: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -609,43 +653,29 @@ struct ReviewWire {
     #[schemars(
         description = "/// Earlier findings that this commit does not fix, each with a diagnosis."
     )]
-    still_open: Vec<StillOpenWire>,
+    still_open: Vec<StillOpen>,
     ask: AskWire,
 }
 
-impl ReviewWire {
-    fn read(value: Value) -> Result<Report<ReviewDone>, String> {
-        let wire: ReviewWire = from_value(value)?;
-        let ReviewWire {
-            status,
-            summary,
-            verdict,
-            findings,
-            still_open,
-            ask,
-        } = wire;
-        let ending = Ending {
-            status,
-            summary: summary.clone(),
-            ask,
-            can_change_plan: false,
+impl WireReport for ReviewWire {
+    type Done = ReviewDone;
+    const PLAN_CHANGE: PlanChangeAccess = PlanChangeAccess::NotAvailable;
+
+    fn split(self) -> (Header, impl FnOnce() -> Result<ReviewDone, String>) {
+        let header = Header {
+            status: self.status,
+            summary: self.summary.clone(),
+            ask: self.ask,
         };
-        ending.report(|| {
-            let still_open = still_open
-                .into_iter()
-                .map(|entry| {
-                    require_text("still_open.diagnosis", &entry.diagnosis)?;
-                    Ok(StillOpen {
-                        finding: finding_id("still_open.finding_id", &entry.finding_id)?,
-                        diagnosis: entry.diagnosis,
-                    })
-                })
-                .collect::<Result<_, String>>()?;
+        (header, move || {
+            for entry in &self.still_open {
+                require_text("still_open.diagnosis", &entry.diagnosis)?;
+            }
             Ok(ReviewDone {
-                verdict,
-                summary,
-                findings,
-                still_open,
+                verdict: self.verdict,
+                summary: self.summary,
+                findings: self.findings,
+                still_open: self.still_open,
             })
         })
     }
@@ -664,33 +694,23 @@ struct AnswerWire {
     ask: AskWire,
 }
 
-impl AnswerWire {
-    fn read(value: Value) -> Result<Report<AnswerDone>, String> {
-        let wire: AnswerWire = from_value(value)?;
-        let ending = Ending {
-            status: wire.status,
-            summary: wire.summary,
-            ask: wire.ask,
-            can_change_plan: true,
+impl WireReport for AnswerWire {
+    type Done = AnswerDone;
+    const PLAN_CHANGE: PlanChangeAccess = PlanChangeAccess::Allowed;
+
+    fn split(self) -> (Header, impl FnOnce() -> Result<AnswerDone, String>) {
+        let header = Header {
+            status: self.status,
+            summary: self.summary,
+            ask: self.ask,
         };
-        ending.report(|| {
-            require_text("answer", &wire.answer)?;
+        (header, move || {
+            require_text("answer", &self.answer)?;
             Ok(AnswerDone {
-                answer: wire.answer,
+                answer: self.answer,
             })
         })
     }
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct RulingWire {
-    finding_id: String,
-    #[schemars(
-        description = "/// bug: the finding is real, and the implementer must fix it. not_bug: the finding is not a /// bug."
-    )]
-    ruling: RulingVerdict,
-    reason: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -704,33 +724,27 @@ struct RulingsWire {
     #[schemars(
         description = "/// One ruling for each disputed finding. Empty unless status is done."
     )]
-    rulings: Vec<RulingWire>,
+    rulings: Vec<Ruling>,
     ask: AskWire,
 }
 
-impl RulingsWire {
-    fn read(value: Value) -> Result<Report<RulingsDone>, String> {
-        let wire: RulingsWire = from_value(value)?;
-        let ending = Ending {
-            status: wire.status,
-            summary: wire.summary,
-            ask: wire.ask,
-            can_change_plan: true,
+impl WireReport for RulingsWire {
+    type Done = RulingsDone;
+    const PLAN_CHANGE: PlanChangeAccess = PlanChangeAccess::Allowed;
+
+    fn split(self) -> (Header, impl FnOnce() -> Result<RulingsDone, String>) {
+        let header = Header {
+            status: self.status,
+            summary: self.summary,
+            ask: self.ask,
         };
-        ending.report(|| {
-            let rulings = wire
-                .rulings
-                .into_iter()
-                .map(|ruling| {
-                    require_text("rulings.reason", &ruling.reason)?;
-                    Ok(Ruling {
-                        finding: finding_id("rulings.finding_id", &ruling.finding_id)?,
-                        verdict: ruling.ruling,
-                        reason: ruling.reason,
-                    })
-                })
-                .collect::<Result<_, String>>()?;
-            Ok(RulingsDone { rulings })
+        (header, move || {
+            for ruling in &self.rulings {
+                require_text("rulings.reason", &ruling.reason)?;
+            }
+            Ok(RulingsDone {
+                rulings: self.rulings,
+            })
         })
     }
 }
@@ -784,9 +798,11 @@ fn strict_node(node: Value, at: &str) -> Result<Value, SchemaError> {
         .and_then(Value::as_str)
         .map(str::to_owned);
     if kind.as_deref() == Some("integer") {
-        for key in ["format", "minimum", "maximum"] {
-            object.remove(key);
-        }
+        ["format", "minimum", "maximum"]
+            .into_iter()
+            .for_each(|key| {
+                object.remove(key);
+            });
     }
     if let Some(keyword) = BANNED_KEYWORDS
         .iter()
@@ -850,21 +866,21 @@ fn strict_object(
 }
 
 pub fn report_json_schema(kind: ReportKind) -> &'static Value {
-    static PLAN: LazyLock<Value> = LazyLock::new(|| wire_schema::<PlanWire>(ReportKind::Plan));
-    static IMPLEMENTER: LazyLock<Value> =
-        LazyLock::new(|| wire_schema::<ImplementerWire>(ReportKind::Implementer));
-    static REVIEW: LazyLock<Value> =
-        LazyLock::new(|| wire_schema::<ReviewWire>(ReportKind::Review));
-    static ANSWER: LazyLock<Value> =
-        LazyLock::new(|| wire_schema::<AnswerWire>(ReportKind::Answer));
-    static RULINGS: LazyLock<Value> =
-        LazyLock::new(|| wire_schema::<RulingsWire>(ReportKind::Rulings));
+    static SCHEMAS: LazyLock<[Value; 5]> = LazyLock::new(|| {
+        [
+            wire_schema::<PlanWire>(ReportKind::Plan),
+            wire_schema::<ImplementerWire>(ReportKind::Implementer),
+            wire_schema::<ReviewWire>(ReportKind::Review),
+            wire_schema::<AnswerWire>(ReportKind::Answer),
+            wire_schema::<RulingsWire>(ReportKind::Rulings),
+        ]
+    });
     match kind {
-        ReportKind::Plan => &PLAN,
-        ReportKind::Implementer => &IMPLEMENTER,
-        ReportKind::Review => &REVIEW,
-        ReportKind::Answer => &ANSWER,
-        ReportKind::Rulings => &RULINGS,
+        ReportKind::Plan => &SCHEMAS[0],
+        ReportKind::Implementer => &SCHEMAS[1],
+        ReportKind::Review => &SCHEMAS[2],
+        ReportKind::Answer => &SCHEMAS[3],
+        ReportKind::Rulings => &SCHEMAS[4],
     }
 }
 

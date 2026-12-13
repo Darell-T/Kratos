@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use crate::decisions::{self, DecisionKind};
 use crate::facts::{
-    DeliveryId, Fact, FactSeq, FailedStep, MessageId, Outcome, StepId, StoredFact, TaskStarted,
+    DeliveryId, Fact, FactSeq, FailedStep, MessageFact, MessageId, Outcome, QuotaFact, RolesFact,
+    StepFact, StepId, StoredFact, TaskFact, TaskStarted,
 };
 use crate::members::{MemberId, Role};
 use crate::reports::ReportKind;
@@ -84,7 +85,7 @@ pub fn fold(facts: &[StoredFact]) -> Result<TaskView, FoldError> {
             rejection: Rejection::EmptyLog,
         });
     };
-    let Fact::TaskStarted { started } = &first.fact else {
+    let Fact::Task(TaskFact::TaskStarted { started }) = &first.fact else {
         return Err(first.refused(Rejection::FirstFactNotStart));
     };
     let view = TaskView::start(started, first.seq).map_err(|rejection| first.refused(rejection))?;
@@ -171,42 +172,97 @@ impl TaskView {
         }))
     }
 
-    // #lizard forgives
     pub(crate) fn apply_fact(
         self: Box<Self>,
         seq: FactSeq,
         fact: Fact,
     ) -> Result<Box<TaskView>, Rejection> {
         match fact {
-            Fact::TaskStarted { .. } => Err(Rejection::SecondStart),
-            Fact::Prepared => self.on_prepared(seq),
-            Fact::TurnEnded { message, ended } => self.on_turn_ended(seq, message, *ended),
-            Fact::Committed {
+            Fact::Task(task) => self.on_task_fact(seq, task),
+            Fact::Step(step) => self.on_step_fact(seq, step),
+            Fact::Quota(quota) => self.on_quota_fact(seq, quota),
+            Fact::Message(message) => self.on_message_fact(seq, message),
+            Fact::Roles(roles) => self.on_roles_fact(seq, roles),
+        }
+    }
+
+    fn on_task_fact(
+        self: Box<Self>,
+        seq: FactSeq,
+        fact: TaskFact,
+    ) -> Result<Box<TaskView>, Rejection> {
+        match fact {
+            TaskFact::TaskStarted { .. } => Err(Rejection::SecondStart),
+            TaskFact::UserDecided { decision } => decisions::apply_decision(self, decision, seq),
+            TaskFact::Cleaned { .. } => self.on_cleaned(),
+        }
+    }
+
+    fn on_step_fact(
+        self: Box<Self>,
+        seq: FactSeq,
+        fact: StepFact,
+    ) -> Result<Box<TaskView>, Rejection> {
+        match fact {
+            StepFact::Prepared => self.on_prepared(seq),
+            StepFact::TurnEnded { message, ended } => self.on_turn_ended(seq, message, *ended),
+            StepFact::Committed {
                 commit,
                 files,
                 size,
                 probe_runs,
             } => self.on_committed(seq, commit, files, size, probe_runs),
-            Fact::EvidenceChecked { checked } => self.on_evidence_checked(seq, *checked),
-            Fact::StepFailed { step, error } => self.on_step_failed(step, error),
-            Fact::UserMessage {
-                delivery,
-                member,
-                text,
-            } => self.on_user_message(seq, delivery, member, text),
-            Fact::MessageDisposed { delivery, how } => self.on_message_disposed(delivery, how),
-            Fact::ContinuationScheduled {
+            StepFact::EvidenceChecked { checked } => self.on_evidence_checked(seq, *checked),
+            StepFact::StepFailed { step, error } => self.on_step_failed(step, error),
+        }
+    }
+
+    fn on_quota_fact(
+        self: Box<Self>,
+        seq: FactSeq,
+        fact: QuotaFact,
+    ) -> Result<Box<TaskView>, Rejection> {
+        match fact {
+            QuotaFact::ContinuationScheduled {
                 step,
                 continuation,
                 message,
                 resumes_at,
             } => self.on_continuation_scheduled(step, continuation, message, resumes_at),
-            Fact::ContinuationDeclined { step, why } => self.on_continuation_declined(step, why),
-            Fact::AccountHandoff { step, outcome } => self.on_account_handoff(seq, step, outcome),
-            Fact::RolesReassigned => self.on_roles_reassigned(seq),
-            Fact::RoleChangeRejected { reason } => self.on_role_change_rejected(reason),
-            Fact::UserDecided { decision } => decisions::apply_decision(self, decision, seq),
-            Fact::Cleaned { .. } => self.on_cleaned(),
+            QuotaFact::ContinuationDeclined { step, why } => {
+                self.on_continuation_declined(step, why)
+            }
+            QuotaFact::AccountHandoff { step, outcome } => {
+                self.on_account_handoff(seq, step, outcome)
+            }
+        }
+    }
+
+    fn on_message_fact(
+        self: Box<Self>,
+        seq: FactSeq,
+        fact: MessageFact,
+    ) -> Result<Box<TaskView>, Rejection> {
+        match fact {
+            MessageFact::UserMessage {
+                delivery,
+                member,
+                text,
+            } => self.on_user_message(seq, delivery, member, text),
+            MessageFact::MessageDisposed { delivery, how } => {
+                self.on_message_disposed(delivery, how)
+            }
+        }
+    }
+
+    fn on_roles_fact(
+        self: Box<Self>,
+        seq: FactSeq,
+        fact: RolesFact,
+    ) -> Result<Box<TaskView>, Rejection> {
+        match fact {
+            RolesFact::RolesReassigned => self.on_roles_reassigned(seq),
+            RolesFact::RoleChangeRejected { reason } => self.on_role_change_rejected(reason),
         }
     }
 
@@ -353,18 +409,20 @@ impl TaskView {
     }
 
     pub(crate) fn begin_step(
-        self: Box<Self>,
+        mut self: Box<Self>,
         work: Work,
         seq: FactSeq,
     ) -> Result<Box<TaskView>, Rejection> {
-        match self.pending_roles.clone() {
-            Some(to) if self.suspended.is_empty() => Ok(self.active(Activity::Rebinding {
+        if self.suspended.is_empty()
+            && let Some(to) = self.pending_roles.take()
+        {
+            return Ok(self.active(Activity::Rebinding {
                 step: StepId(seq),
                 to,
                 then: work,
-            })),
-            _ => self.start_turn(work, StepId(seq), seq),
+            }));
         }
+        self.start_turn(work, StepId(seq), seq)
     }
 
     pub(crate) fn start_turn(
@@ -405,7 +463,6 @@ impl TaskView {
             return Err(self.misfit("roles_reassigned"));
         };
         self.bindings = to;
-        self.pending_roles = None;
         self.reset_attempts().start_turn(then, step, seq)
     }
 
@@ -421,7 +478,6 @@ impl TaskView {
             self.phase = phase;
             return Err(self.misfit("role_change_rejected"));
         };
-        self.pending_roles = None;
         let mut held = self.start_turn(then, step, step.0)?;
         let phase = held.take_phase();
         let Phase::Active { activity: left } = phase else {

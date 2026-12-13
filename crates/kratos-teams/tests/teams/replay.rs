@@ -1,7 +1,8 @@
 use kratos_teams::decisions::{
-    Decision, DecisionKind, Finish, PlanChangeResponse, allowed_decisions,
+    Decision, DecisionKind, Finish, HoldDecision, PlanChangeResponse, PlanDecision, ReviewDecision,
+    TaskDecision, allowed_decisions,
 };
-use kratos_teams::facts::{Fact, MessageId, StoredFact};
+use kratos_teams::facts::{Fact, MessageId, StepFact, StoredFact, TaskFact};
 use kratos_teams::fold::{Rejection, fold};
 use kratos_teams::members::{Bindings, Role};
 use kratos_teams::next_step::{CheckStep, Step, next_step};
@@ -107,37 +108,37 @@ fn samples(view: &TaskView) -> Vec<Decision> {
         .take(1)
         .collect();
     vec![
-        Decision::ApprovePlan { conditions: None },
-        Decision::RevisePlan {
+        Decision::Plan(PlanDecision::ApprovePlan { conditions: None }),
+        Decision::Plan(PlanDecision::RevisePlan {
             feedback: "Narrow the scope.".to_owned(),
-        },
-        Decision::Answer {
+        }),
+        Decision::Hold(HoldDecision::Answer {
             text: "Use the session helper.".to_owned(),
-        },
-        Decision::Rule {
+        }),
+        Decision::Review(ReviewDecision::Rule {
             not_bug: disputed.into_iter().take(1).collect(),
-        },
-        Decision::PlanChange {
+        }),
+        Decision::Plan(PlanDecision::PlanChange {
             response: PlanChangeResponse::Allow,
             instructions: None,
-        },
-        Decision::Direct {
+        }),
+        Decision::Review(ReviewDecision::Direct {
             text: "Use the session helper.".to_owned(),
-        },
-        Decision::StepBack,
-        Decision::Resume,
-        Decision::Accept,
-        Decision::Finish {
+        }),
+        Decision::Review(ReviewDecision::StepBack),
+        Decision::Hold(HoldDecision::Resume),
+        Decision::Review(ReviewDecision::Accept),
+        Decision::Task(TaskDecision::Finish {
             outcome: Finish::Merged,
-        },
-        Decision::Cancel,
-        Decision::KeepProbes { keep: offered },
-        Decision::ReassignRoles {
+        }),
+        Decision::Task(TaskDecision::Cancel),
+        Decision::Review(ReviewDecision::KeepProbes { keep: offered }),
+        Decision::Task(TaskDecision::ReassignRoles {
             to: swap_implementer_and_reviewer(&view.bindings),
-        },
-        Decision::KeepWaiting,
-        Decision::ApproveHandoff,
-        Decision::DeclineHandoff,
+        }),
+        Decision::Hold(HoldDecision::KeepWaiting),
+        Decision::Hold(HoldDecision::ApproveHandoff),
+        Decision::Hold(HoldDecision::DeclineHandoff),
     ]
 }
 
@@ -177,7 +178,7 @@ pub fn assert_decisions_match(view: &TaskView) {
             })
         };
         assert_eq!(
-            view.accepts(&Fact::UserDecided { decision }),
+            view.accepts(&Fact::Task(TaskFact::UserDecided { decision })),
             expected,
             "{kind} disagrees with allowed_decisions at {:?}",
             view.phase
@@ -209,7 +210,7 @@ pub fn assert_log_replayable(log: &[StoredFact]) {
                 "after fact {n} the task waits again for {message:?}, which already ended"
             );
         }
-        if let Fact::TurnEnded { message, .. } = &log[n - 1].fact {
+        if let Fact::Step(StepFact::TurnEnded { message, .. }) = &log[n - 1].fact {
             completed.push(message.clone());
         }
     }
