@@ -6,8 +6,9 @@ use std::{
 };
 
 use gpui::{
-    Animation, DispatchPhase, Div, HitboxBehavior, IntoElement, ParentElement, ScrollHandle,
-    ScrollWheelEvent, Styled, Window, canvas, div, ease_in_out, ease_out_quint, point, px,
+    Animation, AnimationElement, AnimationExt as _, DispatchPhase, Div, ElementId, HitboxBehavior,
+    IntoElement, ParentElement, ScrollHandle, ScrollWheelEvent, Styled, Window, canvas, div,
+    ease_in_out, ease_out_quint, point, px,
 };
 
 pub(crate) fn frame(window: &mut Window) -> f32 {
@@ -24,6 +25,25 @@ pub(crate) const HOVER: Duration = Duration::from_millis(120);
 
 pub(crate) fn appear(duration: Duration) -> Animation {
     Animation::new(duration).with_easing(ease_out_quint())
+}
+
+const RISE_DURATION: Duration = Duration::from_millis(240);
+const RISE_STAGGER: Duration = Duration::from_millis(28);
+const RISE_OFFSET_Y: f32 = 6.;
+const RISE_MAX_ORDER: u32 = 8;
+
+pub(crate) fn rise_in<E: IntoElement + Styled + 'static>(
+    element: E,
+    id: impl Into<ElementId>,
+    order: usize,
+) -> AnimationElement<E> {
+    let delay = RISE_STAGGER * (order as u32).min(RISE_MAX_ORDER);
+    let total = RISE_DURATION + delay;
+    let lead = delay.as_secs_f32() / total.as_secs_f32();
+    element.with_animation(id, Animation::new(total), move |element, elapsed| {
+        let shown = ease_out_quint()(((elapsed - lead) / (1. - lead)).clamp(0., 1.));
+        element.opacity(shown).top(px(RISE_OFFSET_Y * (1. - shown)))
+    })
 }
 
 #[derive(Clone, Copy, Debug)]

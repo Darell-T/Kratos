@@ -5,13 +5,17 @@ use gpui_base::input::InputEvent;
 
 use super::Shell;
 use crate::{
+    environment::Environment,
     pull_page::PullPage,
     pulls::PullRequest,
     pulls_page::{DraggedPull, Opening, PullsPage},
     sheet::View,
-    sidebar::{self, OnSidebarAction, SidebarAction, SidebarProps, ThreadRow},
+    sidebar::{
+        self, Facts, OnSidebarAction, Section, SidebarAction, SidebarProps, TeamCard, ThreadRow,
+    },
+    team::Team,
     threads::{Place, Tab, Thread, ThreadId},
-    title_bar::{Backdrop, OnDropPull, TabAction, TabIcon, TabItem, TitleBarProps},
+    title_bar::{OnDropPull, TabAction, TabIcon, TabItem, TitleBarProps},
     ui,
 };
 
@@ -40,7 +44,7 @@ impl Shell {
     }
 
     pub(super) fn sync_after_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.panes.session_open = None;
+        self.tab_scroll.scroll_to_item(self.active);
         self.thread_menu = None;
         if matches!(self.panes.view, Some(View::Diff { .. })) {
             self.panes.view = None;
@@ -140,25 +144,34 @@ impl Shell {
     ) {
         match action {
             SidebarAction::Search => self.open_palette(window, cx),
+            SidebarAction::Team(editing) => self.open_team(editing, window, cx),
+            SidebarAction::ToggleTeam(at) => {
+                self.open_team = (self.open_team != Some(at)).then_some(at);
+            }
             SidebarAction::Go(place) => self.navigate_to(place, window, cx),
             SidebarAction::OpenMenu(id) => {
-                self.thread_menu = if self.thread_menu == Some(id) {
-                    None
-                } else {
-                    Some(id)
-                };
+                self.thread_menu = (self.thread_menu != Some(id)).then_some(id);
             }
             SidebarAction::CloseMenu => self.thread_menu = None,
             SidebarAction::Pin(id) => {
                 self.thread_menu = None;
-                if let Some(thread) = self.thread_mut(id) {
-                    thread.pinned = !thread.pinned;
-                }
+                self.thread_mut(id)
+                    .into_iter()
+                    .for_each(|thread| thread.pinned ^= true);
             }
             SidebarAction::Rename(id) => self.start_rename(id, window, cx),
             SidebarAction::Delete(id) => self.delete_thread(id, window, cx),
+            SidebarAction::Answer(id, answer) => self.answer_waiting(id, answer, cx),
+            SidebarAction::ToggleSection(section) => self.fold_sidebar_section(section),
         }
         cx.notify();
+    }
+
+    fn fold_sidebar_section(&mut self, section: Section) {
+        match self.folded_sections.iter().position(|&s| s == section) {
+            Some(at) => drop(self.folded_sections.remove(at)),
+            None => self.folded_sections.push(section),
+        }
     }
 
     fn start_rename(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
@@ -245,12 +258,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn title_bar_props(
-        &self,
-        backdrop: Backdrop,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> TitleBarProps {
+    pub(super) fn title_bar_props(&self, window: &Window, cx: &Context<Self>) -> TitleBarProps {
         let tabs = self
             .tabs
             .iter()
@@ -266,8 +274,8 @@ impl Shell {
             .collect();
         let active_tab = &self.tabs[self.active];
         TitleBarProps {
-            backdrop,
             is_fullscreen: window.is_fullscreen(),
+            tab_scroll: self.tab_scroll.clone(),
             tabs,
             on_tab: Self::callback2(cx, Self::handle_tab_action),
             new_tab: Self::action(cx, Self::new_tab),
@@ -320,12 +328,17 @@ impl Shell {
             .map(|thread| ThreadRow {
                 id: thread.id,
                 title: thread.title.clone(),
-                timestamp: thread.when,
                 working: thread.is_working(),
                 agent_color: self.appearance.agent_colors.rgb(thread.model.maker),
-                needs_input: thread.needs_you(),
+                question: thread.question(),
                 pinned: thread.pinned,
                 active: active_id == Some(thread.id),
+                facts: Facts {
+                    project: thread.project.clone(),
+                    worktree: Environment::worktree_label(thread.worktree),
+                    model: format!("{} · {}", thread.model.name, thread.effort.name()).into(),
+                    mark: thread.model.maker.mark(),
+                },
             })
             .collect();
         let on_action: OnSidebarAction = Self::callback(cx, Self::handle_sidebar_action);
@@ -337,9 +350,25 @@ impl Shell {
                 project: ui::file_name(&self.project),
                 scroll: &self.sidebar_scroll,
                 engine: self.engine.link_status(),
+                folded: &self.folded_sections,
+                teams: self.teams.iter().map(team_card).collect(),
+                open_team: self.open_team,
             },
             &on_action,
         )
+    }
+}
+
+fn team_card(team: &Team) -> TeamCard {
+    TeamCard {
+        name: team.name.clone(),
+        initial: team.initial(),
+        picture: team.picture.clone(),
+        members: team
+            .members()
+            .into_iter()
+            .map(|(seat, model)| (seat.label(), model.name))
+            .collect(),
     }
 }
 

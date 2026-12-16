@@ -1,4 +1,5 @@
 use std::{
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -10,7 +11,7 @@ use gpui::{
 use image::{Frame, ImageResult, RgbaImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 
-use crate::{home::wallpaper_focus, slider::SliderRange, stir::Stir, theme, title_bar};
+use crate::{home::wallpaper_focus, slider::SliderRange, theme};
 
 const DITHER_CELL_SIZE: u32 = 2;
 const DITHER_LEVELS: u8 = 8;
@@ -125,34 +126,37 @@ pub(crate) struct Wallpaper {
     cached: Option<(RenderKey, Arc<RenderImage>)>,
 }
 
-struct LoadedWallpaper {
-    image: Wallpaper,
-    path: PathBuf,
+pub(crate) struct Chosen {
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) image: Option<Wallpaper>,
 }
 
 pub(crate) struct WallpaperState {
-    active: Option<LoadedWallpaper>,
+    chosen: Chosen,
     pub(crate) settings: WallpaperSettings,
 }
 
 impl WallpaperState {
-    pub(crate) fn new(loaded: Option<(Wallpaper, PathBuf)>, settings: WallpaperSettings) -> Self {
-        Self {
-            active: loaded.map(|(image, path)| LoadedWallpaper { image, path }),
-            settings,
-        }
+    pub(crate) fn new(chosen: Chosen, settings: WallpaperSettings) -> Self {
+        Self { chosen, settings }
     }
 
     pub(crate) fn set_image(&mut self, image: Wallpaper, path: PathBuf) {
-        self.active = Some(LoadedWallpaper { image, path });
+        self.chosen = Chosen {
+            path: Some(path),
+            image: Some(image),
+        };
     }
 
     pub(crate) fn clear(&mut self) {
-        self.active = None;
+        self.chosen = Chosen {
+            path: None,
+            image: None,
+        };
     }
 
     pub(crate) fn path(&self) -> Option<&Path> {
-        self.active.as_ref().map(|loaded| loaded.path.as_path())
+        self.chosen.path.as_deref()
     }
 
     pub(crate) fn dim_fraction(&self) -> f32 {
@@ -163,12 +167,11 @@ impl WallpaperState {
         &mut self,
         window: &mut Window,
         panel: Size<Pixels>,
-        sidebar_width: f32,
-        stir: Stir,
+        panel_origin: Point<Pixels>,
     ) -> Option<WallpaperLayer> {
-        let loaded = self.active.as_mut()?;
-        let focus = wallpaper_focus(panel) + point(px(sidebar_width), px(title_bar::HEIGHT));
-        let placed = loaded.image.placement(window.viewport_size(), focus);
+        let image = self.chosen.image.as_mut()?;
+        let focus = wallpaper_focus(panel) + panel_origin;
+        let placed = image.placement(window.viewport_size(), focus);
         let scale = window.scale_factor();
         let snap = |length: Pixels| (f32::from(length) * scale).round();
         let pixels = size(
@@ -176,7 +179,7 @@ impl WallpaperState {
             snap(placed.size.height) as u32,
         );
         Some(WallpaperLayer {
-            image: loaded.image.render_image(pixels, self.settings, window),
+            image: image.render_image(pixels, self.settings, window),
             bounds: Bounds::new(
                 point(
                     px(snap(placed.origin.x) / scale),
@@ -187,7 +190,6 @@ impl WallpaperState {
                     px(pixels.height as f32 / scale),
                 ),
             ),
-            stir,
             fade_fraction: f32::from(self.settings.fade) / 100.,
         })
     }
@@ -196,7 +198,6 @@ impl WallpaperState {
 pub(crate) struct WallpaperLayer {
     image: Arc<RenderImage>,
     bounds: Bounds<Pixels>,
-    stir: Stir,
     fade_fraction: f32,
 }
 
@@ -214,7 +215,6 @@ impl WallpaperLayer {
                     .w(self.bounds.size.width)
                     .h(self.bounds.size.height),
             )
-            .children(self.stir.element(self.image, self.bounds))
             .child(bottom_fade_overlay(self.fade_fraction))
     }
 }
@@ -232,6 +232,25 @@ fn bottom_fade_overlay(height_fraction: f32) -> impl IntoElement {
             gpui::linear_color_stop(theme::with_alpha(background, 0.), 0.),
             gpui::linear_color_stop(theme::with_alpha(background, 0.9), 1.),
         ))
+}
+
+pub(crate) fn keep(picked: &Path, folder: &Path) -> io::Result<PathBuf> {
+    let name = picked
+        .file_name()
+        .ok_or_else(|| io::Error::other("the picture has no file name"))?;
+    let kept = folder.join(name);
+    if picked == kept {
+        return Ok(kept);
+    }
+    fs::create_dir_all(folder)?;
+    fs::copy(picked, &kept)?;
+    for entry in fs::read_dir(folder)? {
+        let old = entry?.path();
+        if old != kept {
+            fs::remove_file(old)?;
+        }
+    }
+    Ok(kept)
 }
 
 pub(crate) fn load(path: &Path) -> ImageResult<Wallpaper> {
@@ -346,6 +365,26 @@ fn apply_dither(source: &RgbaImage) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_picture_is_copied_in_and_replaces_the_last_one() {
+        let home = tempfile::tempdir().expect("a temp folder");
+        let folder = home.path().join("wallpaper");
+        let first = home.path().join("dunes.png");
+        let second = home.path().join("harbor.jpg");
+        fs::write(&first, b"first").expect("write the first picture");
+        fs::write(&second, b"second").expect("write the second picture");
+        let kept = keep(&first, &folder).expect("keep the first picture");
+        fs::remove_file(&first).expect("move the original away");
+        assert_eq!(fs::read(&kept).expect("the copy reads"), b"first");
+        let kept = keep(&second, &folder).expect("keep the second picture");
+        assert_eq!(keep(&kept, &folder).expect("re-pick the copy"), kept);
+        let left: Vec<_> = fs::read_dir(&folder)
+            .expect("list the folder")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert_eq!(left, ["harbor.jpg"]);
+    }
     use image::Rgba;
 
     fn sample_gradient() -> RgbaImage {

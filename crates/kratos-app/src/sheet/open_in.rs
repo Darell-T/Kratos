@@ -30,6 +30,7 @@ impl OpenIn {
 
 impl Render for OpenIn {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let showing = self.open;
         let Some(&editor) = self.editors.get(self.chosen) else {
             return div();
         };
@@ -53,10 +54,15 @@ impl Render for OpenIn {
             .border_l_1()
             .border_color(theme::ink(0.08))
             .hover(|style| style.bg(theme::hover()))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open = !this.open;
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if !showing {
+                        this.open = true;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(Icon::CHEVRON_DOWN.render(12., theme::text_muted()));
         div()
             .relative()

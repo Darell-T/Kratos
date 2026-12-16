@@ -140,6 +140,11 @@ impl Shell {
     }
 
     fn choose_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let folder = self
+            .settings_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|home| home.join("wallpaper"));
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -153,11 +158,23 @@ impl Shell {
             let Some(path) = paths.pop() else {
                 return;
             };
-            let loaded = cx.background_executor().spawn({
-                let path = path.clone();
-                async move { wallpaper::load(&path) }
+            let loaded = cx.background_executor().spawn(async move {
+                let image = wallpaper::load(&path)?;
+                let kept = folder
+                    .and_then(|folder| {
+                        wallpaper::keep(&path, &folder)
+                            .inspect_err(|error| {
+                                eprintln!(
+                                    "kratos: wallpaper not copied to {}: {error}",
+                                    folder.display()
+                                )
+                            })
+                            .ok()
+                    })
+                    .unwrap_or(path);
+                image::ImageResult::Ok((image, kept))
             });
-            let Ok(image) = loaded.await else {
+            let Ok((image, path)) = loaded.await else {
                 return;
             };
             shell

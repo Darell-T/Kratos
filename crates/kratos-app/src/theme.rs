@@ -4,7 +4,7 @@ use gpui::{
     BoxShadow, Rgba, StyleRefinement, Styled as _, WindowBackgroundAppearance, point, px, rgb,
 };
 
-pub(crate) const UI_FONT: &str = "Inter";
+pub(crate) const UI_FONT: &str = "Google Sans Flex";
 pub(crate) const MONO_FONT: &str = "JetBrains Mono";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,11 +248,6 @@ pub(crate) fn floating() -> Rgba {
     }
 }
 
-pub(crate) fn floating_hover() -> Rgba {
-    let base = floating();
-    with_alpha(mix(base, ink(1.), 0.07), base.a)
-}
-
 pub(crate) fn card() -> Rgba {
     legible_tint(current().panel, CARD_TINT_ALPHA)
 }
@@ -412,14 +407,19 @@ fn contrast(first: Rgba, second: Rgba) -> f32 {
     (first.max(second) + 0.05) / (first.min(second) + 0.05)
 }
 
-pub(crate) fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
+pub(crate) fn blend(from: Rgba, to: Rgba, amount: f32) -> Rgba {
+    let amount = amount.clamp(0., 1.);
     let lerp = |a: f32, b: f32| a + (b - a) * amount;
     Rgba {
         r: lerp(from.r, to.r),
         g: lerp(from.g, to.g),
         b: lerp(from.b, to.b),
-        a: 1.,
+        a: lerp(from.a, to.a),
     }
+}
+
+fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
+    opaque(blend(from, to, amount))
 }
 
 #[cfg(test)]

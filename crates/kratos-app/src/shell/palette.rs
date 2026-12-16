@@ -73,6 +73,7 @@ impl Shell {
         let mut commands = vec![
             action(Icon::PEN, "New thread", Run::NewThread),
             action(Icon::PLUS, "New tab", Run::NewTab),
+            action(Icon::USERS, "New team", Run::NewTeam),
             action(
                 Icon::TERMINAL,
                 "Show or hide the terminal",
@@ -209,6 +210,7 @@ impl Shell {
             Run::Settings => self.navigate_to(Place::Settings, window, cx),
             Run::Thread(id) => self.navigate_to(Place::Thread(id), window, cx),
             Run::File(path) => self.open_file(path, cx),
+            Run::NewTeam => self.open_team(None, window, cx),
         }
         cx.notify();
     }

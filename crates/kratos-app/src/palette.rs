@@ -22,6 +22,7 @@ const INSET: f32 = 6.;
 pub(crate) enum Run {
     NewThread,
     NewTab,
+    NewTeam,
     ToggleSidebar,
     ToggleTerminal,
     ToggleDetails,

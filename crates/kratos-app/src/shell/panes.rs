@@ -11,8 +11,8 @@ use gpui_base::input::{InputEvent, TextareaState};
 use super::Shell;
 use crate::{
     code::CodeStyle,
-    composer,
     diff::Diff,
+    environment::Environment,
     git_tab::{GitEvent, GitTab},
     motion::{Glide, Presence},
     saved::Saved,
@@ -67,7 +67,7 @@ pub(super) struct PaneState {
     pub(super) terminal: Entity<TerminalPanel>,
     pub(super) terminal_open: bool,
     pub(super) terminal_height: f32,
-    pub(super) session_open: Option<bool>,
+    pub(super) session_open: bool,
     collapsed_sections: Vec<Section>,
     pub(super) card_width: f32,
     pub(super) column_width: f32,
@@ -137,7 +137,7 @@ impl PaneState {
             terminal,
             terminal_open: false,
             terminal_height: saved.layout.terminal_height,
-            session_open: None,
+            session_open: false,
             collapsed_sections: Vec::new(),
             card_width: saved.layout.card_width,
             column_width: saved.layout.column_width,
@@ -270,12 +270,7 @@ impl Shell {
     }
 
     pub(super) fn is_card_visible(&self) -> bool {
-        !self.panes.sheet_open
-            && !self.panes.terminal_open
-            && self
-                .panes
-                .session_open
-                .unwrap_or_else(|| !self.current_changes().is_empty())
+        !self.panes.sheet_open && !self.panes.terminal_open && self.panes.session_open
     }
 
     pub(super) fn toggle_card(&mut self) {
@@ -287,7 +282,7 @@ impl Shell {
             self.panes.sheet_open = false;
             self.panes.terminal_open = false;
         }
-        self.panes.session_open = Some(!visible);
+        self.panes.session_open = !visible;
     }
 
     fn toggle_section(&mut self, section: Section) {
@@ -532,6 +527,23 @@ impl Shell {
             .into_any_element()
     }
 
+    fn session_facts(&self, cx: &Context<Self>) -> session::Facts {
+        let environment = self.environment.read(cx);
+        let thread = self.current();
+        session::Facts {
+            project: thread.map_or_else(
+                || ui::file_name(&environment.folder),
+                |thread| thread.project.clone(),
+            ),
+            worktree: Environment::worktree_label(
+                thread.map_or(environment.worktree, |thread| thread.worktree),
+            ),
+            model: thread.map_or(self.model, |thread| thread.model),
+            effort: thread.map_or(self.effort, |thread| thread.effort),
+            access: thread.map_or(self.access, |thread| thread.access),
+        }
+    }
+
     fn session_card(&self, progress: f32, changes: &[&'static Diff], cx: &Context<Self>) -> Div {
         let actions = session::Actions {
             open: Self::callback(cx, |shell, path, _, cx| shell.open_file(path, cx)),
@@ -549,9 +561,9 @@ impl Shell {
             session::card(
                 &session::Contents {
                     changes,
-                    context_used: composer::SAMPLE_CONTEXT_USED,
+                    context_used: self.current().and_then(|thread| thread.context),
                     hidden: &self.panes.collapsed_sections,
-                    environment: self.environment.clone(),
+                    facts: self.session_facts(cx),
                 },
                 &actions,
             ),
@@ -561,15 +573,23 @@ impl Shell {
     }
 }
 
-pub(super) fn sidebar_width(sidebar_open: bool) -> f32 {
-    if sidebar_open { sidebar::WIDTH } else { 0. }
+pub(super) const FRAME_MARGIN: f32 = 8.;
+
+pub(super) fn panel_origin(sidebar_open: bool) -> Point<Pixels> {
+    let left = if sidebar_open {
+        sidebar::WIDTH
+    } else {
+        FRAME_MARGIN
+    };
+    gpui::point(px(left), px(title_bar::HEIGHT))
 }
 
 pub(super) fn panel_size(window: &Window, sidebar_open: bool) -> Size<Pixels> {
     let viewport = window.viewport_size();
+    let origin = panel_origin(sidebar_open);
     size(
-        viewport.width - px(sidebar_width(sidebar_open)),
-        viewport.height - px(title_bar::HEIGHT),
+        viewport.width - origin.x - px(FRAME_MARGIN),
+        viewport.height - origin.y - px(FRAME_MARGIN),
     )
 }
 

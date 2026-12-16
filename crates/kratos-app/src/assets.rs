@@ -4,9 +4,10 @@ use gpui::{App, AssetSource, Result, Rgba, SharedString, Styled, Svg, px, svg};
 
 use crate::file_icon::FileIcon;
 
-const FONTS: [&[u8]; 4] = [
-    include_bytes!("../assets/fonts/Inter-Regular.otf"),
-    include_bytes!("../assets/fonts/Inter-SemiBold.otf"),
+const FONTS: [&[u8]; 5] = [
+    include_bytes!("../assets/fonts/GoogleSansFlex-Regular.ttf"),
+    include_bytes!("../assets/fonts/GoogleSansFlex-Medium.ttf"),
+    include_bytes!("../assets/fonts/GoogleSansFlex-SemiBold.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"),
 ];

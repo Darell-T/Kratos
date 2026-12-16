@@ -1,8 +1,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnchoredPositionMode, AnimationExt as _, BoxShadow, Context, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, anchored,
-    deferred, div, point, px,
+    IntoElement, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
+    anchored, deferred, div, point, px,
 };
 
 use crate::{
@@ -130,6 +130,7 @@ impl Default for UsageStack {
 
 impl Render for UsageStack {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.open;
         let visible_count = SAMPLE_SUBSCRIPTIONS.len().min(MAX_VISIBLE_CARDS);
         let overflow_count = SAMPLE_SUBSCRIPTIONS.len() - visible_count;
         let fan_progress = self.fan_transition.progress(window);
@@ -146,10 +147,15 @@ impl Render for UsageStack {
                 this.fan_transition.set_visible(*hovered);
                 cx.notify();
             }))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open = !this.open;
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if !open {
+                        this.open = true;
+                        cx.notify();
+                    }
+                }),
+            )
             .children(
                 SAMPLE_SUBSCRIPTIONS[..visible_count]
                     .iter()
@@ -289,6 +295,50 @@ fn subscription_row(entry: &Subscription) -> impl IntoElement {
                 )
                 .children(entry.limits.iter().map(limit_line)),
         )
+}
+
+pub(crate) fn headline(subscription: &Subscription) -> Option<impl IntoElement> {
+    let limit = subscription.limits.first()?;
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(11.5))
+            .text_color(theme::text_muted())
+            .child(format!(
+                "{} {}",
+                subscription.provider.name(),
+                subscription.plan
+            ))
+            .child(
+                div()
+                    .w(px(96.))
+                    .flex_none()
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(theme::on_glass())
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(limit.used))
+                            .rounded_full()
+                            .bg(usage_color(limit.used)),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(11.))
+                    .text_color(theme::text_soft())
+                    .child(format!("{:.0}%", limit.used * 100.)),
+            )
+            .child(div().min_w_0().truncate().child(format!(
+                "of {} · resets in {}",
+                limit.period.label().to_lowercase(),
+                limit.resets_in
+            ))),
+    )
 }
 
 pub(crate) fn limit_line(limit: &Limit) -> impl IntoElement {

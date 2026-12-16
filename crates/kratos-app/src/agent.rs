@@ -2,8 +2,8 @@ use std::{rc::Rc, time::Duration};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnimationExt as _, AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Rgba,
+    SharedString, StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, px,
 };
 
 use kratos_protocol::ApprovalDecision;
@@ -13,8 +13,10 @@ use crate::{
     diff::{self, Diff},
     live::{End, Live, Part},
     markdown::{self, Scope},
+    motion,
+    orb::{Look, orb},
     theme,
-    working::{Mark, shimmer, working},
+    working::shimmer,
 };
 
 mod view;
@@ -256,6 +258,58 @@ impl Shown {
     }
 }
 
+const FILE_SLOTS: [usize; 2] = [1, 2];
+
+fn tool_slot(tool: Tool) -> usize {
+    match tool {
+        Tool::Search => 0,
+        Tool::Read => 1,
+        Tool::Edit(_) | Tool::Changed => 2,
+        Tool::Run => 3,
+    }
+}
+
+fn run_summary(run: &[Shown]) -> (&'static str, String) {
+    let calls: Vec<(usize, &str)> = run
+        .iter()
+        .filter_map(|step| match step {
+            Shown::Call { tool, target, .. } => Some((tool_slot(*tool), target.as_ref())),
+            _ => None,
+        })
+        .collect();
+    let counts: [usize; 4] = std::array::from_fn(|slot| {
+        let mut targets: Vec<&str> = calls
+            .iter()
+            .filter(|&&(each, _)| each == slot)
+            .map(|&(_, target)| target)
+            .collect();
+        if FILE_SLOTS.contains(&slot) {
+            targets.sort_unstable();
+            targets.dedup();
+        }
+        targets.len()
+    });
+    let phrase = |count: usize, one: &str, many: &str| match count {
+        0 => None,
+        1 => Some(one.to_owned()),
+        _ => Some(many.replace('#', &count.to_string())),
+    };
+    let parts: Vec<String> = [
+        phrase(counts[0], "searched once", "searched # times"),
+        phrase(counts[1], "read 1 file", "read # files"),
+        phrase(counts[2], "edited 1 file", "edited # files"),
+        phrase(counts[3], "ran 1 command", "ran # commands"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let thought = run
+        .iter()
+        .any(|step| matches!(step, Shown::Thinking { .. }));
+    let title = if thought { "Thought process" } else { "Worked" };
+    (title, parts.join(", "))
+}
+
 fn runs(shown: Vec<Shown>) -> Vec<(usize, Vec<Shown>)> {
     let mut runs: Vec<(usize, Vec<Shown>)> = Vec::new();
     for (index, step) in shown.into_iter().enumerate() {
@@ -277,7 +331,7 @@ pub(crate) struct Turn {
     pub(crate) allow_all: bool,
     pub(crate) allowed: Vec<SharedString>,
     open: Vec<usize>,
-    folded: Vec<usize>,
+    folds: Vec<(usize, bool)>,
     pub(crate) live: Option<Live>,
 }
 
@@ -291,7 +345,7 @@ impl Turn {
             allow_all: false,
             allowed: Vec::new(),
             open: Vec::new(),
-            folded: Vec::new(),
+            folds: Vec::new(),
             live: None,
         }
     }
@@ -365,6 +419,21 @@ impl Turn {
         self.status() == Status::Working
     }
 
+    pub(crate) fn question(&self) -> Option<SharedString> {
+        let (shown, status) = self.progress();
+        if status != Status::Waiting {
+            return None;
+        }
+        shown.into_iter().rev().find_map(|shown| match shown {
+            Shown::Ask {
+                command,
+                answer: None,
+                ..
+            } => Some(command),
+            _ => None,
+        })
+    }
+
     pub(crate) fn advance(&mut self) -> bool {
         if self.live.is_some() {
             return self.is_working();
@@ -402,13 +471,16 @@ impl Turn {
         }
     }
 
-    pub(crate) fn fold(&mut self, run: usize) {
-        match self.folded.iter().position(|&folded| folded == run) {
-            Some(at) => {
-                self.folded.remove(at);
-            }
-            None => self.folded.push(run),
-        }
+    pub(crate) fn set_open(&mut self, run: usize, open: bool) {
+        self.folds.retain(|&(each, _)| each != run);
+        self.folds.push((run, open));
+    }
+
+    pub(crate) fn run_is_open(&self, run: usize, live: bool) -> bool {
+        self.folds
+            .iter()
+            .find(|&&(each, _)| each == run)
+            .map_or(live, |&(_, open)| open)
     }
 
     pub(crate) fn edits(&self) -> impl Iterator<Item = &'static Diff> {
@@ -608,12 +680,50 @@ mod tests {
     }
 
     #[test]
-    fn a_run_folds_and_unfolds() {
+    fn a_finished_run_rests_folded_and_a_click_opens_it() {
         let mut turn = Turn::finished(STEPS);
-        turn.fold(0);
-        assert_eq!(turn.folded, [0]);
-        turn.fold(0);
-        assert!(turn.folded.is_empty());
+        assert!(!turn.run_is_open(0, false));
+        turn.set_open(0, true);
+        assert!(turn.run_is_open(0, false));
+        turn.set_open(0, false);
+        assert!(!turn.run_is_open(0, false));
+    }
+
+    #[test]
+    fn the_live_run_rests_open_and_a_click_folds_it() {
+        let mut turn = Turn::live();
+        assert!(turn.run_is_open(0, true));
+        turn.set_open(0, false);
+        assert!(!turn.run_is_open(0, true));
+    }
+
+    #[test]
+    fn a_run_folded_while_live_stays_folded_once_it_finishes() {
+        let mut turn = Turn::live();
+        turn.set_open(0, false);
+        assert!(!turn.run_is_open(0, false));
+    }
+
+    #[test]
+    fn a_run_heading_counts_its_calls_in_words() {
+        let (shown, _) = Turn::finished(STEPS).progress();
+        let (_, run) = runs(shown).into_iter().next().expect("the turn has a run");
+        let (title, detail) = run_summary(&run);
+        assert_eq!(title, "Thought process");
+        assert_eq!(detail, "ran 1 command");
+    }
+
+    #[test]
+    fn a_run_heading_counts_each_file_once() {
+        let read = |target: &'static str, step| Shown::Call {
+            step,
+            tool: Tool::Read,
+            target: target.into(),
+            done: true,
+            output: SharedString::default(),
+        };
+        let run = [read("main.rs", 0), read("main.rs", 1), read("lib.rs", 2)];
+        assert_eq!(run_summary(&run).1, "read 2 files");
     }
 
     #[test]
@@ -686,6 +796,14 @@ mod tests {
         while turn.advance() {}
         assert_eq!(turn.status(), Status::Done);
         assert_eq!(turn.text(), "Cleared.");
+    }
+
+    #[test]
+    fn a_waiting_turn_names_the_command_it_asks_about_until_answered() {
+        let mut turn = Turn::new(ASKS);
+        assert_eq!(turn.question().as_deref(), Some("rm -rf target"));
+        turn.answer(Answer::Allow);
+        assert_eq!(turn.question(), None, "an answered turn asks nothing");
     }
 
     #[test]

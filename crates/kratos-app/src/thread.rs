@@ -10,7 +10,7 @@ use crate::{
     attached,
     frost::frosted,
     markdown::Scope,
-    motion::Glide,
+    motion::{self, Glide},
     theme,
     threads::Entry,
 };
@@ -66,7 +66,7 @@ pub(crate) fn thread(
                             .flex_col()
                             .gap(px(18.))
                             .children(entries.iter().enumerate().map(|(index, entry)| {
-                                match entry {
+                                let shown = match entry {
                                     Entry::You { text, files } => {
                                         bubble(text.clone(), files, index, scope).into_any_element()
                                     }
@@ -74,7 +74,8 @@ pub(crate) fn thread(
                                         agent::turn(turn, index, last_turn == Some(index), scope)
                                             .into_any_element()
                                     }
-                                }
+                                };
+                                motion::rise_in(div().child(shown), ("entry", index), 0)
                             })),
                     ),
             ),
